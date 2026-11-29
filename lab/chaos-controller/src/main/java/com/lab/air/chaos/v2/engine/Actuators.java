@@ -48,6 +48,31 @@ public final class Actuators {
         Map<String, Object> summary(long nowMs);
     }
 
+    /** Duty kontrollü eylemde level'a karşılık gelen iş payı (%2 alt sınır: yük tümüyle durmaz). */
+    /** İş payı kontrollü worker'ların başlangıcının yayıldığı süre. */
+    static final long DUTY_STAGGER_MS = 8_000;
+
+    public static int dutyPct(double level) {
+        return dutyPct(level, 100);
+    }
+
+    /** level 1,0 → maxPct: çok worker'lı deneylerde kontrol aralığı veritabanının doygunluğuna ölçeklenir. */
+    public static int dutyPct(double level, int maxPct) {
+        return (int) Math.max(2, Math.min(maxPct, Math.round(level * maxPct)));
+    }
+
+    /**
+     * DB CPU hedefli deneyde iş payının üst sınırı: tüm worker'lar birlikte en çok (çekirdek sayısı × 1,2) query'yi
+     * aynı anda çalıştırır. Sınır olmadan 32 worker'da level 0,2 bile 6 çekirdeği dolduruyor, controller ölçüm
+     * gecikmesiyle hedefi aşıp güvenlik sınırına takılıyordu (canlı kalibrasyon, 2026-11-29).
+     */
+    public static int dutyMaxPct(Integer dbCpus, int dutyWorkers) {
+        if (dbCpus == null || dbCpus <= 0 || dutyWorkers <= 0) {
+            return 100;
+        }
+        return (int) Math.max(5, Math.min(100, Math.round(100.0 * dbCpus * 1.2 / dutyWorkers)));
+    }
+
     static int workersFor(Action a, double level) {
         return (int) Math.round(a.minWorkers() + Math.max(0, Math.min(1, level)) * (a.maxWorkers() - a.minWorkers()));
     }
@@ -65,6 +90,11 @@ public final class Actuators {
         private final List<AtomicBoolean> workers = new ArrayList<>();
         private final AtomicBoolean running = new AtomicBoolean();
         private volatile double level;
+        private volatile int dutyMaxPct = 100;
+
+        public void setDutyMaxPct(int pct) {
+            this.dutyMaxPct = Math.max(2, Math.min(100, pct));
+        }
 
         public Loop(Action a, ChaosHttp http, ChaosHttp.Correlation corr, DataPools pools, LongSupplier clock) {
             this.a = a;
@@ -91,7 +121,7 @@ public final class Actuators {
             if (!running.get()) {
                 return;
             }
-            int want = workersFor(a, level);
+            int want = a.dutyControlled() ? a.maxWorkers() : workersFor(a, level);
             while (workers.size() < want) {
                 AtomicBoolean stop = new AtomicBoolean();
                 workers.add(stop);
@@ -142,11 +172,23 @@ public final class Actuators {
                 q.append(e.getKey()).append('=').append(java.net.URLEncoder.encode(v, java.nio.charset.StandardCharsets.UTF_8));
                 first = false;
             }
+            if (a.dutyControlled()) {
+                // level → çağrının iş payı: uygulama, işten sonra bağlantıyı iş süresi × (100 - duty) / duty kadar tutar
+                q.append(first ? "" : "&").append("dutyPct=").append(dutyPct(level, dutyMaxPct));
+            }
             return q.toString();
         }
 
         private void loop(AtomicBoolean stop) {
             long intervalNs = a.ratePerWorker() > 0 ? (long) (1e9 / a.ratePerWorker()) : 0;
+            if (a.dutyControlled()) {
+                // İş payı kontrollü worker'lar zamana yayılarak başlar: hepsi aynı anda başlarsa ilk dalga veritabanını
+                // doldurur, sonra hepsi birlikte dinlenir (DB CPU %100 - %2 arasında salınır; canlı kalibrasyon).
+                long until = System.nanoTime() + ThreadLocalRandom.current().nextLong(DUTY_STAGGER_MS) * 1_000_000;
+                while (System.nanoTime() < until && !stop.get() && running.get()) {
+                    sleep(100);
+                }
+            }
             while (!stop.get() && running.get()) {
                 long t0 = System.nanoTime();
                 String path = resolvePath();

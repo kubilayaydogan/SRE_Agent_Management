@@ -36,9 +36,15 @@ import java.util.concurrent.atomic.AtomicLong;
  * işaretlenmiş fiziksel bağlantılar) ile çalışır; böylece PostgreSQL'deki etki (lock, CPU, temp, WAL, connection)
  * pg_stat_activity / pg_stat_statements / blocking zincirinde doğru uygulamaya atfedilir.
  *
- * <p>Hiçbiri iş verisini yıkıcı biçimde değiştirmez: sentetik workload'lar yalnız {@code chaos.*} tablolarına
- * dokunur; "business" kapsamlı long transaction iş satırına yalnız NO-OP UPDATE (updated_at = updated_at)
- * yapar (gerçek row lock, veri değişmez). Tüm süreler / boyutlar {@link ChaosLabProperties} ile sınırlıdır;
+ * <p>Hiçbiri iş verisini yıkıcı biçimde değiştirmez. {@code scope=chaos} workload'ları yalnız {@code chaos.*}
+ * tablolarına dokunur. {@code scope=business} workload'ları iş nesnelerini hedefler ama veriyi değiştirmez: satır
+ * lock'u {@code SELECT ... FOR UPDATE} ile, tablo lock'u {@code LOCK TABLE} ile alınır, bloat için yalnız NO-OP
+ * UPDATE (updated_at = updated_at) yapılır, taramalar salt okunurdur. Hedef satırlar "sıcak" uçuşlara aittir
+ * (flightops.flight.is_hot); iş akışları aynı satırları kullandığı için bekleme gerçek iş isteklerine yansır.
+ *
+ * <p>Pool etkisi: workload'lar uygulamanın kendi Hikari pool'undan bağlantı alır. {@link #hold(long, int)} ile
+ * çağrı, işi bittikten sonra bağlantıyı bir süre daha elinde tutar (job'ın sonucu işlerken bağlantıyı bırakmaması);
+ * böylece iş istekleri bağlantı bekler. Tüm süreler / boyutlar {@link ChaosLabProperties} ile sınırlıdır;
  * SQL'ler {@code lab:chaos-*} etiketlidir ki {@code /lab/cleanup} iptal edebilsin.
  *
  * <p>Error injection: {@code errorPct} verilirse iş yapıldıktan sonra o olasılıkla GERÇEK bir DB hatası
@@ -78,6 +84,20 @@ public class ChaosWorkloads {
     private static final java.util.regex.Pattern WORKERS_PLANNED =
             java.util.regex.Pattern.compile("\"Workers Planned\":\\s*(\\d+)");
 
+    /** Bağlantının işten sonra tutulma kuralı (istek thread'ine bağlı; bkz. {@link #hold(long, int)}). */
+    private record Hold(long cycleMs, int dutyPct) {
+    }
+
+    private static final ThreadLocal<Hold> HOLD = new ThreadLocal<>();
+    /** Tek çağrıda bağlantının işten sonra tutulabileceği en uzun süre (Hikari leak-detection eşiğinin altında). */
+    private static final long MAX_LINGER_MS = 15_000;
+    /** İşten sonraki beklemede bağlantının kesintisiz tutulduğu en uzun süre; sonunda sıradaki isteğe yol verilir. */
+    private static final long HOLD_SLICE_MS = 1_000;
+    private static final long HOLD_YIELD_MS = 15;
+    private static final long BUSINESS_SCAN_MIN_MS = 300;
+    private volatile List<Long> hotFlightIds = List.of();
+    private volatile long hotFlightsLoadedAt;
+
     public ChaosWorkloads(DataSource ds, ChaosLabProperties props, Environment env) {
         this.ds = ds;
         this.props = props;
@@ -86,29 +106,190 @@ public class ChaosWorkloads {
         this.permits = new Semaphore(props.maxConcurrentOps());
     }
 
+    // ------------------------------------------------------------------ pool tutma (tüm pooled workload'lar)
+
+    /**
+     * Bu thread'deki sonraki workload çağrısı için bağlantı tutma kuralı. cycleMs: bağlantı en az bu kadar süre
+     * elde tutulur (iş + bekleme). dutyPct (1..100): işin, bağlantının tutulduğu sürenin yüzde kaçı olacağı;
+     * 25 → iş 1 sn sürdüyse bağlantı 3 sn daha tutulur. İkisi de 0 ise bağlantı iş biter bitmez bırakılır.
+     * Bekleme sırasında session PostgreSQL'de "idle" görünür (açık transaction yok, lock yok); etki yalnız
+     * uygulamanın pool'undadır.
+     *
+     * <p>Bekleme {@link #HOLD_SLICE_MS} uzunluğunda dilimlerle yapılır: her dilimin sonunda bağlantı pool'a bırakılır
+     * ve hemen yeniden istenir. Pool'da bekleyen iş istekleri bu anda sıraya göre bağlantı alır; böylece iş isteği
+     * en çok bir dilim (ve önündeki bekleyenler) kadar bekler, bağlantı tek bir çağrıda saniyelerce kilitli kalmaz.
+     * Worker sayısı pool'dan büyükse fazla çağrılar da aynı sırada bekler ve iş isteklerinin beklemesi uzar.
+     */
+    public void hold(long cycleMs, int dutyPct) {
+        if (cycleMs <= 0 && (dutyPct <= 0 || dutyPct >= 100)) {
+            HOLD.remove();
+        } else {
+            HOLD.set(new Hold(Math.min(Math.max(0, cycleMs), MAX_LINGER_MS), clamp(dutyPct, 0, 100)));
+        }
+    }
+
+    public void clearHold() {
+        HOLD.remove();
+    }
+
+    /** Pool'dan bağlantı alır; tutma kuralı varsa close() bağlantıyı kural kadar bekletip sonra bırakır. */
+    private Connection acquire() throws SQLException {
+        Connection c = ds.getConnection();
+        Hold h = HOLD.get();
+        if (h == null) {
+            return c;
+        }
+        long t0 = System.nanoTime();
+        long gen = generation.get();
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[]{Connection.class}, (proxy, m, args) -> {
+                    if ("close".equals(m.getName())) {
+                        if (c.isClosed()) {
+                            return null;
+                        }
+                        c.close();                  // iş bitti: bağlantı bırakılır, bekleme dilimlerle sürer
+                        linger(t0, h, gen);
+                        return null;
+                    }
+                    try {
+                        return m.invoke(c, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private void linger(long t0, Hold h, long gen) {
+        long worked = (System.nanoTime() - t0) / 1_000_000;
+        long byDuty = h.dutyPct() > 0 && h.dutyPct() < 100 ? worked * (100 - h.dutyPct()) / h.dutyPct() : 0;
+        // Bekleme ±%50 rastgele: worker'lar birlikte başlar; sabit beklemeyle hep aynı anda çalışıp aynı anda
+        // dinlenirler ve yük ortalama yerine %0 - %100 arasında dalgalanır (canlı kalibrasyon, 2026-11-29).
+        byDuty = (long) (byDuty * ThreadLocalRandom.current().nextDouble(0.5, 1.5));
+        long wait = Math.min(MAX_LINGER_MS, Math.max(h.cycleMs() - worked, byDuty));
+        long end = System.nanoTime() + wait * 1_000_000;
+        while (System.nanoTime() < end && generation.get() == gen) {
+            // Bırakılan bağlantı sıradaki isteğe geçsin diye kısa bir ara verilir: Hikari, bağlantıyı bırakıp HEMEN geri
+            // isteyen thread'e aynı bağlantıyı geri verir (thread-local öncelik) ve bekleyenler sırada kalır.
+            sleepQuietly(HOLD_YIELD_MS);
+            // sıraya girilir (önde bekleyen iş istekleri önce alır), alınan bağlantı bir dilim boyunca boşta tutulur
+            try (Connection held = ds.getConnection()) {
+                long sliceEnd = Math.min(end, System.nanoTime() + HOLD_SLICE_MS * 1_000_000);
+                while (System.nanoTime() < sliceEnd && generation.get() == gen) {
+                    sleepQuietly(Math.min(100, Math.max(1, (sliceEnd - System.nanoTime()) / 1_000_000)));
+                }
+            } catch (SQLException e) {
+                return;     // pool'dan bağlantı alınamadı (connection timeout): bekleme sona erer
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ iş nesneleri (scope=business)
+
+    private String appKey() {
+        return app.replace("-service", "");
+    }
+
+    /**
+     * Sıcak uçuşların, bu uygulamanın rolüyle kilitlenebilen iş satırları. Reservation / Check-in / Flight Ops:
+     * envanter satırı (rezervasyon, check-in ve kapasite güncellemesi aynı satırı günceller). Baggage envanteri
+     * güncelleyemez; kendi bagaj sayacını ve Check-in sayacını kilitler (bagaj kaydı ve uçuş durumu güncellemesi
+     * bu satırları okur). Satır yoksa (o uçuşta henüz bagaj / check-in yok) o tabloda lock alınmaz.
+     */
+    private List<String> businessRowTables() {
+        return "baggage".equals(appKey())
+                ? List.of("baggage.flight_baggage_stats", "checkin.flight_checkin_stats")
+                : List.of("flightops.flight_inventory");
+    }
+
+    /** Bu uygulamanın ACCESS EXCLUSIVE kilitleyebildiği (tablo düzeyinde UPDATE yetkisi olan) merkezi iş tablosu. */
+    private String businessTable() {
+        return switch (appKey()) {
+            case "reservation" -> "reservation.booking";
+            case "checkin" -> "checkin.checkin";
+            case "baggage" -> "baggage.bag";
+            default -> "flightops.flight_inventory";
+        };
+    }
+
+    /** Sıcak uçuş kimlikleri (60 sn önbellek). */
+    private List<Long> hotFlights(Connection c) throws SQLException {
+        if (!hotFlightIds.isEmpty() && System.currentTimeMillis() - hotFlightsLoadedAt < 60_000) {
+            return hotFlightIds;
+        }
+        List<Long> ids = new ArrayList<>();
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(SqlTag.labTag("chaos-hot",
+                "SELECT flight_id FROM flightops.flight WHERE is_hot ORDER BY flight_id LIMIT 64"))) {
+            while (rs.next()) {
+                ids.add(rs.getLong(1));
+            }
+        }
+        if (ids.isEmpty()) {
+            throw BusinessException.conflict("NO_HOT_FLIGHTS", "sıcak uçuş yok (lab.seed hot-flights)");
+        }
+        hotFlightIds = List.copyOf(ids);
+        hotFlightsLoadedAt = System.currentTimeMillis();
+        return hotFlightIds;
+    }
+
+    /** Verilen uçuşun iş satır(lar)ını FOR UPDATE kilitler; kilitlenen satır sayısını döner. Veri değişmez. */
+    private int lockBusinessRows(Connection c, String kind, long flightId) throws SQLException {
+        int locked = 0;
+        for (String t : businessRowTables()) {
+            try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag(kind,
+                    "SELECT flight_id FROM " + t + " WHERE flight_id = ? FOR UPDATE"))) {
+                ps.setLong(1, flightId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        locked++;
+                    }
+                }
+            }
+        }
+        return locked;
+    }
+
+    private static boolean business(String scope) {
+        return "business".equals(scope);
+    }
+
     // ------------------------------------------------------------------ row contention (S02)
 
-    /** Paylaşılan sentetik satırlardan birini günceller ve lock'u holdMs tutar. records küçüldükçe contention artar. */
-    public Map<String, Object> contend(int records, long holdMs, int errorPct) throws SQLException {
+    /**
+     * Bir satırı kilitler ve lock'u holdMs tutar; records küçüldükçe contention artar. scope=chaos → paylaşılan
+     * sentetik satır; scope=business → ilk {@code records} sıcak uçuştan birinin iş satırı (iş akışlarının
+     * güncellediği satır: rezervasyon, check-in, kapasite ve bagaj istekleri lock bırakılana kadar bekler).
+     */
+    public Map<String, Object> contend(String scope, int records, long holdMs, int errorPct) throws SQLException {
         int n = clamp(records, 1, 1000);
         long hold = Math.min(Math.max(0, holdMs), props.maxLongTxMs());
         int id = ThreadLocalRandom.current().nextInt(n);
+        boolean biz = business(scope);
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try {
                     long t0 = System.nanoTime();
-                    try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-contend",
-                            "UPDATE chaos.shared_records SET counter = counter + 1, touched_by = ?, touched_at = now() WHERE id = ?"))) {
-                        ps.setString(1, app);
-                        ps.setInt(2, id);
-                        ps.executeUpdate();
+                    Object target = id;
+                    int locked = 1;
+                    if (biz) {
+                        List<Long> hot = hotFlights(c);
+                        long flight = hot.get(id % Math.min(n, hot.size()));
+                        locked = lockBusinessRows(c, "chaos-contend", flight);
+                        target = flight;
+                    } else {
+                        try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-contend",
+                                "UPDATE chaos.shared_records SET counter = counter + 1, touched_by = ?, touched_at = now() WHERE id = ?"))) {
+                            ps.setString(1, app);
+                            ps.setInt(2, id);
+                            ps.executeUpdate();
+                        }
                     }
                     long lockWaitMs = (System.nanoTime() - t0) / 1_000_000;
                     sleepInTx(c, "chaos-contend", hold);
                     maybeFail(c, errorPct);
                     c.commit();
-                    return result("record", id, "lockWaitMs", lockWaitMs, "heldMs", hold);
+                    return result("scope", biz ? "business" : "chaos", biz ? "flightId" : "record", target,
+                            "rowsLocked", locked, "lockWaitMs", lockWaitMs, "heldMs", hold);
                 } catch (SQLException e) {
                     c.rollback();
                     throw e;
@@ -121,28 +302,28 @@ public class ChaosWorkloads {
 
     /**
      * Transaction'ı durationMs boyunca açık tutar. scope=chaos → ilk {@code rows} paylaşılan sentetik satır;
-     * scope=business → verilen uçuşun envanter satırına NO-OP UPDATE (gerçek iş akışlarıyla aynı satırı kilitler,
-     * veriyi değiştirmez). Bekleme kısa pg_sleep adımlarıyla yapılır: oturum "active" kalır, cleanup iptal edebilir.
+     * scope=business → uçuşun iş satırı FOR UPDATE kilitlenir (flightId verilmezse rastgele bir sıcak uçuş; gerçek
+     * iş akışlarıyla aynı satır, veri değişmez). Bekleme kısa pg_sleep adımlarıyla yapılır: oturum "active" kalır,
+     * cleanup iptal edebilir.
      */
-    public Map<String, Object> longTransaction(String scope, Long flightId, int rows, long durationMs, int errorPct)
+    public Map<String, Object> longTransaction(String scope, Long flightId0, int rows, long durationMs, int errorPct)
             throws SQLException {
+        Long flightId = flightId0;
         long dur = Math.min(Math.max(0, durationMs), props.maxLongTxMs());
         long gen = generation.get();
         return withPermit(() -> {
             longTx.incrementAndGet();
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try {
                     int locked;
-                    if ("business".equals(scope)) {
+                    if (business(scope)) {
+                        long flight = flightId == null ? 0 : flightId;
                         if (flightId == null) {
-                            throw BusinessException.badRequest("FLIGHT_REQUIRED", "scope=business için flightId gerekli");
+                            List<Long> hot = hotFlights(c);
+                            flight = hot.get(ThreadLocalRandom.current().nextInt(hot.size()));
                         }
-                        try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-longtx",
-                                "UPDATE flightops.flight_inventory SET updated_at = updated_at WHERE flight_id = ?"))) {
-                            ps.setLong(1, flightId);
-                            locked = ps.executeUpdate();
-                        }
+                        locked = lockBusinessRows(c, "chaos-longtx", flight);
                     } else {
                         try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-longtx",
                                 "UPDATE chaos.shared_records SET touched_by = ?, touched_at = now() WHERE id < ?"))) {
@@ -185,12 +366,55 @@ public class ChaosWorkloads {
 
     // ------------------------------------------------------------------ heavy read (S06, S17)
 
-    /** İndeksiz sıralı tarama + agregasyon; scanPct = tablonun taranan yüzdesi. */
-    public Map<String, Object> heavyRead(int scanPct, int errorPct) throws SQLException {
+    /**
+     * İndeksiz sıralı tarama + agregasyon; scanPct = tablonun taranan yüzdesi. scope=business → rezervasyon tablosu
+     * (reservation.booking; dört uygulamanın da okuduğu tablo) salt okunur taranır: buffer cache'te iş verisiyle
+     * aynı sayfalar için yarışır.
+     */
+    public Map<String, Object> heavyRead(String scope, int scanPct, int errorPct) throws SQLException {
         int pct = clamp(scanPct, 1, 100);
         int mod = ThreadLocalRandom.current().nextInt(3, 97);
+        if (business(scope)) {
+            return withPermit(() -> {
+                try (Connection c = acquire()) {
+                    c.setAutoCommit(false);
+                    try {
+                        long t0 = System.nanoTime();
+                        long gen = generation.get();
+                        long cnt = 0;
+                        int scans = 0;
+                        serialOnly(c);
+                        // booking_id üzerinde hesaplanan koşul indeks kullanamaz → tablo baştan sona taranır. Tablo
+                        // küçükse tek tarama birkaç ms sürer; çağrı en az BUSINESS_SCAN_MIN_MS çalışana dek yinelenir
+                        // (bir raporun tabloyu birkaç kez taraması), böylece çağrı başına iş ölçülebilir kalır.
+                        try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-read", """
+                                SELECT count(*), max(md5(pnr || status)) FROM reservation.booking
+                                 WHERE booking_id % 100 < ? AND booking_id % ? <> ?"""))) {
+                            do {
+                                ps.setInt(1, pct);
+                                ps.setInt(2, mod);
+                                ps.setInt(3, ThreadLocalRandom.current().nextInt(mod));
+                                try (ResultSet rs = ps.executeQuery()) {
+                                    rs.next();
+                                    cnt = rs.getLong(1);
+                                }
+                                scans++;
+                            } while ((System.nanoTime() - t0) / 1_000_000 < BUSINESS_SCAN_MIN_MS && scans < 500
+                                    && generation.get() == gen);
+                        }
+                        maybeFail(c, errorPct);
+                        c.commit();
+                        return result("scope", "business", "table", "reservation.booking", "matched", cnt,
+                                "scans", scans, "scanPct", pct, "ms", (System.nanoTime() - t0) / 1_000_000);
+                    } catch (SQLException e) {
+                        c.rollback();
+                        throw e;
+                    }
+                }
+            });
+        }
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try {
                     long t0 = System.nanoTime();
@@ -225,7 +449,7 @@ public class ChaosWorkloads {
     public Map<String, Object> tempSpill(int kRows, int errorPct) throws SQLException {
         int rows = clamp(kRows, 10, 2_000) * 1_000;
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try (Statement st = c.createStatement()) {
                     st.execute("SET LOCAL work_mem = '64kB'");
@@ -258,7 +482,7 @@ public class ChaosWorkloads {
         int n = clamp(rows, 1, props.maxWriteRows());
         int reps = clamp(payloadBytes / 32, 1, 64);
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try {
                     long t0 = System.nanoTime();
@@ -293,22 +517,38 @@ public class ChaosWorkloads {
      * çalıştırınca PostgreSQL deadlock_timeout sonrası birini 40P01 ile iptal eder. Uygulama, gerçek bir istemci
      * gibi sınırlı retry yapar; tüm denemeler başarısızsa hata döner.
      */
-    public Map<String, Object> deadlock(int pair, String order, long holdMs, int retries) throws SQLException {
+    public Map<String, Object> deadlock(String scope, int pair, String order, long holdMs, int retries)
+            throws SQLException {
         int p = clamp(pair, 0, 199);
         int a = 2 * p;
         int b = 2 * p + 1;
         boolean ab = !"ba".equals(order);
+        boolean biz = business(scope);
         long hold = Math.min(Math.max(0, holdMs), 5_000);
         int maxAttempts = clamp(retries, 0, 5) + 1;
         return withPermit(() -> {
             int deadlocks = 0;
             for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-                try (Connection c = ds.getConnection()) {
+                try (Connection c = acquire()) {
                     c.setAutoCommit(false);
                     try {
-                        updatePair(c, ab ? a : b);
-                        sleepInTx(c, "chaos-deadlock", hold);
-                        updatePair(c, ab ? b : a);
+                        if (biz) {
+                            // scope=business: iki sıcak uçuşun iş satırları ters sırayla kilitlenir; aynı satırları
+                            // isteyen iş istekleri deadlock çözülene kadar (deadlock_timeout + holdMs) bekler
+                            List<Long> hot = hotFlights(c);
+                            if (hot.size() < 2) {
+                                throw BusinessException.conflict("HOT_FLIGHTS", "deadlock için en az 2 sıcak uçuş gerekir");
+                            }
+                            long fa = hot.get(p % hot.size());
+                            long fb = hot.get((p + 1) % hot.size());
+                            lockBusinessRows(c, "chaos-deadlock", ab ? fa : fb);
+                            sleepInTx(c, "chaos-deadlock", hold);
+                            lockBusinessRows(c, "chaos-deadlock", ab ? fb : fa);
+                        } else {
+                            updatePair(c, ab ? a : b);
+                            sleepInTx(c, "chaos-deadlock", hold);
+                            updatePair(c, ab ? b : a);
+                        }
                         c.commit();
                         return result("pair", p, "order", ab ? "ab" : "ba", "attempts", attempt, "deadlocks", deadlocks);
                     } catch (SQLException e) {
@@ -345,7 +585,7 @@ public class ChaosWorkloads {
      * gerçek TCP + auth + backend fork maliyeti üretir ve holdMs boyunca bir slot işgal eder. Sunucu tarafı
      * sınırlar: rol CONNECTION LIMIT, max_connections.
      */
-    public Map<String, Object> connectionStorm(int count, long holdMs) {
+    public Map<String, Object> connectionStorm(int count, long holdMs, boolean evictPool) {
         int n = clamp(count, 1, props.maxStormConnections());
         long hold = Math.min(Math.max(0, holdMs), 10_000);
         String url = env.getRequiredProperty("spring.datasource.url")
@@ -370,6 +610,15 @@ public class ChaosWorkloads {
                 }
             }));
         }
+        boolean evicted = false;
+        if (evictPool && ds instanceof com.zaxxer.hikari.HikariDataSource h && h.getHikariPoolMXBean() != null) {
+            // evictPool: storm bağlantıları açıldıktan sonra uygulamanın pool'u bağlantılarını yeniler (restart /
+            // failover sonrası yeniden bağlanma). Rolün connection limit'i storm ile doluysa pool yeni bağlantı
+            // kuramaz ("too many connections for role") ve iş istekleri bağlantı bekler.
+            sleepQuietly(Math.min(300, hold / 2));
+            h.getHikariPoolMXBean().softEvictConnections();
+            evicted = true;
+        }
         for (Thread t : ts) {
             try {
                 t.join(hold + 15_000);
@@ -382,21 +631,25 @@ public class ChaosWorkloads {
                     "yeni bağlantıların hepsi reddedildi (" + failed.get() + ")");
         }
         return result("opened", ok.get(), "failed", failed.get(),
-                "avgConnectMs", ok.get() == 0 ? 0 : connectMs.get() / ok.get(), "heldMs", hold);
+                "avgConnectMs", ok.get() == 0 ? 0 : connectMs.get() / ok.get(), "heldMs", hold, "poolEvicted", evicted);
     }
 
     // ------------------------------------------------------------------ table-level lock queue (S01)
 
     /**
-     * mode=hold: chaos.lock_target tablosunu ACCESS EXCLUSIVE kilitleyip holdMs tutar (DDL / VACUUM FULL benzeri).
+     * mode=hold: tabloyu ACCESS EXCLUSIVE kilitleyip holdMs tutar (DDL / VACUUM FULL benzeri).
      * mode=read: aynı tabloyu okur; kilit tutuluyorsa relation lock kuyruğunda bekler (lock_timeout sunucu sınırı).
+     * scope=chaos → chaos.lock_target; scope=business → uygulamanın merkezi iş tablosu (Reservation: booking,
+     * Check-in: checkin, Flight Ops: flight_inventory, Baggage: bag). İş tablosu kilitliyken o tabloya dokunan her
+     * iş isteği, hangi uygulamadan gelirse gelsin, sırada bekler.
      */
-    public Map<String, Object> tableLock(String mode, long holdMs) throws SQLException {
+    public Map<String, Object> tableLock(String scope, String mode, long holdMs) throws SQLException {
         boolean hold = "hold".equals(mode);
+        String table = business(scope) ? businessTable() : "chaos.lock_target";
         long ms = Math.min(Math.max(0, holdMs), Math.min(props.maxLongTxMs(), 20_000));
         long gen = generation.get();
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try {
                     long t0 = System.nanoTime();
@@ -404,11 +657,12 @@ public class ChaosWorkloads {
                     if (hold) {
                         try (Statement st = c.createStatement()) {
                             st.execute(SqlTag.labTag("chaos-tablelock",
-                                    "LOCK TABLE chaos.lock_target IN ACCESS EXCLUSIVE MODE"));
+                                    "LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE"));
                         }
                     } else {
                         try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
-                                SqlTag.labTag("chaos-tablelock", "SELECT count(*) FROM chaos.lock_target"))) {
+                                SqlTag.labTag("chaos-tablelock", "SELECT count(*) FROM (SELECT 1 FROM " + table
+                                        + " LIMIT 1000) x"))) {
                             rs.next();
                             rows = rs.getLong(1);
                         }
@@ -421,8 +675,8 @@ public class ChaosWorkloads {
                         }
                     }
                     c.commit();
-                    return result("mode", hold ? "hold" : "read", "lockWaitMs", lockWaitMs, "heldMs", hold ? ms : 0,
-                            "rows", rows);
+                    return result("mode", hold ? "hold" : "read", "table", table, "lockWaitMs", lockWaitMs,
+                            "heldMs", hold ? ms : 0, "rows", rows);
                 } catch (SQLException e) {
                     c.rollback();
                     throw e;
@@ -437,19 +691,47 @@ public class ChaosWorkloads {
      * REPEATABLE READ transaction: satırı okur, holdMs bekler, günceller. Aynı satırı bu arada başka bir transaction
      * güncellediyse PostgreSQL 40001 (could not serialize access) verir; uygulama sınırlı retry yapar.
      */
-    public Map<String, Object> serialization(int records, long holdMs, int retries) throws SQLException {
+    public Map<String, Object> serialization(String scope, int records, long holdMs, long lockMs, int retries)
+            throws SQLException {
         int n = clamp(records, 1, 400);
         long hold = Math.min(Math.max(0, holdMs), 5_000);
+        long lock = Math.min(Math.max(0, lockMs), 5_000);
+        boolean biz = business(scope);
         int maxAttempts = clamp(retries, 0, 5) + 1;
         int id = 500 + ThreadLocalRandom.current().nextInt(n);      // 0..499 row contention (S02) ile çakışmaz
         return withPermit(() -> {
             int conflicts = 0;
             for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-                try (Connection c = ds.getConnection()) {
+                try (Connection c = acquire()) {
                     int before = c.getTransactionIsolation();
                     c.setAutoCommit(false);
                     c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
                     try {
+                        if (biz) {
+                            // scope=business: snapshot alınır, beklenir, sonra sıcak uçuşun iş satırına NO-OP UPDATE
+                            // yapılır (veri değişmez). Bu arada başka bir transaction (iş isteği ya da başka bir chaos
+                            // transaction'ı) satırı güncellediyse PostgreSQL 40001 verir; güncellemediyse row lock
+                            // alınır ve lockMs tutulur (iş istekleri bu sürede bekler).
+                            List<Long> hot = hotFlights(c);
+                            long flight = hot.get(id % Math.min(n, hot.size()));
+                            try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-serial",
+                                    "SELECT count(*) FROM flightops.flight WHERE flight_id = ?"))) {
+                                ps.setLong(1, flight);
+                                ps.executeQuery().close();
+                            }
+                            sleepInTx(c, "chaos-serial", hold);
+                            for (String t : businessRowTables()) {
+                                try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-serial",
+                                        "UPDATE " + t + " SET updated_at = updated_at WHERE flight_id = ?"))) {
+                                    ps.setLong(1, flight);
+                                    ps.executeUpdate();
+                                }
+                            }
+                            sleepInTx(c, "chaos-serial", lock);
+                            c.commit();
+                            return result("scope", "business", "flightId", flight, "attempts", attempt,
+                                    "conflicts", conflicts);
+                        }
                         try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-serial",
                                 "SELECT counter FROM chaos.shared_records WHERE id = ?"))) {
                             ps.setInt(1, id);
@@ -496,7 +778,7 @@ public class ChaosWorkloads {
         int reps = clamp(payloadBytes / 32, 1, 16);
         long gen = generation.get();
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(true);
                 long t0 = System.nanoTime();
                 int done = 0;
@@ -524,12 +806,39 @@ public class ChaosWorkloads {
      * chaos.churn satırlarını toplu günceller (indeksli sütun değişir → HOT olmayan güncelleme): dead tuple, WAL ve
      * autovacuum işi üretir. Satırlar SKIP LOCKED ile seçilir; workload'lar birbirini row lock'ta bekletmez.
      */
-    public Map<String, Object> updateChurn(int rows, int batches) throws SQLException {
+    public Map<String, Object> updateChurn(String scope, int rows, int batches) throws SQLException {
         int n = clamp(rows, 1, 5_000);
-        int b = clamp(batches, 1, 50);
         long gen = generation.get();
+        if (business(scope)) {
+            // scope=business: sıcak uçuşların iş satırlarına NO-OP UPDATE (veri değişmez, her UPDATE bir dead tuple
+            // bırakır). Açık bir snapshot vacuum'u engelliyorsa bu satırların sürüm zinciri uzar ve aynı satırı
+            // okuyan / güncelleyen iş istekleri yavaşlar. SKIP LOCKED: iş isteğinin tuttuğu satır beklenmez.
+            int b = clamp(batches, 1, 2_000);
+            return withPermit(() -> {
+                try (Connection c = acquire()) {
+                    c.setAutoCommit(true);
+                    long t0 = System.nanoTime();
+                    List<Long> hot = hotFlights(c);
+                    Long[] ids = hot.subList(0, Math.min(hot.size(), clamp(rows, 1, 64))).toArray(new Long[0]);
+                    long updated = 0;
+                    for (String t : businessRowTables()) {
+                        try (PreparedStatement ps = c.prepareStatement(SqlTag.labTag("chaos-churn",
+                                "UPDATE " + t + " SET updated_at = updated_at WHERE flight_id IN (SELECT flight_id FROM "
+                                        + t + " WHERE flight_id = ANY(?) FOR UPDATE SKIP LOCKED)"))) {
+                            ps.setArray(1, c.createArrayOf("bigint", ids));
+                            for (int i = 0; i < b && generation.get() == gen; i++) {
+                                updated += ps.executeUpdate();
+                            }
+                        }
+                    }
+                    return result("scope", "business", "tables", businessRowTables(), "updated", updated,
+                            "ms", (System.nanoTime() - t0) / 1_000_000);
+                }
+            });
+        }
+        int b = clamp(batches, 1, 50);
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(true);
                 long t0 = System.nanoTime();
                 long updated = 0;
@@ -555,7 +864,7 @@ public class ChaosWorkloads {
         int k = ThreadLocalRandom.current().nextInt(clamp(keys, 1, 1_000));
         long hold = Math.min(Math.max(0, holdMs), 10_000);
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try {
                     long t0 = System.nanoTime();
@@ -585,9 +894,12 @@ public class ChaosWorkloads {
      * dolu durur ve snapshot (backend_xmin) tutulduğu için vacuum dead tuple'ları temizleyemez. Lock tutmaz.
      * Sunucu sınırı: rolün idle_in_transaction_session_timeout değeri (30 s).
      */
-    public Map<String, Object> idleInTransaction(int sessions, long holdMs) {
+    public Map<String, Object> idleInTransaction(int sessions, long holdMs, boolean pooled) {
         int n = clamp(sessions, 1, props.maxStormConnections());
         long hold = Math.min(Math.max(0, holdMs), 25_000);
+        if (pooled) {
+            return idleInPool(n, hold);
+        }
         String url = env.getRequiredProperty("spring.datasource.url")
                 .replaceAll("ApplicationName=[^&]*", "ApplicationName=" + app + "-lab-idle");
         String user = env.getRequiredProperty("spring.datasource.username");
@@ -630,6 +942,57 @@ public class ChaosWorkloads {
                 "interrupted", generation.get() != gen);
     }
 
+    /**
+     * pooled=true: session'lar uygulamanın KENDİ pool'undan alınır ve transaction açık bırakılır (connection leak:
+     * commit / rollback etmeyi unutan kod). PostgreSQL'de "idle in transaction" görünür ve snapshot tutulur; ayrıca
+     * pool'daki bağlantılar azaldığı için iş istekleri bağlantı bekler, pool tümüyle tutulursa connection timeout
+     * alır. Pool'dan bağlantı alınamayan session'lar "failed" sayılır.
+     */
+    private Map<String, Object> idleInPool(int n, long hold) {
+        long gen = generation.get();
+        AtomicInteger ok = new AtomicInteger();
+        AtomicInteger failed = new AtomicInteger();
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            ts.add(Thread.ofVirtual().start(() -> {
+                try (Connection c = ds.getConnection()) {
+                    int before = c.getTransactionIsolation();
+                    c.setAutoCommit(false);
+                    c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+                    try {
+                        try (Statement st = c.createStatement()) {
+                            st.executeQuery(SqlTag.labTag("chaos-idle", "SELECT count(*) FROM chaos.shared_records")).close();
+                        }
+                        ok.incrementAndGet();
+                        long end = System.nanoTime() + hold * 1_000_000;
+                        while (System.nanoTime() < end && generation.get() == gen) {
+                            sleepQuietly(200);
+                        }
+                    } finally {
+                        c.rollback();
+                        c.setTransactionIsolation(before);
+                        c.setAutoCommit(true);
+                    }
+                } catch (SQLException e) {
+                    failed.incrementAndGet();
+                }
+            }));
+        }
+        for (Thread t : ts) {
+            try {
+                t.join(hold + 15_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (ok.get() == 0) {
+            throw new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, "IDLE_ALL_FAILED",
+                    "pool'dan bağlantı alınamadı (" + failed.get() + ")");
+        }
+        return result("sessions", ok.get(), "failed", failed.get(), "heldMs", hold, "pooled", true,
+                "interrupted", generation.get() != gen);
+    }
+
     // ------------------------------------------------------------------ parallel query fan-out (S15)
 
     /**
@@ -640,7 +1003,7 @@ public class ChaosWorkloads {
         int w = clamp(workers, 1, 8);
         int pct = clamp(scanPct, 1, 100);
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try (Statement st = c.createStatement()) {
                     st.execute("SET LOCAL max_parallel_workers_per_gather = " + w);
@@ -687,7 +1050,7 @@ public class ChaosWorkloads {
         int n = clamp(queries, 1, 5_000);
         long gen = generation.get();
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(true);
                 long t0 = System.nanoTime();
                 int done = 0;
@@ -716,7 +1079,7 @@ public class ChaosWorkloads {
         double holdSec = Math.min(Math.max(0, holdMs), 10_000) / 1000.0;
         int rows = clamp(kRows, 10, 400) * 1_000;       // satır başına ≈ 0,3 kB → en fazla ≈ 120 MB
         return withPermit(() -> {
-            try (Connection c = ds.getConnection()) {
+            try (Connection c = acquire()) {
                 c.setAutoCommit(false);
                 try (Statement st = c.createStatement()) {
                     st.execute("SET LOCAL work_mem = '" + mb + "MB'");
@@ -892,7 +1255,7 @@ public class ChaosWorkloads {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ballastFreedMb", freed / MB);
         out.put("burningThreads", burning.get());
-        try (Connection c = ds.getConnection()) {
+        try (Connection c = acquire()) {
             out.put("writeSinkTrimmed", trimWriteSink(c, 0));
         } catch (SQLException e) {
             out.put("writeSinkTrimmed", -1);
@@ -928,7 +1291,7 @@ public class ChaosWorkloads {
     }
 
     private Map<String, Object> timedQuery(String kind, String sql, int param, int errorPct) throws SQLException {
-        try (Connection c = ds.getConnection()) {
+        try (Connection c = acquire()) {
             c.setAutoCommit(false);
             try {
                 long t0 = System.nanoTime();

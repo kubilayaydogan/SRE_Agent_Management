@@ -36,10 +36,10 @@ export const INTENSITY_LABEL: Record<Intensity, string> = {
   LIGHT: 'Hafif', MEDIUM: 'Orta', HIGH: 'Yüksek', CRITICAL: 'Kritik', CUSTOM: 'Özel',
 }
 export const INTENSITY_HELP: Record<Intensity, string> = {
-  LIGHT: 'Ölçülebilir ama küçük etki. İlk deneme için uygun.',
-  MEDIUM: 'Belirgin yavaşlama; hata beklenmez.',
-  HIGH: 'Ciddi yavaşlama, timeout ve hata görülebilir.',
-  CRITICAL: 'Sınıra kadar zorlar; uygulama geçici olarak yanıt vermeyebilir.',
+  LIGHT: 'Etki yalnız veritabanında görülür; uygulamaların iş isteklerinde yavaşlama beklenmez. İlk deneme için uygun.',
+  MEDIUM: 'Uygulamalarda belirgin yavaşlama (p95 en az 1,5 katı); hata beklenmez.',
+  HIGH: 'Ciddi yavaşlama (p95 en az 3 katı); connection pool dolar, iş istekleri bağlantı bekler.',
+  CRITICAL: 'Sınıra kadar zorlar; iş isteklerinde connection timeout ve 503 görülür.',
   CUSTOM: 'Değerleri kendiniz girersiniz. Boş bıraktığınız alanlar ortama göre ayarlanır.',
 }
 export function intensityLabel(i: string | null | undefined): string {
@@ -207,6 +207,18 @@ export const PARAM_LABEL: Record<string, string> = {
   snapshotHoldMs: 'Snapshot tutma süresi (ms)',
   sortMb: 'Sort başına bellek (MB)',
   workersPerApp: 'Uygulama başına worker',
+  businessTraffic: 'İş trafiğinin hedefi',
+  cycleMs: 'Çağrı başına bağlantı tutma süresi (ms)',
+  lockedPct: 'Tablonun kilitli kaldığı süre (%)',
+  hotFlights: 'Kilitlenen sıcak uçuş sayısı',
+  lockMs: 'Row lock tutma süresi (ms)',
+  table: 'Hedef tablo',
+  stormConnectionsPerApp: 'Uygulama başına açılan bağlantı',
+  evictPool: 'Pool bağlantıları yenilenir',
+  longSessions: 'Sürekli açık session',
+  poolFullMs: 'Pool\'un tümüyle tutulduğu süre (ms)',
+  poolFullEverySec: 'Tekrar aralığı (sn)',
+  businessUpdateRoundsPerCall: 'Çağrı başına iş satırı UPDATE turu',
   estimatedPeakMb: 'Tahmini en yüksek bellek (MB)',
   subScenarios: 'Seçilen senaryolar',
 }

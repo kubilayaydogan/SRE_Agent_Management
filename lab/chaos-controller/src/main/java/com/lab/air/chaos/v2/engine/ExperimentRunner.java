@@ -125,18 +125,46 @@ public final class ExperimentRunner {
                 if (!props.allowedApps().contains(app)) {
                     continue;
                 }
-                Action a = Action.traffic("background-" + app, app, traffic.rpsPerApp(), traffic.users(),
-                        traffic.timeoutMs(), traffic.retries(), traffic.hotRows(), false);
+                // senaryo iş trafiği istiyorsa (plan.traffic) deney isteğindeki ayarla birleştirilir: büyük olan
+                var bt = plan.traffic();
+                Action a = Action.traffic("background-" + app, app,
+                        bt == null ? traffic.rpsPerApp() : Math.max(traffic.rpsPerApp(), bt.rpsPerApp()),
+                        bt == null ? traffic.users() : Math.max(traffic.users(), bt.users()),
+                        traffic.timeoutMs(), traffic.retries(), traffic.hotRows() || (bt != null && bt.hotRows()), false);
                 actuators.add(new Actuators.Traffic(a, http, corr, pools, catalog, json, this::nowMs,
                         traffic.readWriteRatio(), traffic.thinkTimeMs(), traffic.retryBackoffMs()));
             }
         }
         this.controller = plan.control() == null ? null
                 : new AdaptiveController(plan.control().target(), plan.control().tolerancePct(), 0.15);
+        if (plan.control() != null && plan.control().metric() == Metric.DB_CPU_PCT) {
+            int dutyWorkers = plan.actions().stream().filter(Action::dutyControlled).mapToInt(Action::maxWorkers).sum();
+            int max = Actuators.dutyMaxPct(db == null ? null : db.cpus(), dutyWorkers);
+            actuators.forEach(x -> {
+                if (x instanceof Actuators.Loop l) {
+                    l.setDutyMaxPct(max);
+                }
+            });
+            if (max < 100) {
+                exp.log("INFO", "iş payı üst sınırı %" + max + " (" + dutyWorkers + " worker, DB CPU çekirdeği "
+                        + db.cpus() + ")");
+            }
+        }
     }
 
     public String id() {
         return exp.id;
+    }
+
+    /**
+     * Sıcak uçuşların kalkışı geçmişte kalmasın: kalkışı geçen uçuşa rezervasyon, check-in ve bagaj isteği iş kuralıyla
+     * reddedilir (409) ve kilitlenen satırlara hiç ulaşmaz; kilit senaryoları iş isteklerini etkileyemez (canlı
+     * kalibrasyon, 2026-11-29). Flight Ops kalkışı 2 günden yakın sıcak uçuşları tam gün adımlarıyla ileri alır.
+     */
+    private void rollHotFlights() {
+        ChaosHttp.Result r = http.call("flightops", "POST", "/lab/flights/roll-hot", null, corr, "setup", 5_000, true);
+        exp.log(r.ok() ? "INFO" : "WARN", "sıcak uçuş tarih kontrolü: HTTP " + r.status()
+                + (r.body() == null ? "" : " " + r.body()));
     }
 
     public Experiment experiment() {
@@ -189,6 +217,7 @@ public final class ExperimentRunner {
                 transition(State.FAILED, bad);
                 return;
             }
+            rollHotFlights();
             poolRefresh.scheduleWithFixedDelay(() -> {
                 try {
                     pools.refresh();

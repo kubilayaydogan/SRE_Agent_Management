@@ -71,7 +71,8 @@ public record ScenarioDef(
 
     public enum Kind { LOOP, NETEM, TRAFFIC }
 
-    public enum Scope { INITIATOR, TARGETS, ANY_TARGET, ANY_NON_INITIATOR, DB, APPVM, PART }
+    /** ANY_PARTICIPANT: yükü başlatan uygulamalardan (initiator + hedefler) en az biri. */
+    public enum Scope { INITIATOR, TARGETS, ANY_TARGET, ANY_NON_INITIATOR, ANY_PARTICIPANT, DB, APPVM, PART }
 
     public enum Agg { MAX, AVG, P90 }
 
@@ -79,39 +80,49 @@ public record ScenarioDef(
      * Somut eylem.
      * LOOP: workers adet sanal thread path'i çağırır ({hotFlight}, {pair}, {peer} yer tutucuları her çağrıda çözülür);
      * ratePerWorker > 0 ise worker başına saniyede o kadar çağrı (aksi halde ardışık).
+     * dutyControlled: worker sayısı sabittir (maxWorkers; uygulamanın pool'unu bu kadar bağlantı meşgul eder) ve
+     * adaptive controller'ın level'ı worker sayısını değil her çağrının iş payını (dutyPct) ayarlar.
      * NETEM: app'in sidecar'ına netemTarget için delay/loss. TRAFFIC: app'e iş trafiği (Catalog karışımı).
      */
     public record Action(String part, Kind kind, String app, String path, Map<String, String> params,
                          int minWorkers, int maxWorkers, double ratePerWorker, boolean controlled, int startOffsetSec,
                          String netemTarget, int delayMs, int jitterMs, double lossPct,
-                         double trafficRps, int trafficTimeoutMs, int trafficRetries, boolean hotRows) {
+                         double trafficRps, int trafficTimeoutMs, int trafficRetries, boolean hotRows,
+                         boolean dutyControlled) {
 
         public static Action loop(String part, String app, String path, Map<String, String> params, int min, int max,
                                   double rate, boolean controlled) {
             return new Action(part, Kind.LOOP, app, path, params, min, max, rate, controlled, 0, null, 0, 0, 0,
-                    0, 0, 0, false);
+                    0, 0, 0, false, false);
+        }
+
+        /** Sabit sayıda worker; yük seviyesi çağrı başına iş payıyla (dutyPct) kontrol edilir. */
+        public static Action duty(String part, String app, String path, Map<String, String> params, int workers) {
+            return new Action(part, Kind.LOOP, app, path, params, workers, workers, 0, true, 0, null, 0, 0, 0,
+                    0, 0, 0, false, true);
         }
 
         public static Action netem(String part, String app, String target, int delayMs, int jitterMs, double lossPct) {
             return new Action(part, Kind.NETEM, app, null, Map.of(), 0, 0, 0, false, 0, target, delayMs, jitterMs,
-                    lossPct, 0, 0, 0, false);
+                    lossPct, 0, 0, 0, false, false);
         }
 
         public static Action traffic(String part, String app, double rps, int users, int timeoutMs, int retries,
                                      boolean hotRows, boolean controlled) {
             return new Action(part, Kind.TRAFFIC, app, null, Map.of(), Math.max(1, users / 4), users, 0, controlled, 0,
-                    null, 0, 0, 0, rps, timeoutMs, retries, hotRows);
+                    null, 0, 0, 0, rps, timeoutMs, retries, hotRows, false);
         }
 
         public Action offset(int sec) {
             return new Action(part, kind, app, path, params, minWorkers, maxWorkers, ratePerWorker, controlled, sec,
-                    netemTarget, delayMs, jitterMs, lossPct, trafficRps, trafficTimeoutMs, trafficRetries, hotRows);
+                    netemTarget, delayMs, jitterMs, lossPct, trafficRps, trafficTimeoutMs, trafficRetries, hotRows,
+                    dutyControlled);
         }
 
         public Action renamed(String newPart) {
             return new Action(newPart, kind, app, path, params, minWorkers, maxWorkers, ratePerWorker, controlled,
                     startOffsetSec, netemTarget, delayMs, jitterMs, lossPct, trafficRps, trafficTimeoutMs,
-                    trafficRetries, hotRows);
+                    trafficRetries, hotRows, dutyControlled);
         }
     }
 
@@ -147,7 +158,24 @@ public record ScenarioDef(
         }
     }
 
+    /**
+     * Senaryonun istediği iş trafiği: deney boyunca (baseline dahil) TÜM iş uygulamalarına gerçek REST istekleri.
+     * hotRows → yazma istekleri sıcak uçuşlara gider (lock senaryolarının kilitlediği satırlar). Deney isteğindeki
+     * trafik ayarıyla birleştirilir (büyük olan geçerlidir); istek trafiği kapattıysa uygulanmaz.
+     */
+    public record BusinessTraffic(double rpsPerApp, int users, boolean hotRows) {
+    }
+
     public record Plan(List<Action> actions, Control control, List<Criterion> criteria, List<String> abortExtra,
-                       Map<String, Object> parameters) {
+                       Map<String, Object> parameters, BusinessTraffic traffic) {
+
+        public Plan(List<Action> actions, Control control, List<Criterion> criteria, List<String> abortExtra,
+                    Map<String, Object> parameters) {
+            this(actions, control, criteria, abortExtra, parameters, null);
+        }
+
+        public Plan withTraffic(BusinessTraffic t) {
+            return new Plan(actions, control, criteria, abortExtra, parameters, t);
+        }
     }
 }

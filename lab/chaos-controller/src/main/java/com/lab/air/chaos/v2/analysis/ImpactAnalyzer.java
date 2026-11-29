@@ -161,6 +161,8 @@ public final class ImpactAnalyzer {
             case TARGETS, ANY_TARGET -> in.targets().stream().filter(t -> !t.equals(in.initiator())).toList().isEmpty()
                     ? List.of(in.initiator()) : in.targets().stream().filter(t -> !t.equals(in.initiator())).toList();
             case ANY_NON_INITIATOR -> in.apps().stream().filter(a -> !a.equals(in.initiator())).toList();
+            case ANY_PARTICIPANT -> java.util.stream.Stream.concat(java.util.stream.Stream.of(in.initiator()),
+                    in.targets().stream()).distinct().toList();
             case PART -> List.of(c.part());
             case DB, APPVM -> java.util.Collections.singletonList((String) null);
         };

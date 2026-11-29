@@ -39,7 +39,9 @@ function actionText(a: Action): string {
         load = params.mode === 'hold' ? 'tabloyu kilitleyip tutar (ACCESS EXCLUSIVE)' : 'kilitli tabloyu okumaya çalışır'
       }
       const workers = a.minWorkers === a.maxWorkers ? `${a.maxWorkers} worker` : `${a.minWorkers}–${a.maxWorkers} worker`
-      return `${app}: ${load} · ${workers}` + (a.controlled ? ' (sayı kendiliğinden ayarlanır)' : '')
+      const target = params.scope === 'business' ? ' · iş tabloları / sıcak uçuş satırları' : ''
+      const control = a.dutyControlled ? ' (çağrı başına iş payı kendiliğinden ayarlanır)' : a.controlled ? ' (sayı kendiliğinden ayarlanır)' : ''
+      return `${app}: ${load}${target} · ${workers}` + control
     }
     case 'NETEM':
       return `${app} → ${a.netemTarget} arasına ${a.delayMs} ms latency, %${a.lossPct} packet loss`

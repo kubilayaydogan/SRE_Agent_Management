@@ -4,6 +4,7 @@ import com.lab.air.chaos.ChaosProperties;
 import com.lab.air.chaos.RunGate;
 import com.lab.air.chaos.engine.ExperimentService;
 import com.lab.air.chaos.v2.analysis.ImpactAnalyzer;
+import com.lab.air.chaos.v2.engine.Actuators;
 import com.lab.air.chaos.v2.engine.AdaptiveController;
 import com.lab.air.chaos.v2.engine.Orchestrator;
 import com.lab.air.chaos.v2.engine.ReportWriter;
@@ -248,8 +249,8 @@ class V2UnitTest {
     @Test
     void intensityIncreasesControlTargets() {
         ScenarioRegistry reg = new ScenarioRegistry();
-        for (String id : List.of("S01", "S02", "S04", "S05", "S06", "S07", "S08", "S09", "S10", "S11", "S12", "S13",
-                "S14", "S15", "S16", "S17", "S19")) {
+        // kapalı döngü (adaptive controller) kullanan senaryolar; diğerleri sabit, pool'a göre boyutlanan yük üretir
+        for (String id : List.of("S04", "S06", "S07", "S09", "S15", "S17")) {
             double prev = -1;
             for (Intensity in : List.of(Intensity.LIGHT, Intensity.MEDIUM, Intensity.HIGH, Intensity.CRITICAL)) {
                 var p = reg.get(id).orElseThrow().plan()
@@ -277,6 +278,94 @@ class V2UnitTest {
                 a.poolPending(), a.poolMax(), a.rps(), a.errorPct(), a.p95Ms(), a.p99Ms(), a.dbConnections(),
                 a.dbLockWaits(), null, start);
         return new Sample(b.at(), b.tMs(), b.phase(), Map.of("checkin", x), b.db(), b.appVm(), b.workloads(), b.traffic());
+    }
+
+    @Test
+    void everyScenarioIsBuiltToAffectApplications() {
+        ScenarioRegistry reg = new ScenarioRegistry();
+        for (ScenarioDef d : reg.all()) {
+            for (Intensity in : List.of(Intensity.LIGHT, Intensity.MEDIUM, Intensity.HIGH, Intensity.CRITICAL)) {
+                var p = d.plan().apply(new Ctx("checkin", List.of("checkin", "baggage"), in, null, CAL, new Random(3)));
+                String tag = d.id() + " " + in;
+                assertNotNull(p.traffic(), tag + ": iş trafiği istenmeli");
+                assertTrue(p.traffic().rpsPerApp() >= 10, tag);
+                assertTrue(p.abortExtra().contains(com.lab.air.chaos.v2.engine.SafetyGuard.APP_ERRORS_RULE), tag);
+                var p95 = p.criteria().stream().filter(c -> c.metric() == Metric.APP_P95_MS).toList();
+                assertEquals(1, p95.size(), tag + ": tek p95 ölçütü");
+                assertEquals(Scope.ANY_PARTICIPANT, p95.getFirst().scope(), tag);
+                assertEquals(in != Intensity.LIGHT, p95.getFirst().required(),
+                        tag + ": uygulama etkisi MEDIUM ve üstünde zorunlu, LIGHT'ta beklenmez");
+                if (in != Intensity.LIGHT) {
+                    assertTrue(p95.getFirst().factor() >= 1.5, tag);
+                }
+            }
+        }
+    }
+
+    @Test
+    void loadIsSizedByTheApplicationPool() {
+        ScenarioRegistry reg = new ScenarioRegistry();
+        // pool = 8 → LIGHT 2 (iş isteklerine yer kalır), MEDIUM 8 (pool dolar), HIGH 12, CRITICAL 20 (sıra uzar)
+        int[] want = {2, 8, 12, 20};
+        Intensity[] ins = {Intensity.LIGHT, Intensity.MEDIUM, Intensity.HIGH, Intensity.CRITICAL};
+        for (String id : List.of("S02", "S04", "S05", "S06", "S07", "S08", "S11", "S12", "S13", "S15", "S16")) {
+            for (int i = 0; i < ins.length; i++) {
+                var p = reg.get(id).orElseThrow().plan()
+                        .apply(new Ctx("checkin", List.of("checkin", "baggage"), ins[i], null, CAL, new Random(3)));
+                Map<String, Integer> perApp = new java.util.HashMap<>();
+                p.actions().forEach(a -> perApp.merge(a.app(), a.maxWorkers(), Integer::sum));
+                // S02 MEDIUM: lock bekleyen worker pool'u zaten tuttuğu için pool'un yarısı yeter (canlı kalibrasyon)
+                int w = id.equals("S02") && ins[i] == Intensity.MEDIUM ? 4 : want[i];
+                assertEquals(Map.of("checkin", w, "baggage", w), perApp, id + " " + ins[i]);
+                for (var a : p.actions()) {
+                    assertEquals(a.minWorkers(), a.maxWorkers(), id + ": worker sayısı sabit (pool'a göre)");
+                    if (p.control() != null) {
+                        assertTrue(a.dutyControlled(), id + ": kapalı döngü iş payını ayarlar, worker sayısını değil");
+                    } else {
+                        assertTrue(a.params().containsKey("cycleMs") || a.params().containsKey("holdMs"),
+                                id + ": bağlantıyı tutma süresi verilmeli");
+                    }
+                }
+            }
+        }
+        assertEquals(2, Actuators.dutyPct(0.0));
+        assertEquals(50, Actuators.dutyPct(0.5));
+        assertEquals(100, Actuators.dutyPct(1.0));
+        // 32 worker, 6 çekirdek: level 1,0 en çok ~7 eşzamanlı query'ye karşılık gelir
+        assertEquals(23, Actuators.dutyMaxPct(6, 32));
+        assertEquals(90, Actuators.dutyMaxPct(6, 8));
+        assertEquals(100, Actuators.dutyMaxPct(null, 32));
+        assertEquals(23, Actuators.dutyPct(1.0, 23));
+        assertEquals(12, Actuators.dutyPct(0.5, 23));
+    }
+
+    @Test
+    void lockScenariosTargetBusinessObjects() {
+        ScenarioRegistry reg = new ScenarioRegistry();
+        for (String id : List.of("S01", "S02", "S03", "S08", "S09")) {
+            var p = reg.get(id).orElseThrow().plan()
+                    .apply(new Ctx("checkin", List.of("checkin", "baggage"), Intensity.HIGH, null, CAL, new Random(3)));
+            for (var a : p.actions()) {
+                assertEquals("business", a.params().get("scope"), id + " " + a.part());
+            }
+            if (!"S01".equals(id)) {
+                assertTrue(p.traffic().hotRows(), id + ": iş trafiği kilitlenen (sıcak) satırlara gitmeli");
+            }
+        }
+        // S14: session'lar uygulamanın kendi pool'undan alınır; S10: storm sırasında pool bağlantılarını yeniler
+        var s14 = reg.get("S14").orElseThrow().plan()
+                .apply(new Ctx("checkin", List.of("checkin"), Intensity.HIGH, null, CAL, new Random(3)));
+        int sessions = 0;
+        for (var a : s14.actions()) {
+            assertEquals("true", a.params().get("pooled"));
+            sessions += Integer.parseInt(a.params().get("sessions"));
+        }
+        assertEquals(8, sessions, "S14 HIGH: aralıklarla pool'un tümü tutulur");
+        var s10 = reg.get("S10").orElseThrow().plan()
+                .apply(new Ctx("checkin", List.of("checkin"), Intensity.HIGH, null, CAL, new Random(3)));
+        assertEquals("true", s10.actions().getFirst().params().get("evictPool"));
+        int storm = Integer.parseInt(s10.actions().getFirst().params().get("count")) * s10.actions().getFirst().maxWorkers();
+        assertTrue(storm >= 28 && storm <= 40, "S10 HIGH: rolün pool dışındaki slot'ları dolar (" + storm + ")");
     }
 
     @Test
@@ -422,8 +511,10 @@ class V2UnitTest {
         assertEquals(List.of("checkin", "baggage", "flightops"), s04.participants());
         assertEquals(3, s04.plan().actions().size(), "seçilen her uygulama yükü başlatır");
         assertEquals(s04.participants(), s04.expectedAffected());
-        assertEquals(List.of(), o.resolve(req("S13", "checkin", TargetMode.ALL, List.of(), 5L)).expectedAffected(),
-                "advisory lock iş endpoint'lerini etkilemez");
+        assertEquals(Set.copyOf(APPS), Set.copyOf(o.resolve(req("S13", "checkin", TargetMode.ALL, List.of(), 5L))
+                .expectedAffected()), "advisory lock bekleyen job'lar pool'u tutar: yükü başlatan uygulamalar etkilenir");
+        assertEquals(Set.copyOf(APPS), Set.copyOf(o.resolve(req("S02", "checkin", TargetMode.SINGLE, List.of(), 5L))
+                .expectedAffected()), "iş satırı lock'u lock zinciriyle tüm uygulamalara yayılır");
     }
 
     @Test

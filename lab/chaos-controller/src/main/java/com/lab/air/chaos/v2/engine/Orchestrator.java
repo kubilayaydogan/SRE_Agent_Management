@@ -294,7 +294,7 @@ public class Orchestrator {
         participants.add(initiator);
         tl.stream().filter(x -> !participants.contains(x)).forEach(participants::add);
         plan.actions().stream().map(ScenarioDef.Action::app).filter(x -> !participants.contains(x)).forEach(participants::add);
-        return new Resolved(def, ctx, plan, participants, expectedAffected(def, initiator, participants), seed);
+        return new Resolved(def, ctx, plan, participants, expectedAffected(def, apps, participants), seed);
     }
 
     private static int participantsCount(String initiator, Set<String> targets) {
@@ -303,16 +303,18 @@ public class Orchestrator {
         return s.size();
     }
 
-    /** Senaryonun doğasına göre etkilenmesi BEKLENEN uygulamalar (gözlenenle raporda karşılaştırılır). */
-    static List<String> expectedAffected(ScenarioDef def, String initiator, List<String> participants) {
+    /**
+     * Senaryonun doğasına göre etkilenmesi BEKLENEN uygulamalar (gözlenenle raporda karşılaştırılır). Yükü başlatan
+     * uygulamalar her senaryoda beklenir (yük onların pool'unu ve iş satırlarını tutar). Paylaşılan iş satırlarını /
+     * tablolarını kilitleyen ya da paylaşılan DB kaynağını doyuran senaryolarda etki lock zinciri ve ortak kaynak
+     * üzerinden diğer uygulamalara da yayılır.
+     */
+    static List<String> expectedAffected(ScenarioDef def, List<String> apps, List<String> participants) {
         if (def == null) {
             return participants;
         }
         return switch (def.id()) {
-            // bekleme yalnız chaos.* nesnelerinde ya da boşta duran oturumlarda: etki DB (lock / session) ve workload
-            // seviyesindedir, iş endpoint'lerinde beklenmez
-            case "S01", "S02", "S08", "S09", "S13", "S14" -> List.of();
-            // paylaşılan DB kaynağı (CPU, I/O, WAL, bellek) tüketilir: yükü başlatan uygulamalar; diğerleri yoğunluğa bağlı
+            case "S01", "S02", "S03", "S08", "S09", "S17", "S19" -> apps;
             default -> participants;
         };
     }
@@ -340,6 +342,7 @@ public class Orchestrator {
             return x;
         }).toList());
         m.put("parameters", r.plan().parameters());
+        m.put("businessTraffic", r.plan().traffic());
         m.put("calibration", r.ctx().cal());
         return m;
     }

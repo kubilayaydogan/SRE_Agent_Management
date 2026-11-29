@@ -24,12 +24,22 @@ public class ChaosLabController {
         this.w = w;
     }
 
+    /**
+     * Her chaos ucunda geçerli ortak parametreler: çağrı, işi bittikten sonra pool bağlantısını tutar (bkz.
+     * {@link ChaosWorkloads#hold(long, int)}). Verilmezse önceki isteğin kuralı temizlenir.
+     */
+    @org.springframework.web.bind.annotation.ModelAttribute
+    void connectionHold(@RequestParam(defaultValue = "0") long cycleMs, @RequestParam(defaultValue = "0") int dutyPct) {
+        w.hold(cycleMs, dutyPct);
+    }
+
     @Op("lab_chaos_contend")
     @PostMapping("/contend")
-    public Map<String, Object> contend(@RequestParam(defaultValue = "10") int records,
+    public Map<String, Object> contend(@RequestParam(defaultValue = "chaos") String scope,
+                                       @RequestParam(defaultValue = "10") int records,
                                        @RequestParam(defaultValue = "500") long holdMs,
                                        @RequestParam(defaultValue = "0") int errorPct) throws SQLException {
-        return w.contend(records, holdMs, errorPct);
+        return w.contend(scope, records, holdMs, errorPct);
     }
 
     @Op("lab_chaos_long_tx")
@@ -51,9 +61,10 @@ public class ChaosLabController {
 
     @Op("lab_chaos_heavy_read")
     @PostMapping("/heavy-read")
-    public Map<String, Object> heavyRead(@RequestParam(defaultValue = "50") int scanPct,
+    public Map<String, Object> heavyRead(@RequestParam(defaultValue = "chaos") String scope,
+                                         @RequestParam(defaultValue = "50") int scanPct,
                                          @RequestParam(defaultValue = "0") int errorPct) throws SQLException {
-        return w.heavyRead(scanPct, errorPct);
+        return w.heavyRead(scope, scanPct, errorPct);
     }
 
     @Op("lab_chaos_temp_spill")
@@ -73,32 +84,37 @@ public class ChaosLabController {
 
     @Op("lab_chaos_deadlock")
     @PostMapping("/deadlock")
-    public Map<String, Object> deadlock(@RequestParam int pair, @RequestParam(defaultValue = "ab") String order,
+    public Map<String, Object> deadlock(@RequestParam(defaultValue = "chaos") String scope,
+                                        @RequestParam int pair, @RequestParam(defaultValue = "ab") String order,
                                         @RequestParam(defaultValue = "300") long holdMs,
                                         @RequestParam(defaultValue = "1") int retries) throws SQLException {
-        return w.deadlock(pair, order, holdMs, retries);
+        return w.deadlock(scope, pair, order, holdMs, retries);
     }
 
     @Op("lab_chaos_connection_storm")
     @PostMapping("/connection-storm")
     public Map<String, Object> storm(@RequestParam(defaultValue = "10") int count,
-                                     @RequestParam(defaultValue = "1000") long holdMs) {
-        return w.connectionStorm(count, holdMs);
+                                     @RequestParam(defaultValue = "1000") long holdMs,
+                                     @RequestParam(defaultValue = "false") boolean evictPool) {
+        return w.connectionStorm(count, holdMs, evictPool);
     }
 
     @Op("lab_chaos_table_lock")
     @PostMapping("/table-lock")
-    public Map<String, Object> tableLock(@RequestParam(defaultValue = "read") String mode,
+    public Map<String, Object> tableLock(@RequestParam(defaultValue = "chaos") String scope,
+                                         @RequestParam(defaultValue = "read") String mode,
                                          @RequestParam(defaultValue = "1000") long holdMs) throws SQLException {
-        return w.tableLock(mode, holdMs);
+        return w.tableLock(scope, mode, holdMs);
     }
 
     @Op("lab_chaos_serialization")
     @PostMapping("/serialization")
-    public Map<String, Object> serialization(@RequestParam(defaultValue = "10") int records,
+    public Map<String, Object> serialization(@RequestParam(defaultValue = "chaos") String scope,
+                                             @RequestParam(defaultValue = "10") int records,
                                              @RequestParam(defaultValue = "100") long holdMs,
+                                             @RequestParam(defaultValue = "0") long lockMs,
                                              @RequestParam(defaultValue = "1") int retries) throws SQLException {
-        return w.serialization(records, holdMs, retries);
+        return w.serialization(scope, records, holdMs, lockMs, retries);
     }
 
     @Op("lab_chaos_commit_storm")
@@ -110,9 +126,10 @@ public class ChaosLabController {
 
     @Op("lab_chaos_update_churn")
     @PostMapping("/update-churn")
-    public Map<String, Object> updateChurn(@RequestParam(defaultValue = "500") int rows,
+    public Map<String, Object> updateChurn(@RequestParam(defaultValue = "chaos") String scope,
+                                           @RequestParam(defaultValue = "500") int rows,
                                            @RequestParam(defaultValue = "5") int batches) throws SQLException {
-        return w.updateChurn(rows, batches);
+        return w.updateChurn(scope, rows, batches);
     }
 
     @Op("lab_chaos_advisory_lock")
@@ -125,8 +142,9 @@ public class ChaosLabController {
     @Op("lab_chaos_idle_in_tx")
     @PostMapping("/idle-in-tx")
     public Map<String, Object> idleInTx(@RequestParam(defaultValue = "5") int sessions,
-                                        @RequestParam(defaultValue = "10000") long holdMs) {
-        return w.idleInTransaction(sessions, holdMs);
+                                        @RequestParam(defaultValue = "10000") long holdMs,
+                                        @RequestParam(defaultValue = "false") boolean pooled) {
+        return w.idleInTransaction(sessions, holdMs, pooled);
     }
 
     @Op("lab_chaos_parallel_query")

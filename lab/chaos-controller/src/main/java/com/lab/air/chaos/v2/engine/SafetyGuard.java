@@ -20,6 +20,11 @@ public final class SafetyGuard {
     public static final int CONSECUTIVE = 3;
     /** Uygulama / DB ölçümü bu kadar ardışık örnekte yoksa (2 s × 15 = 30 s) abort. */
     public static final int UNREACHABLE = 15;
+    /** Plan kuralı: herhangi bir uygulamada iş isteklerinin error rate'i bu değeri {@link #APP_ERRORS_TICKS} örnek aşarsa abort. */
+    public static final String APP_ERRORS_RULE = "iş isteklerinde error rate ≥ %60";
+    public static final double APP_ERRORS_PCT = 60;
+    /** 10 sn'lik kayan pencere bir kez tümüyle dolsun: 8 örnek × 2 sn. */
+    public static final int APP_ERRORS_TICKS = 8;
 
     private final V2Properties props;
     private final Budget budget;
@@ -75,6 +80,16 @@ public final class SafetyGuard {
                         props.maxDbGrowthMb())});
             }
         }
+        if (extra.contains(APP_ERRORS_RULE) && s.apps() != null) {
+            // etki istenen bir şeydir ama iş isteklerinin çoğu hata alıyorsa deney amacını aşmıştır
+            for (var e : s.apps().entrySet()) {
+                AppSample a = e.getValue();
+                if (a != null && a.up() && a.errorPct() != null && a.errorPct() >= APP_ERRORS_PCT) {
+                    viol.add(new String[]{"app-errors-" + e.getKey(), fmt(e.getKey()
+                            + " iş isteklerinde error rate %.0f%% ≥ %.0f%%", a.errorPct(), APP_ERRORS_PCT)});
+                }
+            }
+        }
         for (String app : apps) {
             AppSample a = s.apps() == null ? null : s.apps().get(app);
             if (a == null || !a.up()) {
@@ -112,7 +127,7 @@ public final class SafetyGuard {
         String reason = null;
         for (String[] v : viol) {
             now.add(v[0]);
-            int need = v[0].startsWith("app-restart") ? 1
+            int need = v[0].startsWith("app-restart") ? 1 : v[0].startsWith("app-errors") ? APP_ERRORS_TICKS
                     : v[0].startsWith("db-unreachable") || v[0].startsWith("app-down") ? UNREACHABLE : CONSECUTIVE;
             int c = streak.merge(v[0], 1, Integer::sum);
             if (c >= need && reason == null) {

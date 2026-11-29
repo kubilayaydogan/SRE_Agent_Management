@@ -344,6 +344,180 @@ class ChaosLabIT {
         assertEquals(0, status.get("ballastMb").asLong());
     }
 
+    // ------------------------------------------------------------------ scope=business: iş nesneleri ve pool
+
+    /** İki uçuşu "sıcak" işaretler (seed'den bağımsız) ve en küçük sıcak uçuş kimliğini döner. */
+    static long hotFlight() throws Exception {
+        try (Connection c = LabPostgres.owner(); var st = c.createStatement()) {
+            st.execute("""
+                    UPDATE flightops.flight SET is_hot = true WHERE flight_id IN
+                     (SELECT flight_id FROM flightops.flight_inventory ORDER BY flight_id LIMIT 2)""");
+        }
+        return scalar("SELECT min(flight_id) FROM flightops.flight WHERE is_hot");
+    }
+
+    /** owner oturumunda SQL çalıştırır; kaç ms beklediğini döner (lock bekleme ölçümü). */
+    static long timed(String sql) throws Exception {
+        long t0 = System.nanoTime();
+        try (Connection c = LabPostgres.owner(); var st = c.createStatement()) {
+            st.execute(sql);
+        }
+        return (System.nanoTime() - t0) / 1_000_000;
+    }
+
+    @Test
+    void businessRowContentionBlocksBusinessUpdateOnHotFlight() throws Exception {
+        long fid = hotFlight();
+        long before = scalar("SELECT extract(epoch FROM updated_at)*1000 FROM flightops.flight_inventory WHERE flight_id=" + fid);
+        var hold = postAsync("/lab/chaos/contend?scope=business&records=1&holdMs=1800");
+        Thread.sleep(400);
+        long waited = timed("UPDATE flightops.flight_inventory SET version = version WHERE flight_id = " + fid);
+        assertEquals(200, hold.get().statusCode(), hold.get().body());
+        assertEquals("business", json(hold.get()).get("scope").asString());
+        assertEquals(fid, json(hold.get()).get("flightId").asLong());
+        assertEquals(1, json(hold.get()).get("rowsLocked").asLong());
+        assertTrue(waited >= 900, "iş güncellemesi " + waited + " ms bekledi");
+        long after = scalar("SELECT extract(epoch FROM updated_at)*1000 FROM flightops.flight_inventory WHERE flight_id=" + fid);
+        assertEquals(before, after, "FOR UPDATE iş verisini değiştirmemeli");
+    }
+
+    @Test
+    void businessTableLockQueuesReadsOfTheBusinessTable() throws Exception {
+        var hold = postAsync("/lab/chaos/table-lock?scope=business&mode=hold&holdMs=1800");
+        Thread.sleep(400);
+        long waited = timed("SELECT count(*) FROM flightops.flight_inventory");
+        assertEquals(200, hold.get().statusCode(), hold.get().body());
+        assertEquals("flightops.flight_inventory", json(hold.get()).get("table").asString());
+        assertTrue(waited >= 900, "iş tablosunu okuyan query " + waited + " ms bekledi");
+    }
+
+    @Test
+    void businessSerializationConflictsWithConcurrentBusinessUpdate() throws Exception {
+        long fid = hotFlight();
+        var a = postAsync("/lab/chaos/serialization?scope=business&records=1&holdMs=1200&retries=0");
+        Thread.sleep(400);
+        // snapshot alındıktan sonra satır başka bir transaction tarafından güncellenir → 40001
+        timed("UPDATE flightops.flight_inventory SET version = version WHERE flight_id = " + fid);
+        assertTrue(a.get().statusCode() >= 400, "could not serialize access bekleniyordu: " + a.get().body());
+        var b = post("/lab/chaos/serialization?scope=business&records=1&holdMs=50&lockMs=100&retries=1");
+        assertEquals(200, b.statusCode(), b.body());
+        assertEquals(fid, json(b).get("flightId").asLong());
+    }
+
+    @Test
+    void businessDeadlockOnHotFlightRows() throws Exception {
+        hotFlight();
+        long before = scalar("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()");
+        var ab = postAsync("/lab/chaos/deadlock?scope=business&pair=0&order=ab&holdMs=700&retries=0");
+        var ba = postAsync("/lab/chaos/deadlock?scope=business&pair=0&order=ba&holdMs=700&retries=0");
+        List<Integer> codes = List.of(ab.get().statusCode(), ba.get().statusCode());
+        assertTrue(codes.contains(200), codes.toString());
+        assertTrue(codes.stream().anyMatch(c -> c >= 400), "biri deadlock ile iptal edilmeli: " + codes);
+        long after = waitForIncrease("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()", before);
+        assertTrue(after > before, "pg_stat_database.deadlocks artmalı");
+    }
+
+    @Test
+    void businessScanAndChurnLeaveBusinessDataUnchanged() throws Exception {
+        long fid = hotFlight();
+        long bookings = scalar("SELECT count(*) FROM reservation.booking");
+        long before = scalar("SELECT extract(epoch FROM updated_at)*1000 FROM flightops.flight_inventory WHERE flight_id=" + fid);
+        var read = post("/lab/chaos/heavy-read?scope=business&scanPct=100");
+        assertEquals(200, read.statusCode(), read.body());
+        assertEquals("reservation.booking", json(read).get("table").asString());
+        assertTrue(json(read).get("scans").asLong() >= 1, read.body());
+        assertTrue(json(read).get("ms").asLong() >= 250, "tarama çağrısı ölçülebilir iş yapmalı: " + read.body());
+        var churn = post("/lab/chaos/update-churn?scope=business&rows=4&batches=20");
+        assertEquals(200, churn.statusCode(), churn.body());
+        assertTrue(json(churn).get("updated").asLong() >= 20, churn.body());
+        assertEquals(bookings, scalar("SELECT count(*) FROM reservation.booking"));
+        assertEquals(before, scalar("SELECT extract(epoch FROM updated_at)*1000 FROM flightops.flight_inventory WHERE flight_id=" + fid),
+                "NO-OP update iş verisini değiştirmemeli");
+    }
+
+    @Test
+    void connectionIsHeldAfterWorkForCycleAndDuty() throws Exception {
+        long t0 = System.nanoTime();
+        var r = post("/lab/chaos/point-queries?queries=5&cycleMs=1500");
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(ms >= 1400, "cycleMs: bağlantı en az 1,5 sn tutulmalı, çağrı " + ms + " ms sürdü");
+        // dutyPct=20: iş ≥ 300 ms (tarama alt sınırı) → bağlantı işin 4 katı kadar daha tutulur
+        t0 = System.nanoTime();
+        var d = post("/lab/chaos/heavy-read?scope=business&scanPct=100&dutyPct=20");
+        ms = (System.nanoTime() - t0) / 1_000_000;
+        assertEquals(200, d.statusCode(), d.body());
+        assertTrue(ms >= 1400, "dutyPct=20: çağrı " + ms + " ms sürdü (iş " + json(d).get("ms").asLong() + " ms)");
+        // kural isteğe özeldir: parametresiz çağrı bağlantıyı tutmaz
+        t0 = System.nanoTime();
+        assertEquals(200, post("/lab/chaos/point-queries?queries=5").statusCode());
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 1000, "tutma kuralı sonraki isteğe taşmamalı");
+    }
+
+    @Test
+    void heldConnectionsStarveThePoolAndCleanupReleasesThem() throws Exception {
+        // pool'un (8) iki katı çağrı bağlantıyı 6 sn boyunca 1 sn'lik dilimlerle tutar: pool sürekli doludur ve 8 çağrı
+        // sırada bekler. Araya giren istek önündekiler kadar bekler (bir dilimden uzun), ama sırası gelince çalışır.
+        long baseline = System.nanoTime();
+        assertEquals(200, post("/lab/chaos/point-queries?queries=1").statusCode());
+        long baselineMs = (System.nanoTime() - baseline) / 1_000_000;
+        List<CompletableFuture<HttpResponse<String>>> held = new java.util.ArrayList<>();
+        // ortak ForkJoin havuzu çekirdek sayısıyla sınırlıdır; 16 çağrının hepsi AYNI ANDA başlasın diye ayrı thread'ler
+        var exec = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        for (int i = 0; i < 16; i++) {
+            held.add(CompletableFuture.supplyAsync(() -> {
+                try {
+                    return post("/lab/chaos/point-queries?queries=1&cycleMs=6000");
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }, exec));
+        }
+        Thread.sleep(500);
+        long p0 = System.nanoTime();
+        var queued = post("/lab/chaos/point-queries?queries=1");
+        long queuedMs = (System.nanoTime() - p0) / 1_000_000;
+        assertTrue(queuedMs >= 400 && queuedMs > baselineMs * 3,
+                "pool doluyken istek bağlantı beklemeli: " + queuedMs + " ms (boşken " + baselineMs + " ms), HTTP "
+                        + queued.statusCode());
+        long t0 = System.nanoTime();
+        assertEquals(200, post("/lab/cleanup").statusCode());
+        for (var h : held) {
+            assertEquals(200, h.get().statusCode(), h.get().body());
+        }
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 3000, "cleanup tutulan bağlantıları hemen bırakmalı");
+        assertEquals(200, post("/lab/chaos/point-queries?queries=1").statusCode());
+    }
+
+    @Test
+    void pooledIdleInTransactionSessionsComeFromTheApplicationPool() throws Exception {
+        var r = postAsync("/lab/chaos/idle-in-tx?sessions=3&holdMs=2500&pooled=true");
+        Thread.sleep(1200);
+        long idle;
+        try (Connection c = LabPostgres.as("lab_monitor", "it-monitor"); var st = c.createStatement();
+             ResultSet rs = st.executeQuery("""
+                     SELECT count(*) FROM pg_stat_activity
+                      WHERE usename = 'svc_flightops' AND application_name NOT LIKE '%-lab-idle'
+                        AND state = 'idle in transaction' AND backend_xmin IS NOT NULL""")) {
+            rs.next();
+            idle = rs.getLong(1);
+        }
+        assertEquals(200, r.get().statusCode(), r.get().body());
+        assertEquals(3, json(r.get()).get("sessions").asLong());
+        assertTrue(json(r.get()).get("pooled").asBoolean());
+        assertTrue(idle >= 3, "pool bağlantılarında idle in transaction: " + idle);
+        // bağlantılar pool'a temiz döner: sonraki iş READ COMMITTED ve autocommit ile çalışır
+        assertEquals(200, post("/lab/chaos/point-queries?queries=3").statusCode());
+    }
+
+    @Test
+    void connectionStormCanEvictThePoolAndTheAppRecovers() throws Exception {
+        var r = post("/lab/chaos/connection-storm?count=4&holdMs=800&evictPool=true");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(json(r).get("poolEvicted").asBoolean(), r.body());
+        assertEquals(200, post("/lab/chaos/point-queries?queries=3").statusCode());
+    }
+
     @Test
     void dependencyCallRetriesAndReportsAmplification() throws Exception {
         var ok = post("/lab/chaos/dependency-call?peer=flightops&timeoutMs=2000&retries=2");
