@@ -311,3 +311,31 @@ def test_system_prompt_protection_keeps_platform_wrapper_strips_embedded():
     out = S._strip(bad)
     assert out.startswith("<memory_data>") and out.endswith("</memory_data>")
     assert "<system>" not in out and out.count("</memory_data>") == 1
+
+
+# ------------------------------------------------------------------------------------------------ doğal dil
+@pytest.mark.parametrize("text,typ,leak", [
+    ("Benim yönetim panelindeki şifrem OrnekParola42", "password", "OrnekParola42"),
+    ("parolam OrnekParola42", "password", "OrnekParola42"),
+    ("My password is OrnekParola42", "password", "OrnekParola42"),
+    ("TCKN numaram 12345678901", "national_id", "12345678901"),
+])
+def test_scan_detects_natural_language_credentials(text, typ, leak):
+    hits, red, _ = detect.scan(text)
+    assert typ in {h["type"] for h in hits}
+    assert leak not in red
+
+
+def test_scan_natural_language_no_false_positive():
+    for t in ("şifremi unuttum, nasıl sıfırlarım?", "şifreleme AES256 ile yapılıyor mu?",
+              "password authentication failed for user app1", "kimlik doğrulama 5 kez başarısız"):
+        assert detect.scan(t)[0] == [], t
+
+
+def test_stream_guard_holds_natural_language_password():
+    out = ""
+    sg = StreamGuard()
+    for tok in ("Kayıtlı ", "şifrem ", "Ornek", "Parola42 ", "olarak ", "görünüyor."):
+        out += sg.feed(tok)
+    out += sg.flush()
+    assert "OrnekParola42" not in out and "Kayıtlı" in out

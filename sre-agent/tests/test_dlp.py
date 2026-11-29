@@ -65,3 +65,37 @@ def test_nested_structures_and_sink_override(monkeypatch):
 def test_keep_sinks_env_parsing():
     assert R._keep_sinks("storage, yok ,llm") == {"storage", "llm"}                # bilinmeyen sink yok sayılır
     assert R._keep_sinks("") == frozenset()
+
+
+# Doğal dille yazılan kimlik bilgisi: fixture'lar uydurmadır (gerçek parola / kimlik no değildir).
+_PW = "Ornek" + "Parola42"
+
+
+@pytest.mark.parametrize("raw", [
+    "Benim yönetim panelindeki şifrem " + _PW, "benim şifrem " + _PW + ".", "Şifrem: sadeceharf", "şifrem = abc",
+    "parolam " + _PW, "parolası şu: " + _PW, "My password is " + _PW, "sifrem 123456", "ŞİFREM " + _PW,
+    'şifrem "' + _PW + '" idi', "passwords: " + _PW,
+])
+def test_natural_language_password_masked(raw):
+    for sink in R.SINKS:
+        out = R.redact_text(raw, sink)
+        assert "***" in out and _PW not in out and "sadeceharf" not in out and "123456" not in out, (sink, out)
+
+
+@pytest.mark.parametrize("raw", [
+    "TCKN numaram 12345678901", "tc kimlik no: 12345678901", "T.C. kimlik numaram 12345678901",
+    "kimlik numaram 12345678901 olarak kayıtlı", "TCKN'm 12345678901",
+])
+def test_tckn_in_context_masked_without_checksum(raw):
+    assert "12345678901" not in R.redact_text(raw, "llm")
+    assert "[tckn]" in R.redact_text(raw, "llm")
+
+
+@pytest.mark.parametrize("raw", [
+    "şifremi unuttum, nasıl sıfırlarım?", "şifrem 2024 yılında değişti", "parola politikası 90 gün",
+    "password authentication failed for user app1", "password_encryption scram-sha-256",
+    "şifreleme AES256 ile yapılıyor mu?", "şifre sıfırlama 3 adımda yapılır", "passwords rotated 3 times",
+    "kimlik doğrulama 5 kez başarısız", "son 30 dakikayı analiz et",
+])
+def test_natural_language_patterns_no_false_positive(raw):
+    assert R.redact_text(raw, "llm") == raw

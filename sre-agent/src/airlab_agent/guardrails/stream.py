@@ -23,11 +23,14 @@ from .runtime import RUN, fallback_engine
 _PK = "-----BEGIN"
 # Boşluk içerebilen hassas kalıpların başlangıcı (kesimden önce tutulur): header / anahtar-değer / kart & IBAN grupları
 _SPACED = re.compile(r"(?i:\b(?:authorization|proxy-authorization|bearer|basic|password|passwd|pwd|secret|token|"
-                     r"api[_-]?key|x-api-key|cookie|set-cookie)\b[^\n]{0,80}$)|(?:\b[A-Z]{2}\d{2}[ \dA-Z]{4,40}$)|"
+                     r"api[_-]?key|x-api-key|cookie|set-cookie)\b[^\n]{0,80}$)|"
+                     r"(?i:(?<![\w.-])(?:[şs]ifre|parola|passcode|tckn|kimlik)[^\n]{0,80}$)|"
+                     r"(?:\b[A-Z]{2}\d{2}[ \dA-Z]{4,40}$)|"
                      r"(?:\b\d{4}[ -][\d -]{0,30}$)")
 
 
 class StreamGuard:
+    # Aktif çalıştırmanın final_output aşamasındaki hassas veri policy'lerini yükler.
     def __init__(self, hold: int = 256):
         run = RUN.get()
         self.run = run
@@ -44,6 +47,7 @@ class StreamGuard:
         self.ms = 0.0
         self.chunks = 0
 
+    # Metni hassas veri policy'leriyle tarar; enforce modundakileri maskeler ve eşleşmeleri kaydeder.
     def _mask(self, text: str, final: bool) -> str:
         t0 = time.perf_counter()
         for p in self.policies + self.monitor:
@@ -56,6 +60,7 @@ class StreamGuard:
         self.ms += (time.perf_counter() - t0) * 1000
         return text
 
+    # Gelen token parçasını tampona alır ve güvenle iletilebilecek kısmı maskeleyip döner.
     def feed(self, chunk: str) -> str:
         if not chunk:
             return ""
@@ -69,6 +74,7 @@ class StreamGuard:
         out, self.buf = self.buf[:cut], self.buf[cut:]
         return self._mask(out, False)
 
+    # Tamponda iletilebilecek güvenli önek uzunluğunu hesaplar.
     def _cut(self) -> int:
         """İletilebilecek güvenli önek uzunluğu. Secret'lar boşluk içermez → kesim kelime sınırında yapılır; boşluklu
         aday kalıplar (Authorization / Bearer / password: …, kart / IBAN grupları) ve PEM bloğu tamamlanana kadar
@@ -87,12 +93,14 @@ class StreamGuard:
             cut = max(0, cut - len(tail) + m.start())
         return cut
 
+    # Akış bitince tamponda kalanı maskeleyip döner ve değerlendirme kaydını yazar.
     def flush(self) -> str:
         out, self.buf = self.buf, ""
         res = self._mask(out, True) if out and (self.policies or self.monitor) else out
         self._record()
         return res
 
+    # Akış boyunca bulunan hassas veri eşleşmelerini policy başına değerlendirme olarak kaydeder.
     def _record(self) -> None:
         run = self.run
         if run is None or run.sink is None:

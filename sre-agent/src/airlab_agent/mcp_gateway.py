@@ -34,6 +34,7 @@ _DQL_HEAD = re.compile(r"^\s*(" + "|".join(DQL_COMMANDS) + r")\b")
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
+# DQL'i çağrıdan önce denetler; sorun varsa kısa nedenini döner.
 def validate_dql(dql: Any) -> str | None:
     """Çağrıdan hemen önce DQL denetimi. Sorun yoksa None, varsa kısa neden (query GÖNDERİLMEZ)."""
     if not isinstance(dql, str) or not dql.strip():
@@ -47,6 +48,7 @@ def validate_dql(dql: Any) -> str | None:
     return None
 
 
+# MCP tool tanımının (ad, açıklama, şema, annotations) özetini hesaplar.
 def tool_definition_hash(t: Any) -> str:
     """MCP tool tanımının özeti (ad + açıklama + inputSchema + annotations). Değişiklik = yeniden inceleme."""
     import json
@@ -62,6 +64,7 @@ class McpUnavailable(RuntimeError):
     """MCP'ye ulaşılamıyor (ağ, auth, sunucu). Analiz kısmi raporla devam eder; başka kaynağa geçilmez.
     `kind`: timeout | unavailable | integrity (trace ve raporda ayrı gösterilir)."""
 
+    # Hata mesajını ve türünü (timeout, unavailable gibi) saklar.
     def __init__(self, msg: str = "", kind: str = "unavailable"):
         super().__init__(msg)
         self.kind = kind
@@ -74,6 +77,7 @@ OUTCOME = {"OK": "success", "EMPTY": "empty", "PERMISSION": "permission_denied",
 _TIME_RANGE = re.compile(r'from:\s*"([^"]+)"\s*,\s*to:\s*"([^"]+)"')
 
 
+# DQL'deki from/to ifadelerinin kapsadığı toplam zaman aralığını çıkarır.
 def time_range_of(dql: str) -> dict | None:
     """DQL'deki from/to aralıklarının kapsadığı toplam aralık (yalnız zaman damgaları; query'nin kendisi değil)."""
     found = _TIME_RANGE.findall(dql or "")
@@ -91,6 +95,7 @@ _LIMIT = re.compile(r"\|\s*limit\s+(\d+)", re.I)
 _HTTP_STATUS = re.compile(r"(?:\bHTTP\S*|status(?:[ _]code)?|error) ?[:=']? ?([1-5]\d\d)\b", re.I)
 
 
+# DQL'in string literal'leri maskelenmiş güvenli şablonunu üretir.
 def dql_template(dql: str, max_chars: int = 400) -> str:
     """Güvenli DQL şablonu: tüm string literal'leri (zaman damgaları, filtre değerleri) `"…"` olur; boşluk sadeleşir.
     Ham DQL kaydedilmez — şablon yalnız query'nin şeklini gösterir."""
@@ -99,6 +104,7 @@ def dql_template(dql: str, max_chars: int = 400) -> str:
     return t if len(t) <= max_chars else t[:max_chars] + " …"
 
 
+# Gönderilen tools/call parametrelerinden güvenli bir önizleme oluşturur.
 def request_preview(connector: str, tool: str, args: dict, query_key: str | None = None) -> dict:
     """Gerçekten gönderilen `tools/call` parametrelerinden güvenli önizleme (PREVIEW_FIELDS alan listesine göre)."""
     spec = PREVIEW_FIELDS.get((connector, tool), {})
@@ -117,6 +123,7 @@ def request_preview(connector: str, tool: str, args: dict, query_key: str | None
     return out
 
 
+# Hata metninden kayda yazılabilir kısa ve maskeli özet üretir.
 def safe_error_summary(text: str | None, max_chars: int = 200) -> str | None:
     """Kayda yazılabilir hata özeti: ilk satır, string literal'ler maskeli, secret'lar redakte, kısa."""
     if not text:
@@ -126,6 +133,7 @@ def safe_error_summary(text: str | None, max_chars: int = 200) -> str | None:
     return first if len(first) <= max_chars else first[:max_chars] + "…"
 
 
+# Exception zincirinden HTTP durum kodunu bulur.
 def http_status_of(e: BaseException | None) -> int | None:
     """Exception zincirinden HTTP durum kodu (httpx yanıtı ya da mesajdaki kod). Bulunamazsa None."""
     seen = 0
@@ -164,16 +172,19 @@ class QueryResult:
     attempts: list[dict] = field(default_factory=list)
     outcome: str | None = None
 
+    # Query'nin DQL metninden evidence kimliğini üretir.
     @property
     def evidence_id(self) -> str:
         return "ev-" + hashlib.sha1(self.dql.encode()).hexdigest()[:10]
 
+    # Sonucun rapora girecek evidence kaydını döner.
     def evidence(self) -> dict:
         return {"id": self.evidence_id, "signal": self.key, "status": self.status, "records": len(self.records),
                 "dynatrace_query_id": self.query_id, "dql": self.dql, "error": self.error,
                 "notifications": self.notifications}
 
 
+# MCP yanıtını durum, kayıtlar, query kimliği, hata ve bildirimlere ayırır.
 def _classify(res: Any) -> tuple[str, list[dict], str | None, str | None, list[str]]:
     text = "\n".join(getattr(c, "text", "") for c in (getattr(res, "content", None) or []))
     sc = getattr(res, "structuredContent", None) or {}
@@ -198,6 +209,7 @@ def _classify(res: Any) -> tuple[str, list[dict], str | None, str | None, list[s
 
 
 class McpGateway:
+    # MCP istemcisini, timeout, retry, query bütçesi ve eşzamanlılık ayarlarını kurar.
     def __init__(self, url: str, token: str, *, timeout_s: float = 60, retries: int = 2, max_queries: int = 40,
                  concurrency: int = 4, on_event=None, expected_tool_hash: str | None = None):
         if not url or not token:
@@ -214,6 +226,7 @@ class McpGateway:
         # Onaylanmış execute-dql tanım özeti: her oturumda sunucunun bildirdiği tanımla karşılaştırılır (rug-pull)
         self.expected_tool_hash = expected_tool_hash
 
+    # Çağrı olayını dinleyiciye iletir; dinleyici hatası çağrıyı etkilemez.
     def _emit(self, ev: dict) -> None:
         if self.on_event is not None:
             try:
@@ -222,6 +235,7 @@ class McpGateway:
                 pass
 
     # ---- keşif
+    # MCP oturumu açıp server bilgisini ve tool listesini okur.
     async def _discover(self) -> dict:
         async with self.client.session(SERVER) as s:
             init = getattr(s, "_server_info", None)
@@ -230,6 +244,7 @@ class McpGateway:
             schema = next((t.inputSchema for t in tools.tools if t.name == DQL_TOOL), None)
             return {"server": str(init) if init else None, "tools": names, "dql_tool_schema": schema}
 
+    # MCP server'ın sunduğu tool'ları keşfeder; hata olursa McpUnavailable yükseltir.
     def discover(self) -> dict:
         try:
             return asyncio.run(asyncio.wait_for(self._discover(), self.timeout_s * 2))
@@ -237,6 +252,7 @@ class McpGateway:
             raise McpUnavailable(redact_text(f"{type(e).__name__}: {e}")) from None
 
     # ---- sorgu
+    # Tek mantıksal MCP çağrısını tek call_id ve tek trace span'i altında çalıştırır.
     async def _one(self, session, key: str, dql: str) -> QueryResult:
         """Tek MANTIKSAL MCP çağrısı: retry denemeleri aynı `call_id` altında; trace'te tek tool span'i (kimliği
         call_id, platformdaki çağrı kaydının kimliği de aynı)."""
@@ -267,6 +283,7 @@ class McpGateway:
                        f"evidence_id={r.evidence_id} mcp_call_id={call_id}")
         return r
 
+    # Query sonucunu sonlandırır: outcome'u belirler ve bitiş olayını yayınlar.
     def _end(self, r: QueryResult, *, elapsed_ms: int, traced: bool, outcome: str | None = None,
              sent: bool = True, http_status: int | None = None, preview: dict | None = None) -> QueryResult:
         r.outcome = outcome or OUTCOME.get(r.status, r.status.lower())
@@ -280,6 +297,7 @@ class McpGateway:
                     "request_preview": preview})
         return r
 
+    # Tek bir DQL çağrısını Agent Middleware zarfı içinde çalıştırır.
     async def _one_inner(self, session, key: str, dql: str, call_id: str | None = None,
                          traced: bool = False) -> QueryResult:
         """wrap_tool_call (Agent Middleware) bu doğrudan MCP istemci çağrısını sarar: allowlist, DQL doğrulama ve
@@ -294,6 +312,7 @@ class McpGateway:
                                 "_dql": dql},
                        state={"queries_used": self.queries_used, "max_queries": self.max_queries})
 
+        # Middleware'in engellediği çağrı için gönderilmemiş sonuç üretir.
         def blocked(d) -> QueryResult:                # tools/call GÖNDERİLMEDİ; sonuç eski davranışla aynı
             if d.code == "query_budget":
                 r = QueryResult(key, dql, "SKIPPED_BUDGET", error="query budget doldu", call_id=call_id)
@@ -302,6 +321,7 @@ class McpGateway:
             r = QueryResult(key, str(dql)[:MAX_DQL_CHARS], "ERROR", error=msg, call_id=call_id)
             return self._end(r, elapsed_ms=0, traced=traced, outcome="rejected", sent=False, preview=preview)
 
+        # Guardrail kontrolünden sonra çağrıyı gönderir ve yanıtı değerlendirir.
         async def send(_req) -> QueryResult:
             # Guardrails before_tool / before_mcp_request: zorunlu middleware'ler geçtikten sonra, tools/call'dan önce
             from .guardrails import runtime as gr
@@ -339,6 +359,7 @@ class McpGateway:
             return r
         return await mw.run_tool_async(call, send, blocked)
 
+    # DQL'i doğrular, bütçeyi kontrol eder ve tools/call çağrısını retry ile gönderir.
     async def _send(self, session, key: str, dql: str, call_id: str, traced: bool, args: dict,
                     preview: dict) -> QueryResult:
         bad = validate_dql(dql)                       # son savunma hattı (middleware ile aynı kural, çoğaltma değil)
@@ -403,17 +424,20 @@ class McpGateway:
         ex.attempts = attempts
         raise ex
 
+    # Query'leri tek MCP oturumunda sınırlı eşzamanlılıkla çalıştırır.
     async def _many(self, items: list[tuple[str, str]]) -> list[QueryResult]:
         async with self.client.session(SERVER) as session:
             if self.expected_tool_hash:
                 await self._verify_tool(session)
             sem = asyncio.Semaphore(self.concurrency)
 
+            # Tek query'yi eşzamanlılık sınırı içinde çalıştırır.
             async def run(k, d):
                 async with sem:
                     return await self._one(session, k, d)
             return list(await asyncio.gather(*(run(k, d) for k, d in items)))
 
+    # DQL tool tanımının onaylanan sürümle aynı olduğunu doğrular.
     async def _verify_tool(self, session) -> None:
         res = await asyncio.wait_for(session.list_tools(), self.timeout_s)
         t = next((x for x in res.tools if x.name == DQL_TOOL), None)
@@ -425,6 +449,7 @@ class McpGateway:
                         "got": (got or "")[:12], "error": msg})
             raise McpUnavailable(msg, kind="integrity")
 
+    # Verilen query'leri çalıştırır ve signal adına göre sonuç sözlüğü döner.
     def run_many(self, items: list[tuple[str, str]]) -> dict[str, QueryResult]:
         """Sorguları tek MCP oturumunda (sınırlı eşzamanlılıkla) çalıştırır. MCP yoksa McpUnavailable."""
         if not items:

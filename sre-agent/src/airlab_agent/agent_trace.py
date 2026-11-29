@@ -53,6 +53,7 @@ _CALL: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("airlab_age
 
 
 # ------------------------------------------------------------------ maskeleme ve boyut
+# Nesneyi (mesaj, model, tarih gibi) derinlik sınırıyla JSON'a yazılabilir yapıya çevirir.
 def _jsonable(o: Any, depth: int = 0) -> Any:
     if depth > MAX_DEPTH:
         return "…(derinlik sınırı)"
@@ -87,6 +88,7 @@ def _jsonable(o: Any, depth: int = 0) -> Any:
 _ROLE = {"human": "user", "ai": "assistant", "AIMessageChunk": "assistant", "system": "system", "tool": "tool"}
 
 
+# LangChain mesajını rol ve içerikle JSON'a çevrilebilir sözlüğe dönüştürür.
 def _message(m, depth: int = 0) -> dict:
     out = {"role": _ROLE.get(m.type, m.type), "content": _jsonable(m.content, depth + 1)}
     for k in ("name", "tool_calls", "invalid_tool_calls", "tool_call_id", "usage_metadata", "response_metadata", "id"):
@@ -96,6 +98,7 @@ def _message(m, depth: int = 0) -> dict:
     return out
 
 
+# Ham telemetri kayıtları yerine yalnız sayı ve alan adlarından oluşan özet döner.
 def _records_summary(rows: list) -> dict:
     """Ham telemetri kaydı (log satırı, span, metrik serisi) trace'e kopyalanmaz: MCP Çağrıları sayfasındaki gibi
     yalnız sayı ve alan adları tutulur. Agent'ın gerçek state'i değişmez."""
@@ -104,6 +107,7 @@ def _records_summary(rows: list) -> dict:
             "reason": "ham telemetri trace kopyasına alınmaz"}
 
 
+# Yapıyı gezerek secret'ları maskeler ve ham kayıt listelerini özetle değiştirir.
 def _mask(o: Any, key: str | None = None) -> Any:
     if key == "records" and isinstance(o, list):
         return _records_summary(o)
@@ -121,6 +125,7 @@ def _mask(o: Any, key: str | None = None) -> Any:
     return o
 
 
+# Uzun string ve listeleri sınırlara göre kırpar; kırpma olduysa işaretler.
 def _shrink(o: Any, flags: dict) -> Any:
     if isinstance(o, str) and len(o) > MAX_STR:
         flags["truncated"] = True
@@ -143,6 +148,7 @@ def _shrink(o: Any, flags: dict) -> Any:
     return o
 
 
+# Nesnenin maskeli ve boyutu sınırlı derin kopyasını üretir.
 def safe_copy(obj: Any) -> tuple[Any, bool, int]:
     """Derin, maskeli, boyutu sınırlı kopya → (veri, kırpıldı mı, bayt). Orijinal nesneye dokunulmaz."""
     flags = {"truncated": False}
@@ -156,6 +162,7 @@ def safe_copy(obj: Any) -> tuple[Any, bool, int]:
 
 
 # ------------------------------------------------------------------ state diff
+# İç içe yapıyı JSON path ve yaprak değer çiftlerine düzleştirir.
 def _flatten(o: Any, path: str, out: dict, limit: int) -> None:
     if len(out) >= limit:
         return
@@ -169,6 +176,7 @@ def _flatten(o: Any, path: str, out: dict, limit: int) -> None:
         out[path or "$"] = o
 
 
+# İki state arasında eklenen, silinen ve değişen alanları JSON path düzeyinde çıkarır.
 def state_diff(before: Any, after: Any, limit: int = 5000) -> list[dict]:
     """JSON path düzeyinde eklenen / silinen / değişen alanlar (yaprak değerler)."""
     a, b = {}, {}
@@ -191,6 +199,7 @@ class TraceRecorder:
     Olay: event_id, sequence, timestamp, event_type, node, node_exec_id, step, attempt, call_id, related_call_id,
     status, duration_ms, payload (maskeli), truncated, size_bytes."""
 
+    # Çalıştırma kimliği, sink ve olay sayaçlarıyla trace kaydedicisini başlatır.
     def __init__(self, run_id: str, sink: Callable[[dict], None], *, graph: str | None = None):
         self.run_id, self.sink, self.graph = run_id, sink, graph
         self._lock = threading.RLock()
@@ -208,6 +217,7 @@ class TraceRecorder:
         self.callback = AgentTraceCallback(self)
 
     # -------------------------------------------------- olay
+    # Olayı maskeleyip sıra numarası vererek sink'e yazar.
     def emit(self, event_type: str, payload: Any = None, *, node: str | None = None, node_exec_id: str | None = None,
              step: int | None = None, attempt: int | None = None, call_id: str | None = None,
              related_call_id: str | None = None, status: str | None = None, duration_ms: int | None = None) -> None:
@@ -234,6 +244,7 @@ class TraceRecorder:
                 log.warning("agent trace: olay iletilemedi run=%s seq=%s tür=%s hata=%s", self.run_id, self._seq,
                             event_type, type(e).__name__)
 
+    # Fonksiyonu çalıştırır; kayıt hatasını sayar ve agent'ı durdurmaz.
     def _safe(self, fn, *a, **k):
         try:
             return fn(*a, **k)
@@ -243,9 +254,11 @@ class TraceRecorder:
                         type(e).__name__)
 
     # -------------------------------------------------- LangGraph stream
+    # LangGraph stream parçasını güvenli biçimde trace olaylarına çevirir.
     def on_stream(self, mode: str, chunk: Any, namespace: tuple = ()) -> None:
         self._safe(self._on_stream, mode, chunk, namespace)
 
+    # LangGraph stream olaylarını (updates, values, tasks gibi) trace olaylarına çevirir.
     def _on_stream(self, mode, chunk, namespace):
         ns = list(namespace or ())
         if mode == "updates":
@@ -299,22 +312,26 @@ class TraceRecorder:
                                          "routing": {k: v for k, v in routes.items() if v} or None,
                                          "observed_by": "checkpoint.next"}, step=step)
 
+    # Verilen node'un en son yürütme kimliğini döner.
     def _latest_exec(self, node: str) -> str | None:
         for tid in reversed(list(self._execs)):
             if self._execs[tid]["node"] == node:
                 return tid
         return None
 
+    # Metadata'daki checkpoint namespace'inden node yürütme kimliğini ve bilgisini bulur.
     def exec_of(self, metadata: dict | None) -> tuple[str | None, dict]:
         ns = (metadata or {}).get("langgraph_checkpoint_ns") or ""
         tid = ns.split("|")[0].split(":", 1)[1] if ":" in ns else None
         return tid, self._execs.get(tid, {}) if tid else {}
 
+    # Agent kodundan açıkça verilen bir olayı trace'e ekler.
     def record(self, event_type: str, payload: Any = None, **kw) -> None:
         """Agent kodundan açık işaret (ör. LLM yanıtı ayrıştırılamadı → deterministik yedek)."""
         self._safe(self.emit, event_type, payload, **kw)
 
 
+# Aktif kaydedici varsa, bulunulan node'a bağlı bir trace olayı ekler.
 def mark(event_type: str, payload: Any = None) -> None:
     """Etkin kaydedici varsa olay ekler; yoksa no-op. Çağrıldığı LangGraph node'una otomatik bağlanır."""
     rec = ACTIVE.get()
@@ -332,6 +349,7 @@ def mark(event_type: str, payload: Any = None) -> None:
 
 
 # ------------------------------------------------------------------ LangChain callback
+# LangChain callback taban sınıfını geç içe aktararak döner.
 def _handler_base():
     from langchain_core.callbacks import BaseCallbackHandler
     return BaseCallbackHandler
@@ -344,15 +362,18 @@ class AgentTraceCallback(_handler_base()):
     raise_error = False
     airlab_local = True
 
+    # Callback'i trace kaydedicisine bağlar.
     def __init__(self, rec: TraceRecorder):
         super().__init__()
         self.rec = rec
 
+    # Olayın bu kaydedicinin çalıştırmasına ait olup olmadığını döner.
     def _mine(self) -> bool:
         a = ACTIVE.get()
         return a is None or a is self.rec
 
     # -------------------------------------------------- yardımcılar
+    # Run'ı üst run, tür ve node yürütme bilgisiyle kaydeder.
     def _register(self, run_id, parent_run_id, name, kind, metadata, tags) -> dict:
         tid, ex = self.rec.exec_of(metadata)
         info = {"parent": str(parent_run_id) if parent_run_id else None, "name": name, "kind": kind, "exec": tid,
@@ -362,6 +383,7 @@ class AgentTraceCallback(_handler_base()):
         self.rec._runs[str(run_id)] = info
         return info
 
+    # Bir run'ın üst run zincirini döner.
     def _ancestors(self, rid: str) -> list[str]:
         out, seen = [], 0
         cur = self.rec._runs.get(rid, {}).get("parent")
@@ -372,11 +394,13 @@ class AgentTraceCallback(_handler_base()):
         return out
 
     # -------------------------------------------------- chain: parser ve routing
+    # Chain başlangıç olayını güvenli biçimde işler.
     def on_chain_start(self, serialized, inputs, *, run_id, parent_run_id=None, tags=None, metadata=None, **kw):
         if not self._mine():
             return
         self.rec._safe(self._chain_start, serialized, inputs, run_id, parent_run_id, tags, metadata, kw)
 
+    # Chain ya da parser başlangıcını kaydeder; parser girdisini ilgili LLM çağrısına bağlar.
     def _chain_start(self, serialized, inputs, run_id, parent_run_id, tags, metadata, kw):
         name = kw.get("name") or (serialized or {}).get("name") or ""
         ids = " ".join((serialized or {}).get("id") or [])
@@ -397,6 +421,7 @@ class AgentTraceCallback(_handler_base()):
                           node=info["node"], node_exec_id=info["exec"], step=info["step"],
                           attempt=info["node_attempt"], call_id=rid, related_call_id=llm, status="running")
 
+    # Parser'ın çıktısını ayrıştırdığı LLM çağrısını bulur.
     def _match_llm(self, parser_rid: str, exec_id: str | None) -> str | None:
         node_run = self._node_run(exec_id) if exec_id else None
         outer = ({node_run, *self._ancestors(node_run)} if node_run else set())   # node ve üstü ortak sayılmaz
@@ -407,15 +432,18 @@ class AgentTraceCallback(_handler_base()):
                 return r
         return self.rec._last_llm.get(exec_id or "")
 
+    # Node yürütmesine karşılık gelen chain run'ını bulur.
     def _node_run(self, exec_id):
         return next((r for r, i in self.rec._runs.items() if i.get("exec") == exec_id and i.get("kind") == "chain"
                      and i.get("name") == i.get("lg_node")), None)
 
+    # Chain bitiş olayını güvenli biçimde işler.
     def on_chain_end(self, outputs, *, run_id, parent_run_id=None, **kw):
         if not self._mine():
             return
         self.rec._safe(self._chain_end, outputs, run_id)
 
+    # Parser çıktısını ya da routing kararını trace'e yazar.
     def _chain_end(self, outputs, run_id):
         rid = str(run_id)
         info = self.rec._runs.get(rid)
@@ -441,11 +469,13 @@ class AgentTraceCallback(_handler_base()):
                           node=info.get("node"), node_exec_id=info["exec"], step=info["step"],
                           attempt=info["node_attempt"], status="ok", duration_ms=dur)
 
+    # Chain hata olayını güvenli biçimde işler.
     def on_chain_error(self, error, *, run_id, parent_run_id=None, **kw):
         if not self._mine():
             return
         self.rec._safe(self._chain_error, error, run_id)
 
+    # Parser'daki Pydantic validation hatasını trace'e yazar.
     def _chain_error(self, error, run_id):
         rid = str(run_id)
         info = self.rec._runs.get(rid)
@@ -457,6 +487,7 @@ class AgentTraceCallback(_handler_base()):
                       duration_ms=int((time.monotonic() - info["t0"]) * 1000))
 
     # -------------------------------------------------- chat model
+    # Chat model çağrısının başlangıcını güvenli biçimde işler.
     def on_chat_model_start(self, serialized, messages, *, run_id, parent_run_id=None, tags=None, metadata=None,
                             invocation_params=None, **kw):
         if not self._mine():
@@ -464,12 +495,14 @@ class AgentTraceCallback(_handler_base()):
         self.rec._safe(self._llm_start, serialized, messages, run_id, parent_run_id, tags, metadata,
                        invocation_params, kw)
 
+    # Chat olmayan LLM çağrısının başlangıcını işler.
     def on_llm_start(self, serialized, prompts, *, run_id, parent_run_id=None, tags=None, metadata=None, **kw):
         if not self._mine():
             return
         self.rec._safe(self._llm_start, serialized, [[{"role": "user", "content": p} for p in prompts]], run_id,
                        parent_run_id, tags, metadata, kw.get("invocation_params"), kw)
 
+    # LLM çağrısını numaralandırır ve istek olayını trace'e yazar.
     def _llm_start(self, serialized, messages, run_id, parent_run_id, tags, metadata, params, kw):
         name = kw.get("name") or (serialized or {}).get("name") or "llm"
         info = self._register(run_id, parent_run_id, name, "llm", metadata, tags)
@@ -493,6 +526,7 @@ class AgentTraceCallback(_handler_base()):
             node=info["node"], node_exec_id=info["exec"], step=info["step"], attempt=info["attempt"], call_id=rid,
             status="running")
 
+    # LLM çağrısını saran adımın adını (route_question, answer gibi) bulur.
     def _task_name(self, rid: str) -> str | None:
         """child_config(run_name=…) → LLM'i saran adım adı (route_question, explain_findings, answer…)."""
         for a in self._ancestors(rid):
@@ -501,6 +535,7 @@ class AgentTraceCallback(_handler_base()):
                 return n
         return None
 
+    # Streaming token'larını sınırlı sayıda biriktirir.
     def on_llm_new_token(self, token, *, chunk=None, run_id, **kw):
         info = self.rec._runs.get(str(run_id))
         if not info or not self._mine():
@@ -511,16 +546,19 @@ class AgentTraceCallback(_handler_base()):
         else:
             info["chunks_dropped"] += 1
 
+    # LLM çağrısının bitişini güvenli biçimde işler.
     def on_llm_end(self, response, *, run_id, **kw):
         if not self._mine():
             return
         self.rec._safe(self._llm_end, response, run_id, None)
 
+    # LLM çağrısının hatasını güvenli biçimde işler.
     def on_llm_error(self, error, *, run_id, **kw):
         if not self._mine():
             return
         self.rec._safe(self._llm_end, None, run_id, error)
 
+    # LLM yanıtını, token kullanımını ya da hatayı trace'e yazar.
     def _llm_end(self, response, run_id, error):
         rid = str(run_id)
         info = self.rec._runs.get(rid) or {}
@@ -551,6 +589,7 @@ class AgentTraceCallback(_handler_base()):
                       duration_ms=int((time.monotonic() - info["t0"]) * 1000) if info.get("t0") else None)
 
 
+# Parser'a verilen mesajın metnini çıkarır.
 def _text_of(inputs: Any) -> Any:
     """Parser'a verilen AIMessage'ın metni (PydanticOutputParser bunu JSON olarak ayrıştırır)."""
     m = inputs.get("input", inputs) if isinstance(inputs, dict) and "input" in inputs else inputs
@@ -565,6 +604,7 @@ def _text_of(inputs: Any) -> Any:
     return m if isinstance(m, str) else None
 
 
+# Exception zincirinden Pydantic validation hatasının alan, tür ve mesajlarını çıkarır.
 def validation_details(error: BaseException) -> dict:
     """Pydantic ValidationError'ı exception zincirinde arar: alan yolu (loc), tür, mesaj. Bulunamazsa genel hata."""
     seen, cur = 0, error
@@ -586,11 +626,13 @@ def validation_details(error: BaseException) -> dict:
 
 
 # ------------------------------------------------------------------ sağlayıcı adaptörü
+# Provider istek ve yanıtını trace'e bağlayan ChatAnthropic alt sınıfını üretir.
 def traced_chat_anthropic_cls():
     """ChatAnthropic alt sınıfı: sağlayıcı request/response JSON'unu kaydedicinin LLM çağrısına bağlar.
     Davranış değişmez; yalnız `_get_request_payload` dönüşü ve `_format_output` girdisi kopyalanır."""
     from langchain_anthropic import ChatAnthropic
 
+    # Run manager'ın handler'ları arasından trace kaydedicisini bulur.
     def _rec_of(run_manager):
         for h in (getattr(run_manager, "handlers", None) or []):
             if isinstance(h, AgentTraceCallback):
@@ -598,6 +640,7 @@ def traced_chat_anthropic_cls():
         return None
 
     class TracedChatAnthropic(ChatAnthropic):
+        # Provider'a giden gerçek payload'ı yakalar.
         def _get_request_payload(self, input_, *, stop=None, **kwargs):
             payload = super()._get_request_payload(input_, stop=stop, **kwargs)
             try:                                    # Context Windows: gerçekte gönderilen payload (yalnız sayım)
@@ -617,6 +660,7 @@ def traced_chat_anthropic_cls():
                           attempt=info.get("attempt"), call_id=rid, status="sent")
             return payload
 
+        # Provider'ın ham yanıtını yakalar.
         def _format_output(self, data, **kwargs):
             cur = _CALL.get()
             if cur is not None:
@@ -628,10 +672,12 @@ def traced_chat_anthropic_cls():
                     rec.capture_errors += 1
             return super()._format_output(data, **kwargs)
 
+        # Aktif çağrı bağlamını (kaydedici, run, streaming) ayarlar.
         def _wrap(self, run_manager, streaming):
             rec = _rec_of(run_manager)
             return _CALL.set((rec, str(run_manager.run_id), streaming)) if rec is not None else None
 
+        # Sync model çağrısını çağrı bağlamı içinde yapar.
         def _generate(self, messages, stop=None, run_manager=None, **kwargs):
             tok = self._wrap(run_manager, False) if run_manager else None
             try:
@@ -640,6 +686,7 @@ def traced_chat_anthropic_cls():
                 if tok is not None:
                     _CALL.reset(tok)
 
+        # Async model çağrısını çağrı bağlamı içinde yapar.
         async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
             tok = self._wrap(run_manager, False) if run_manager else None
             try:
@@ -648,6 +695,7 @@ def traced_chat_anthropic_cls():
                 if tok is not None:
                     _CALL.reset(tok)
 
+        # Sync streaming çağrısını çağrı bağlamı içinde yapar.
         def _stream(self, messages, stop=None, run_manager=None, **kwargs):
             tok = self._wrap(run_manager, True) if run_manager else None
             try:
@@ -659,6 +707,7 @@ def traced_chat_anthropic_cls():
                     except ValueError:
                         pass
 
+        # Async streaming çağrısını çağrı bağlamı içinde yapar.
         async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
             tok = self._wrap(run_manager, True) if run_manager else None
             try:
@@ -678,6 +727,7 @@ def traced_chat_anthropic_cls():
 STREAM_MODES = ["updates", "debug"]
 
 
+# Config'e, mevcut callback'leri koruyarak trace kaydedicisinin callback'ini ekler.
 def with_callback(cfg: dict, rec: TraceRecorder | None) -> dict:
     """Config'e kaydedicinin callback'ini ekler (mevcut callback'ler korunur)."""
     if rec is None:
@@ -700,6 +750,7 @@ def with_callback(cfg: dict, rec: TraceRecorder | None) -> dict:
     return cfg
 
 
+# LangSmith kapalıyken de devralınacak yerel handler'ları (Agent Trace) seçer.
 def local_handlers(callbacks: Any) -> list:
     """LangSmith kapalıyken de devralınacak yerel handler'lar (Agent Trace)."""
     hs = callbacks if isinstance(callbacks, list) else (getattr(callbacks, "handlers", None) or [])

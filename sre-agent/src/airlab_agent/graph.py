@@ -66,17 +66,21 @@ class AgentState(TypedDict, total=False):
     mcp_failure: str | None
 
 
+# Query sonucunu state'e yazılacak sözlüğe çevirir.
 def _qr_dict(r: QueryResult) -> dict:
     return {"key": r.key, "dql": r.dql, "status": r.status, "records": r.records, "query_id": r.query_id,
             "error": r.error, "elapsed_ms": r.elapsed_ms, "evidence_id": r.evidence_id, "notifications": r.notifications}
 
 
+# State'teki pencere sözlüklerini Window nesnelerine çevirir.
 def _windows(state) -> list[Window]:
     return [Window(w["name"], parse_ts(w["start"]), parse_ts(w["end"])) for w in state["windows"]]
 
 
+# Rapor için pencerenin kısa feature özetini çıkarır.
 def _summary(fw: dict) -> dict:
     """Raporda gösterilecek kısa özellik özeti (ham kayıt değil)."""
+    # Float değeri üç ondalığa yuvarlar.
     def r(v):
         return round(v, 3) if isinstance(v, float) else v
     keep = ("rpm", "err_rate", "http_mean_ms", "span_n", "span_p95_ms", "pool_ratio", "pool_ratio_avg",
@@ -91,10 +95,12 @@ def _summary(fw: dict) -> dict:
 FAILED_SIGNAL = {"ERROR", "PERMISSION", "UNAVAILABLE", "TIMEOUT", "SKIPPED_BUDGET"}
 
 
+# Query sonuçlarını durumlarına göre sayar.
 def _outcomes(results: dict) -> dict:
     return dict(Counter(OUTCOME.get(r["status"], str(r["status"]).lower()) for r in results.values()))
 
 
+# LLM hatasını sonuç koduna çevirir (bütçe, refusal, boş yanıt, erişilemez).
 def _llm_outcome(e: Exception) -> str:
     if isinstance(e, LlmBudgetExceeded):
         return "budget_exceeded"
@@ -102,6 +108,7 @@ def _llm_outcome(e: Exception) -> str:
     return "refusal" if "refusal" in m else "empty_response" if "boş yanıt" in m else "llm_unavailable"
 
 
+# final_output guardrail'leri için deterministik rapordan doğrulanmış olguları çıkarır.
 def guard_facts(draft: dict) -> dict:
     """final_output guardrail'leri için doğrulanmış olgular (deterministik rapordan; LLM'den değil)."""
     o = (draft.get("risk") or {}).get("overall") or {}
@@ -116,6 +123,7 @@ def guard_facts(draft: dict) -> dict:
     return facts
 
 
+# LLM açıklamasını final_output guardrail'inden geçirir ve gerekirse düzeltilmiş metni döner.
 def _guard_explanation(text: str, draft: dict) -> str:
     """Before final output: evidence ID / provenance, yetersiz evidence, risk skoru tutarlılığı, hassas veri.
     Scoring'e dokunmaz; yalnız LLM metnini düzeltir (sanitize) ya da engeller (deterministik açıklamaya düşülür)."""
@@ -127,13 +135,20 @@ def _guard_explanation(text: str, draft: dict) -> str:
 TOP_STATEMENT_MECHS = {"db_cpu", "global_connection_pressure", "db_memory_pressure", *DB_WORKLOAD}
 
 
-def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_files: bool = True):
+# Analiz graph'ını kurar: plan, collect, analyze, extra_evidence, explain, finalize.
+def make_nodes(settings, gateway_factory, llm=None, persist_files: bool = True,
+               signals: list[str] | None = None) -> dict:
+    """Analiz node fonksiyonları (state → güncelleme). Gömülü graph (`build_graph`) ve Agent Builder'ın
+    Analyze graph node'ları aynı fonksiyonları kullanır. `signals`: toplanacak signal alt kümesi (boş = tümü)."""
     cfg = settings.cfg
     b = cfg["budgets"]
+    signal_keys = [k for k in CATALOG if not signals or k in signals]
 
+    # Çalıştırmanın süre bütçesini aşıp aşmadığını söyler.
     def over_time(state) -> bool:
         return time.monotonic() - state["started_monotonic"] > b["run_timeout_seconds"]
 
+    # Ek evidence gerekip gerekmediğine ve hangi query'lerin çalışacağına karar verir.
     def decide_extra(st) -> dict:
         """Ek evidence kararı (yönlendirme ve trace için TEK kaynak)."""
         ids = {m["id"] for m in st["attribution"]["mechanisms"]}
@@ -157,6 +172,7 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
             return {**d, "next": "explain", "decision": "skip", "reason": "süre bütçesi doldu"}
         return {**d, "next": "extra_evidence", "decision": "collect", "reason": "; ".join(why), "iteration": it + 1}
 
+    # İnceleme ve baseline pencerelerini belirler, çalıştırmayı başlatır.
     def plan(state: AgentState) -> dict:
         start, end = parse_ts(state["start"]), parse_ts(state["end"])
         if state.get("baseline_start"):
@@ -174,20 +190,21 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
         return {"windows": [w.iso() for w in ws], "iterations": 0, "errors": state.get("errors", []),
                 "status": "running", "extra": {}, "step_summary": summary}
 
+    # Katalogdaki tüm signal'ları MCP üzerinden toplar ve evidence kayıtlarını üretir.
     def collect(state: AgentState) -> dict:
         ws = _windows(state)
         errors = list(state.get("errors", []))
         failure = None
         try:
             gw = gateway_factory()
-            res = gw.run_many(build_queries(ws, cfg, list(CATALOG)))
+            res = gw.run_many(build_queries(ws, cfg, signal_keys))
             results = {k: _qr_dict(v) for k, v in res.items()}
             used = gw.queries_used
         except McpUnavailable as e:
             failure = getattr(e, "kind", "unavailable")
             errors.append(f"MCP erişilemedi: {e}. Başka veri kaynağına geçilmedi; rapor kısmidir.")
             results = {k: {"key": k, "dql": d, "status": "UNAVAILABLE", "records": [], "error": str(e)}
-                       for k, d in build_queries(ws, cfg, list(CATALOG))}
+                       for k, d in build_queries(ws, cfg, signal_keys)}
             used = 0
         for k, r in results.items():
             r["records"] = strip_fields(r["records"], cfg["strip_fields"])
@@ -200,6 +217,7 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
         return {"results": results, "evidence": evidence, "errors": errors, "mcp_failure": failure,
                 "budget": {**state.get("budget", {}), "queries_used": used}, "step_summary": summary}
 
+    # Feature çıkarır, veri kalitesini ölçer, risk score ve mechanism'leri hesaplar.
     def analyze(state: AgentState) -> dict:
         ws = _windows(state)
         results = state["results"]
@@ -235,9 +253,11 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
                 "features_summary": {"baseline": _summary(F["baseline"]), "window": _summary(F["window"])},
                 "step_summary": summary, "extra_decision": decision}
 
+    # Analizden sonra extra_evidence'a mı explain'e mi gidileceğini döner.
     def needs_extra(state: AgentState) -> str:
         return (state.get("extra_decision") or decide_extra(state))["next"]
 
+    # Bulunan mechanism'lere göre ek evidence query'lerini çalıştırır.
     def extra_evidence(state: AgentState) -> dict:
         ws = _windows(state)
         ids = {m["id"] for m in state["attribution"]["mechanisms"]}
@@ -280,6 +300,7 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
                                "next": nxt["next"], "next_reason": nxt["reason"]}
         return upd
 
+    # Açıklamayı LLM ile ya da deterministik olarak üretir.
     def explain(state: AgentState) -> dict:
         draft = rpt.build({**state, "generated_at": state["generated_at"]})
         model = getattr(llm, "rca_model_name", None) if llm is not None else None
@@ -292,6 +313,7 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
         rb = RUN_BUDGET.get()
         n0, u0, t0 = (len(rb.calls) if rb is not None else 0), dict(llm.usage), time.monotonic()
 
+        # Explain adımının LLM kullanım özetini (model, token, sonuç) üretir.
         def info(outcome: str) -> dict:
             if rb is not None:
                 calls = list(rb.calls)[n0:]
@@ -321,6 +343,7 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
                     "errors": list(state.get("errors", [])) + [f"Claude erişilemedi: {e}"],
                     "step_summary": info(_llm_outcome(e))}
 
+    # Bütçe kullanımını toplar, nihai raporu oluşturur ve kaydeder.
     def finalize(state: AgentState) -> dict:
         budget = {**state.get("budget", {}), "elapsed_s": round(time.monotonic() - state["started_monotonic"], 1)}
         rb = RUN_BUDGET.get()
@@ -352,10 +375,20 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
                    "queries_used": budget.get("queries_used"), "llm_calls": budget.get("llm_calls")}
         return {"budget": budget, "report_paths": paths, "report": r, "step_summary": summary}
 
+    return {"plan": plan, "collect": collect, "analyze": analyze, "extra_evidence": extra_evidence,
+            "explain": explain, "finalize": finalize, "needs_extra": needs_extra}
+
+
+NODE_ORDER = ("plan", "collect", "analyze", "extra_evidence", "explain", "finalize")
+
+
+# Analiz graph'ını kurar: plan, collect, analyze, extra_evidence, explain ve finalize node'ları.
+def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_files: bool = True):
+    fns = make_nodes(settings, gateway_factory, llm, persist_files)
+    needs_extra = fns["needs_extra"]
     g = StateGraph(AgentState)
-    for name, fn in [("plan", plan), ("collect", collect), ("analyze", analyze), ("extra_evidence", extra_evidence),
-                     ("explain", explain), ("finalize", finalize)]:
-        g.add_node(name, guard_node(name, fn))     # Guardrails: before / after node execution
+    for name in NODE_ORDER:
+        g.add_node(name, guard_node(name, fns[name]))     # Guardrails: before / after node execution
     g.add_edge(START, "plan")
     g.add_edge("plan", "collect")
     g.add_edge("collect", "analyze")
@@ -366,10 +399,12 @@ def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_
     return g.compile(checkpointer=checkpointer, name="airlab-sre-analysis")
 
 
+# Zaman damgalı yeni bir çalıştırma kimliği üretir.
 def new_run_id(prefix: str = "rep") -> str:
     return f"{prefix}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
 
 
+# Analiz graph'ının başlangıç state'ini oluşturur.
 def initial_state(start: datetime, end: datetime, *, run_id: str, mode: str = "analyze", question: str | None = None,
                   notes: list[str] | None = None, use_llm: bool = True, fixture: bool = False,
                   baseline: tuple[datetime, datetime] | None = None, window_source: str = "default") -> AgentState:
@@ -381,6 +416,7 @@ def initial_state(start: datetime, end: datetime, *, run_id: str, mode: str = "a
             "baseline_end": iso(baseline[1]) if baseline else None}
 
 
+# Analiz graph'ını baştan sona çalıştırır ve son state'i döner.
 def run_analysis(settings, gateway_factory, start: datetime, end: datetime, *, llm=None, question: str | None = None,
                  mode: str = "analyze", notes: list[str] | None = None, callbacks: list | None = None,
                  run_id: str | None = None, use_llm: bool = True, fixture: bool = False,
@@ -409,6 +445,7 @@ def run_analysis(settings, gateway_factory, start: datetime, end: datetime, *, l
         from .agent_trace import with_callback
         cfg = with_callback(cfg, trace_recorder)
 
+    # Graph'ı verilen checkpointer ile çalıştırır; trace kaydı varsa stream olaylarını iletir.
     def _go(saver):
         graph = build_graph(settings, gateway_factory, llm, saver, persist_files=persist_files)
         if trace_recorder is not None:

@@ -31,10 +31,12 @@ log = logging.getLogger("airlab_agent.tracing")
 _TRACING_OFF: contextvars.ContextVar[bool] = contextvars.ContextVar("airlab_tracing_off", default=False)
 
 
+# Bu bağlamda LangSmith tracing'in kapalı olup olmadığını döner.
 def tracing_off() -> bool:
     return _TRACING_OFF.get()
 
 
+# Verilen fonksiyonu tracing kapalı bağlamda çalıştırır.
 def without_tracing(fn, *args, **kwargs):
     """`fn`'i tracing kapalı bağlamda çalıştırır (thread içinde de geçerli: to_thread bağlamı kopyalar)."""
     token = _TRACING_OFF.set(True)
@@ -68,6 +70,7 @@ SAFE_NESTED = frozenset({
 TRUSTED = frozenset({"step_summary", "extra_decision"})
 
 
+# Skaler değeri trace'e gönderilecek güvenli biçime getirir (maskeler, kısaltır).
 def _scalar(v: Any) -> Any:
     if v is None or isinstance(v, (bool, int, float)):
         return v
@@ -78,6 +81,7 @@ def _scalar(v: Any) -> Any:
     return f"<{type(v).__name__}>"
 
 
+# Kodun ürettiği özetleri derinlik ve boyut sınırıyla trace için hazırlar.
 def _trusted(v: Any, depth: int = 0) -> Any:
     if depth > 5:
         return "<depth>"
@@ -88,6 +92,7 @@ def _trusted(v: Any, depth: int = 0) -> Any:
     return _scalar(v)
 
 
+# Yapıyı allowlist'e göre süzer; izinli olmayan alanları atar ve adlarını listeler.
 def _safe(v: Any, depth: int = 0) -> Any:
     if depth > 8:
         return "<depth>"
@@ -115,6 +120,7 @@ def _safe(v: Any, depth: int = 0) -> Any:
     return out
 
 
+# LangSmith'e gidecek inputs ve outputs için allowlist süzgecini uygular.
 def trace_safe(d: Any) -> dict:
     """LangSmith'e gidecek inputs/outputs: allowlist dışındaki her şey atılır."""
     r = _safe(d)
@@ -131,6 +137,7 @@ SAFE_INVOCATION = frozenset({"model", "model_name", "_type", "max_tokens", "temp
                              "stream"})
 
 
+# Trace metadata'sından yalnız izinli anahtarların skaler değerlerini bırakır.
 def safe_metadata(m: dict) -> dict:
     """Metadata allowlist'i: izinli anahtarların skaler değerleri + usage_metadata. Liste/dict değerler atılır."""
     out: dict[str, Any] = {}
@@ -142,6 +149,7 @@ def safe_metadata(m: dict) -> dict:
     return out
 
 
+# Run'daki model repr'ını ve izinli olmayan invocation parametrelerini temizler.
 def scrub_run(run) -> None:
     """hide_* fonksiyonlarının görmediği run alanları: model repr'ı (serialized) ve invocation_params."""
     try:
@@ -160,6 +168,7 @@ class TraceSafeError(RuntimeError):
     """Mesajı kodun kendisinin ürettiği (ham veri içermeyen) hata: trace'e mesajıyla gider."""
 
 
+# Trace'e gidecek hata metnini üretir: yalnız exception tipi, ham mesaj yok.
 def safe_error(error: BaseException) -> str:
     """Trace'e giden hata metni: exception tipi (+ varsa güvenli sınıflandırma). Ham mesaj/traceback yok."""
     name = type(error).__name__
@@ -174,6 +183,7 @@ _TRACER_CLS = None
 TRACE_ROOT_NAMES = ("airlab-", "chat-turn")
 
 
+# LangChainTracer'ın güvenli alt sınıfını (SafeTracer) oluşturur ve önbelleğe alır.
 def _tracer_cls():
     """LangChainTracer'ın güvenli alt sınıfı (langchain_core yalnız tracing açıkken içe aktarılır)."""
     global _TRACER_CLS
@@ -185,25 +195,31 @@ def _tracer_cls():
         """* Hata metni: yalnız exception tipi (safe_error). * Streaming token olayı kaydedilmez.
         * Analiz/sohbet run'larının LangSmith trace_id'si hatırlanır (platform run_id ↔ trace_id eşlemesi)."""
 
+        # Tracer'ı kurar ve run kimliği ile trace kimliği eşlemesini başlatır.
         def __init__(self, *a, **kw):
             super().__init__(*a, **kw)
             self._trace_ids: OrderedDict[str, str] = OrderedDict()
 
+        # Stack trace yerine güvenli hata metnini döner.
         @staticmethod
         def _get_stacktrace(error: BaseException) -> str:
             return safe_error(error)
 
+        # Streaming token olaylarını trace'e kaydetmeden run'ı döner.
         def _llm_run_with_token_event(self, token, run_id, chunk=None, parent_run_id=None):
             return self._get_run(run_id, run_type={"llm", "chat_model"})
 
+        # Run'ı gönderilmeden önce temizler.
         def _persist_run_single(self, run) -> None:
             scrub_run(run)
             super()._persist_run_single(run)
 
+        # Run güncellemesini gönderilmeden önce temizler.
         def _update_run_single(self, run) -> None:
             scrub_run(run)
             LangChainTracer._update_run_single(run)
 
+        # Kök run'ların LangSmith trace kimliğini hatırlar.
         def _start_trace(self, run) -> None:
             super()._start_trace(run)
             try:
@@ -214,6 +230,7 @@ def _tracer_cls():
             except Exception:  # noqa: BLE001
                 pass
 
+        # Verilen run'ın LangSmith trace kimliğini döner.
         def trace_id_for(self, run_id) -> str | None:
             return self._trace_ids.get(str(run_id))
 
@@ -221,6 +238,7 @@ def _tracer_cls():
     return SafeTracer
 
 
+# Girdi, çıktı ve metadata'yı allowlist'ten geçiren LangSmith istemcisini oluşturur.
 def make_client(api_key: str | None, *, cls=None, **kw):
     """Güvenli LangSmith istemcisi: inputs/outputs/metadata allowlist'ten geçer. `cls`: test için Client alt sınıfı."""
     from langsmith import Client
@@ -228,10 +246,12 @@ def make_client(api_key: str | None, *, cls=None, **kw):
                   timeout_ms=kw.pop("timeout_ms", 5000), **kw)
 
 
+# Verilen proje ve istemci için güvenli tracer'ı oluşturur.
 def make_tracer(project: str, client):
     return _tracer_cls()(project_name=project, client=client, tags=["airlab", "sre-agent"])
 
 
+# Callback'ler arasındaki tracer'dan run'ın LangSmith trace kimliğini bulur.
 def trace_id_for(callbacks: list | None, run_id) -> str | None:
     """Verilen run'ın LangSmith trace_id'si (kök değilse üst trace'in kimliği). Tracer yoksa None."""
     for cb in callbacks or []:
@@ -243,6 +263,7 @@ def trace_id_for(callbacks: list | None, run_id) -> str | None:
     return None
 
 
+# Otomatik tracing bayraklarını kapatır ve ayar açıksa güvenli tracer'ı kurar.
 def setup_tracing(settings) -> list:
     # Ortamdaki otomatik izleme bayraklarını kapat: yalnız aşağıdaki güvenli tracer kullanılsın.
     for k in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):
@@ -257,6 +278,7 @@ def setup_tracing(settings) -> list:
         return []
 
 
+# LangSmith API'sine erişilip erişilemediğini kontrol eder.
 def langsmith_ping(settings) -> tuple[bool, str]:
     if not settings.langsmith_key:
         return False, "LANGSMITH_API_KEY yok"
@@ -269,6 +291,7 @@ def langsmith_ping(settings) -> tuple[bool, str]:
 
 
 # ------------------------------------------------------------------ trace hiyerarşisi
+# O an çalışan LangGraph adımının çocuk config'ini döner.
 def parent_config() -> dict | None:
     """Şu an çalışan LangChain/LangGraph adımının (varsa) çocuk config'i. Thread'e/asyncio.run'a contextvar ile taşınır."""
     try:
@@ -278,6 +301,7 @@ def parent_config() -> dict | None:
         return None
 
 
+# Bir LLM ya da graph çağrısı için, üst trace'e bağlanan config'i üretir.
 def child_config(callbacks: list | None, run_name: str, **extra) -> dict:
     """Bir LLM/graf çağrısı için config. Üstte çalışan bir adım varsa callbacks VERİLMEZ: LangChain üst adımın
     callback yöneticisini devralır ve çağrı aynı trace'in altına yerleşir. Üst adım yoksa (CLI, tek başına çağrı)
@@ -298,6 +322,7 @@ class ToolSpan:
     """LangChain dışı bir aracı (Dynatrace MCP) üstteki trace'e tool run olarak ekler. Tracing yoksa no-op.
     `run_id` verilirse span'in LangSmith kimliği odur (MCP çağrısında platformdaki mcp_call_id)."""
 
+    # LangChain dışı bir tool çağrısını üst trace'e tool run olarak başlatır.
     def __init__(self, parent: dict | None, name: str, inputs: dict, metadata: dict | None = None, run_id=None):
         self.rm = None
         if not (parent and parent.get("callbacks")) or _TRACING_OFF.get():
@@ -312,10 +337,12 @@ class ToolSpan:
         except Exception:  # noqa: BLE001 — izleme hatası sorguyu etkilemez
             self.rm = None
 
+    # Span'in gerçekten açılıp açılmadığını döner.
     @property
     def active(self) -> bool:
         return self.rm is not None
 
+    # Span'i çıktılarıyla başarılı olarak kapatır.
     def end(self, outputs: dict) -> None:
         if self.rm is not None:
             try:
@@ -323,6 +350,7 @@ class ToolSpan:
             except Exception:  # noqa: BLE001
                 pass
 
+    # Span'i güvenli bir hata özetiyle kapatır.
     def error(self, message: str) -> None:
         """`message` kodun ürettiği güvenli özet olmalı (ham hata metni değil)."""
         if self.rm is not None:

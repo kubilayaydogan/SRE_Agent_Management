@@ -49,6 +49,7 @@ STOPS = {"blocked", "approval_required", "terminated"}
 FAIL_CLOSED_FIXED = {"tool", "mcp", "data_protection", "memory", "execution", "action"}
 
 
+# Şu anki zamanı saat dilimi bilgili olarak döner.
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -58,6 +59,7 @@ class Assignment:
     scope: str
     value: str | None = None           # global için None
 
+    # Atamanın kapsamı değerlendirme bağlamıyla eşleşiyor mu kontrol eder.
     def matches(self, ctx: "EvalContext") -> bool:
         if self.scope == "global":
             return True
@@ -85,17 +87,21 @@ class Policy:
     status: str = "active"
     bound_to: str | None = None         # uygulaması başka katmanda (ör. middleware:redaction) → yalnız kayıt
 
+    # Policy'nin atamaları içindeki en genel kapsam düzeyini döner.
     @property
     def scope_level(self) -> str:
         return min((a.scope for a in self.assignments), key=lambda s: SCOPE_RANK.get(s, 99), default="global")
 
+    # Policy bu değerlendirme bağlamına uygulanır mı kontrol eder.
     def applies(self, ctx: "EvalContext") -> bool:
         return any(a.matches(ctx) for a in self.assignments)
 
+    # Geçerli modu döner; mandatory policy her zaman enforce çalışır.
     def effective_mode(self) -> str:
         """Mandatory policy her koşulda enforce çalışır (snapshot bozuk olsa bile)."""
         return "enforce" if self.mandatory else (self.mode if self.mode in MODES else "enforce")
 
+    # Policy'nin `key@vN` biçimindeki sürüm etiketini döner.
     def version_tag(self) -> str:
         return f"{self.key}@v{self.version}"
 
@@ -128,6 +134,7 @@ class EvalContext:
     llm_call_id: str | None = None
     dry_run: bool = False
 
+    # Bağlamın dolu alanlarını sözlük olarak döner.
     def view(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if v not in (None, {}, [])}
 
@@ -170,10 +177,12 @@ class Outcome:
     message: str | None = None
     approval_id: str | None = None
 
+    # Karar çalıştırmayı durduruyor mu (blocked, approval_required, terminated).
     @property
     def stopped(self) -> bool:
         return self.decision in STOPS
 
+    # Uygulanan bir değerlendirme payload'ı değiştirdi mi (redacted, sanitized).
     @property
     def changed(self) -> bool:
         return any(e.enforced and e.decision in ("redacted", "sanitized") for e in self.evaluations)
@@ -182,6 +191,7 @@ class Outcome:
 class GuardrailBlocked(RuntimeError):
     """Enforce edilen bir policy yürütmeyi durdurdu (blocked / approval_required)."""
 
+    # Engelleyen sonucu saklar ve karardan hata kodunu üretir.
     def __init__(self, outcome: Outcome):
         super().__init__(outcome.message or "guardrail engelledi")
         self.outcome = outcome
@@ -192,10 +202,12 @@ class GuardrailTerminated(GuardrailBlocked):
     """Koşu sonlandırıldı (terminate aksiyonu, kill switch)."""
 
 
+# Yeni bir benzersiz kimlik üretir.
 def new_id() -> str:
     return str(uuid.uuid4())
 
 
+# Onayın bağlandığı eylem, kaynak ve parametrelerin değişmez özetini hesaplar.
 def action_hash(*, tenant_id: str, agent_id: str | None, action: str, resource: str, params: Any) -> str:
     """Onayın bağlandığı değişmez özet (tenant + agent + eylem + kaynak + kanonik parametreler)."""
     raw = json.dumps({"t": tenant_id, "a": agent_id, "x": action, "r": resource, "p": params}, sort_keys=True,

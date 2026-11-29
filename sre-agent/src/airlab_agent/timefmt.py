@@ -15,6 +15,7 @@ LABEL = "TSİ"
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$")
 
 
+# Değeri saat dilimi bilgili datetime'a çevirir; çevrilemezse None döner.
 def _parse(v: Any) -> datetime | None:
     if isinstance(v, datetime):
         return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
@@ -25,6 +26,7 @@ def _parse(v: Any) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+# Zamanı Türkiye saatiyle (TSİ) metne çevirir.
 def tsi(v: Any, *, date: bool = True, seconds: bool = False, label: bool = True, missing: str = "?") -> str:
     """'2026-11-21T20:42:00Z' → '2026-11-21 23:42 TSİ' (tarih TSİ gününe göre)."""
     t = _parse(v) if v else None
@@ -35,17 +37,20 @@ def tsi(v: Any, *, date: bool = True, seconds: bool = False, label: bool = True,
     return t.strftime(fmt) + (f" {LABEL}" if label else "")
 
 
-def span(start: Any, end: Any) -> str:
-    """Aralık: '2026-11-21 15:15–15:20 TSİ'; gün değişiyorsa iki tarih de yazılır."""
+# İki zamanı tek bir TSİ aralık metni olarak yazar.
+def span(start: Any, end: Any, label: bool = True) -> str:
+    """Aralık: '2026-11-21 15:15–15:20 TSİ'; gün değişiyorsa iki tarih de yazılır. `label=False`: 'TSİ' eki yazılmaz."""
     a, b = _parse(start), _parse(end)
     if a is None or b is None:
         return "?"
     a, b = a.astimezone(TSI), b.astimezone(TSI)
+    sfx = f" {LABEL}" if label else ""
     if a.date() == b.date():
-        return f"{a:%Y-%m-%d %H:%M}–{b:%H:%M} {LABEL}"
-    return f"{a:%Y-%m-%d %H:%M} – {b:%Y-%m-%d %H:%M} {LABEL}"
+        return f"{a:%Y-%m-%d %H:%M}–{b:%H:%M}{sfx}"
+    return f"{a:%Y-%m-%d %H:%M} – {b:%Y-%m-%d %H:%M}{sfx}"
 
 
+# Veri bloğundaki tüm ISO zaman damgalarını TSİ metnine çevirir.
 def localize(obj: Any) -> Any:
     """Veri bloğundaki ISO zaman damgalarını TSİ metnine çevirir (yeni nesne döner; girdi değişmez)."""
     if isinstance(obj, dict):

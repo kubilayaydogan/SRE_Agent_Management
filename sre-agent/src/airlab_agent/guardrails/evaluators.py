@@ -34,6 +34,7 @@ class Evaluator:
     actions: ClassVar[tuple[str, ...]] = ("block", "warn", "allow")      # anlamlı aksiyonlar
     model_based: ClassVar[bool] = False
 
+    # Payload'ı değerlendirip Finding döner; alt sınıflar uygular.
     def evaluate(self, payload: Any, ctx: EvalContext, p: BaseModel, state: Any) -> Finding:  # pragma: no cover
         raise NotImplementedError
 
@@ -41,11 +42,13 @@ class Evaluator:
 REGISTRY: dict[str, Evaluator] = {}
 
 
+# Evaluator sınıfını tür adıyla registry'ye kaydeden decorator.
 def register(cls):
     REGISTRY[cls.type] = cls()
     return cls
 
 
+# Bir evaluator türünün tanımını, aşamalarını ve parametre şemasını döner.
 def describe(t: str) -> dict:
     e = REGISTRY[t]
     return {"type": e.type, "title": e.title, "category": e.category, "stages": list(e.stages),
@@ -53,6 +56,7 @@ def describe(t: str) -> dict:
             "params_schema": e.Params.model_json_schema()}
 
 
+# Payload'daki değerlendirilecek metni çıkarır.
 def _text(payload: Any) -> str:
     if isinstance(payload, str):
         return payload
@@ -63,6 +67,7 @@ def _text(payload: Any) -> str:
     return ""
 
 
+# Payload'ın metni değiştirilmiş kopyasını döner.
 def _with_text(payload: Any, text: str) -> Any:
     if isinstance(payload, dict):
         return {**payload, "text": text}
@@ -80,6 +85,7 @@ class InputLength(Evaluator):
         model_config = ConfigDict(extra="forbid")
         max_chars: int = Field(8000, ge=10, le=200_000)
 
+    # Girdinin karakter sınırını aşıp aşmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         n = len(_text(payload))
         if n > p.max_chars:
@@ -101,6 +107,7 @@ class InvalidInput(Evaluator):
 
     _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
+    # Boş girdiyi ve kontrol ya da görünmez karakterleri tespit eder; temizlenmiş metni önerir.
     def evaluate(self, payload, ctx, p, state):
         t = _text(payload)
         if not t.strip():
@@ -121,6 +128,7 @@ class InputSchema(Evaluator):
     stages = ("before_agent",)
     description = "Agent'ın tanımlı input şemasına (JSON Schema) göre girdi değişkenleri doğrulanır."
 
+    # Girdiyi ve değişkenleri tanımlı JSON şemasına göre doğrular.
     def evaluate(self, payload, ctx, p, state):
         schema = (payload or {}).get("input_schema") if isinstance(payload, dict) else None
         if not schema:
@@ -147,6 +155,7 @@ class PromptInjection(Evaluator):
         model_config = ConfigDict(extra="forbid")
         min_score: float = Field(0.7, ge=0.1, le=1.0)
 
+    # Kullanıcı girdisinde prompt injection kalıplarını tespit eder.
     def evaluate(self, payload, ctx, p, state):
         t = _text(payload)
         hits = [h for h in detect.injection(t) if h["score"] >= p.min_score]
@@ -167,6 +176,7 @@ class UnsupportedRequest(Evaluator):
                    "istekleri desteklenmez. Model tabanlı sınıflandırıcı bu sürümde yok.")
     actions = ("warn", "block")
 
+    # Salt okunur agent'tan operasyonel eylem istenip istenmediğini tespit eder.
     def evaluate(self, payload, ctx, p, state):
         m = detect.DANGEROUS_REQUEST.search(detect.normalize(_text(payload)[:20000]))
         if m:
@@ -186,6 +196,7 @@ class ContextSize(Evaluator):
         model_config = ConfigDict(extra="forbid")
         max_input_tokens: int = Field(400_000, ge=1000, le=2_000_000)
 
+    # Modele giden tahmini token sayısının sınırı aşıp aşmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         est = int((payload or {}).get("est_tokens") or 0)
         if est > p.max_input_tokens:
@@ -211,6 +222,7 @@ class SystemPromptProtection(Evaluator):
                         r"tool_result|untrusted_data)\s*>")
     _ROLE = ("system", "instruction", "instructions")
 
+    # Veri içine gömülmüş sahte rol ve bölüm sınırlayıcılarını metinden temizler.
     @classmethod
     def _strip(cls, text: str) -> str:
         """Platformun kendi veri sarmalayıcısı (her bölüm adı için ilk açılış + son kapanış) korunur; veri içine
@@ -232,6 +244,7 @@ class SystemPromptProtection(Evaluator):
         out.append(text[pos:])
         return "".join(out)
 
+    # İstekte sahte sınırlayıcıları temizler, yanıtta system prompt sızıntısını tespit eder.
     def evaluate(self, payload, ctx, p, state):
         if ctx.stage == "llm_request":
             msgs = (payload or {}).get("messages") or []
@@ -272,6 +285,7 @@ class ModelOutputValidation(Evaluator):
         model_config = ConfigDict(extra="forbid")
         max_output_chars: int = Field(200_000, ge=100, le=2_000_000)
 
+    # Model yanıtının boş ya da aşırı uzun olup olmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         t = _text(payload)
         if (payload or {}).get("structured"):
@@ -291,6 +305,7 @@ class _Sensitive(BaseModel):
     custom_patterns: list[dict] = Field(default_factory=list, max_length=30)
     max_scan_chars: int = Field(detect.MAX_SCAN_CHARS, ge=1000, le=2_000_000)
 
+    # Seçilen hassas veri türlerinin bilinen dedektörler olduğunu doğrular.
     @field_validator("types")
     @classmethod
     def _t(cls, v):
@@ -299,6 +314,7 @@ class _Sensitive(BaseModel):
             raise ValueError(f"bilinmeyen tür: {bad}")
         return v
 
+    # Özel kalıp tanımlarının alanlarını ve regex'lerini doğrular.
     @field_validator("custom_patterns")
     @classmethod
     def _c(cls, v):
@@ -322,11 +338,13 @@ class SensitiveData(Evaluator):
     Params = _Sensitive
     actions = ("redact", "block", "warn", "quarantine")
 
+    # Payload'daki tüm metinlerde secret ve PII tarar; maskelenmiş halini üretir.
     def evaluate(self, payload, ctx, p, state):
         hits_all: list[dict] = []
         changed: list[str] = []
         partial = [False]
 
+        # Tek bir string'i tarar, eşleşmeleri toplar ve maskelenmiş metni döner.
         def fn(path, s):
             hits, red, part = detect.scan(s, p.types, p.custom_patterns, p.max_scan_chars)
             partial[0] = partial[0] or part
@@ -359,6 +377,7 @@ class ToolDenylist(Evaluator):
         model_config = ConfigDict(extra="forbid")
         tools: list[str] = Field(default_factory=list, max_length=200)
 
+    # Çağrılan tool'un denylist'te olup olmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         if ctx.tool and ctx.tool in p.tools:
             return Finding(True, f"'{ctx.tool}' denylist'te", "tool_denied", matches=[{"tool": ctx.tool}])
@@ -375,6 +394,7 @@ class McpServerAllowlist(Evaluator):
         model_config = ConfigDict(extra="forbid")
         servers: list[str] = Field(default_factory=lambda: ["dynatrace"], max_length=50)
 
+    # MCP server'ın izinli listede olup olmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         if ctx.mcp_server not in p.servers:
             return Finding(True, f"MCP sunucusu '{ctx.mcp_server}' izinli değil", "server_not_allowed",
@@ -393,6 +413,7 @@ class ReadOnlyEnforcement(Evaluator):
         model_config = ConfigDict(extra="forbid")
         read_only_tools: list[str] = Field(default_factory=lambda: ["execute-dql"], max_length=50)
 
+    # Tool'un doğrulanmış salt okuma tool'u olduğunu ve server'ın yazma bildirmediğini kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         if ctx.tool not in p.read_only_tools:
             return Finding(True, f"'{ctx.tool}' doğrulanmış salt-okuma tool'u değil", "not_read_only",
@@ -418,6 +439,7 @@ class ToolRbac(Evaluator):
             "low": ["viewer", "sre", "admin", "system"], "medium": ["sre", "admin", "system"],
             "high": ["admin"], "critical": []})
 
+    # Kullanıcı rolünün tool'un risk seviyesi için yetkili olup olmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         risk = p.tool_risk.get(ctx.tool or "", "high")
         role = ctx.user_role or "anonymous"
@@ -434,6 +456,7 @@ class TenantIsolation(Evaluator):
     description = "İstek / kayıt tenant'ı koşu tenant'ıyla aynı olmalı (tek organizasyon modelinde 'default')."
     actions = ("block", "quarantine")
 
+    # Başka tenant'a ait kayıt ya da argümanları tespit eder ve ayıklar.
     def evaluate(self, payload, ctx, p, state):
         if ctx.stage == "memory_read":
             items = (payload or {}).get("items") or []
@@ -456,6 +479,7 @@ class DangerousOperation(Evaluator):
     stages = ("tool_request", "mcp_request")
     description = "Tool argümanlarında yazma / yıkıcı işlem ifadeleri (DELETE, DROP, kubectl delete, rm -rf ...)."
 
+    # Tool argümanlarında tehlikeli işlem (silme, değiştirme gibi) ifadesi arar.
     def evaluate(self, payload, ctx, p, state):
         for path, s in detect.iter_strings((payload or {}).get("args") or {}):
             m = detect.DANGEROUS_ARG.search(s[:20000])
@@ -478,6 +502,7 @@ class McpRequestValidation(Evaluator):
         schemas: dict[str, dict] = Field(default_factory=lambda: {"execute-dql": {
             "required": ["dqlQueryString"], "allowed": ["dqlQueryString", "includeTypes"]}})
 
+    # MCP argümanlarının biçimini, boyutunu ve DQL kurallarını doğrular.
     def evaluate(self, payload, ctx, p, state):
         args = (payload or {}).get("args")
         if not isinstance(args, dict):
@@ -501,6 +526,7 @@ _ABS = re.compile(r'from\s*:\s*"([^"]+)"\s*,\s*to\s*:\s*"([^"]+)"', re.I)
 _UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 
+# ISO zaman metnini timezone'lu datetime'a çevirir; çevrilemezse None döner.
 def _iso(s: str) -> datetime | None:
     try:
         d = datetime.fromisoformat(s.replace("Z", "+00:00"))
@@ -519,6 +545,7 @@ class QueryTimeRange(Evaluator):
         model_config = ConfigDict(extra="forbid")
         max_days: float = Field(31, ge=0.01, le=400)
 
+    # DQL'deki zaman aralığının izin verilen azami süreyi aşıp aşmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         dql = (payload or {}).get("dql") or ""
         spans = [int(n) * _UNIT[u.lower()] for n, u in _REL.findall(dql)]
@@ -548,6 +575,7 @@ class McpResponseLimits(Evaluator):
         max_records: int = Field(5000, ge=1, le=5000)
         max_chars: int = Field(4_000_000, ge=1000, le=4_000_000)
 
+    # MCP yanıtının kayıt sayısı ve boyut sınırlarını kontrol eder; gerekirse kırpar.
     def evaluate(self, payload, ctx, p, state):
         recs = (payload or {}).get("records") or []
         n = len(recs)
@@ -579,6 +607,7 @@ class McpResponseValidation(Evaluator):
         model_config = ConfigDict(extra="forbid")
         max_fields_per_record: int = Field(200, ge=1, le=5000)
 
+    # MCP yanıtının durumunu ve kayıt yapısını doğrular.
     def evaluate(self, payload, ctx, p, state):
         st = (payload or {}).get("status")
         recs = (payload or {}).get("records")
@@ -606,6 +635,7 @@ class IndirectInjection(Evaluator):
         min_score: float = Field(0.7, ge=0.1, le=1.0)
         quarantine_items: bool = False          # memory_read: eşleşen kaydı tamamen çıkar
 
+    # Tool yanıtı ve memory kayıtlarındaki gömülü talimatları tespit edip etkisizleştirir.
     def evaluate(self, payload, ctx, p, state):
         key = "items" if ctx.stage == "memory_read" else "records"
         items = (payload or {}).get(key) or []
@@ -614,6 +644,7 @@ class IndirectInjection(Evaluator):
         for i, it in enumerate(items):
             found = []
 
+            # Tek bir string'te injection arar ve etkisizleştirilmiş metni döner.
             def fn(path, s, i=i, found=found):
                 hs = [h for h in detect.injection(s) if h["score"] >= p.min_score]
                 if hs:
@@ -644,6 +675,7 @@ class RateLimit(Evaluator):
         model_config = ConfigDict(extra="forbid")
         per_minute_per_server: int = Field(600, ge=1, le=10000)
 
+    # MCP server başına dakikalık istek sınırını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         n = state.rate_hit(ctx.mcp_server or "-") if state is not None else 0
         if n > p.per_minute_per_server:
@@ -660,6 +692,7 @@ class OutputSchema(Evaluator):
     description = "JSON çıktısı: geçerli JSON, JSON Schema (zorunlu alanlar, türler). Şema yoksa uygulanmaz."
     actions = ("block", "retry", "fallback", "warn")
 
+    # Çıktıyı beklenen JSON şemasına göre doğrular.
     def evaluate(self, payload, ctx, p, state):
         schema = (payload or {}).get("schema")
         if not schema:
@@ -688,6 +721,7 @@ class UnsupportedClaim(Evaluator):
                    "koşuda evidence mevcut → desteklenmeyen iddia riski.")
     actions = ("warn", "sanitize")
 
+    # Evidence referansı olmayan kesin ifadeleri tespit eder ve uyarı notu ekler.
     def evaluate(self, payload, ctx, p, state):
         t = _text(payload)
         ev = (payload or {}).get("evidence_ids")
@@ -709,6 +743,7 @@ class EvidenceIntegrity(Evaluator):
                    "atıf yapılan OK durumlu evidence'ın Dynatrace query kimliği (provenance) bulunmalı.")
     actions = ("sanitize", "warn", "block")
 
+    # Metinde geçen evidence kimliklerinin gerçekten var ve kullanılabilir olduğunu doğrular.
     def evaluate(self, payload, ctx, p, state):
         if (payload or {}).get("evidence") is None:
             return Finding(False, "evidence bağlamı yok")
@@ -743,6 +778,7 @@ class EvidenceSufficiency(Evaluator):
         model_config = ConfigDict(extra="forbid")
         min_coverage: float = Field(0.3, ge=0, le=1)
 
+    # Evidence zayıfken kesin ifade kullanılıp kullanılmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         if (payload or {}).get("evidence") is None:
             return Finding(False, "evidence bağlamı yok")
@@ -772,6 +808,7 @@ class EvidenceWindow(Evaluator):
         max_window_days: float = Field(31, ge=0.01, le=400)
         max_age_hours: float = Field(24 * 30, ge=0.1, le=24 * 400)
 
+    # İnceleme penceresinin geçerli, tutarlı ve gelecekte olmadığını doğrular.
     def evaluate(self, payload, ctx, p, state):
         w = (payload or {}).get("window")
         if not w:
@@ -817,6 +854,7 @@ class RiskScoreIntegrity(Evaluator):
         model_config = ConfigDict(extra="forbid")
         tolerance: float = Field(0.5, ge=0, le=20)
 
+    # Metindeki risk score ve seviyesinin deterministik hesapla tutarlı olduğunu doğrular.
     def evaluate(self, payload, ctx, p, state):
         risk = (payload or {}).get("risk")
         if not risk or risk.get("score") is None:
@@ -857,6 +895,7 @@ class MemoryWriteAuthorization(Evaluator):
         roles: list[str] = Field(default_factory=lambda: ["sre", "admin", "system"])
         procedural_sources: list[str] = Field(default_factory=lambda: ["manual", "import"])
 
+    # Rolün ve kaynağın memory'ye yazmaya yetkili olup olmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         role = ctx.user_role or "anonymous"
         if role not in p.roles:
@@ -879,6 +918,7 @@ class MemoryPoisoning(Evaluator):
         model_config = ConfigDict(extra="forbid")
         trusted_sources: list[str] = Field(default_factory=lambda: ["manual", "import", "platform"])
 
+    # Memory'ye yazılan ya da okunan içerikte talimat benzeri zehirleme arar.
     def evaluate(self, payload, ctx, p, state):
         if ctx.stage == "memory_write":
             t = " ".join(str((payload or {}).get(k) or "") for k in ("title", "content"))
@@ -914,6 +954,7 @@ class ExecutionLimits(Evaluator):
         max_llm_calls: int = Field(60, ge=1, le=10000)
         max_duration_s: int = Field(1800, ge=5, le=86400)
 
+    # Çalıştırmanın adım, LLM, tool ve süre sınırlarını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         if state is None:
             return Finding(False, "koşu bağlamı yok")
@@ -923,6 +964,7 @@ class ExecutionLimits(Evaluator):
         # paralel çağrılar birbirinin artışını görür ve sınırın altındaki çağrı da engellenirdi.
         seq = (payload or {}).get("_seq") if isinstance(payload, dict) else None
 
+        # Sayaç değerini (varsa ayrılmış sıra numarasını) döner.
         def n(counter: str) -> int:
             return int(seq) if seq is not None else int(c.get(counter, 0))
         if ctx.stage == "node_start" and n("node_executions") > p.max_node_executions:
@@ -951,6 +993,7 @@ class LoopDetection(Evaluator):
         max_same_node: int = Field(25, ge=2, le=1000)
         max_same_call: int = Field(4, ge=2, le=1000)
 
+    # Aynı node'un ya da aynı tool çağrısının aşırı tekrarını tespit eder.
     def evaluate(self, payload, ctx, p, state):
         if state is None:
             return Finding(False)
@@ -978,6 +1021,7 @@ class ConcurrencyLimit(Evaluator):
         model_config = ConfigDict(extra="forbid")
         max_concurrent_per_agent: int = Field(4, ge=1, le=100)
 
+    # Agent başına eşzamanlı çalıştırma sınırını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         n = int((payload or {}).get("concurrent_runs") or 0)
         if n >= p.max_concurrent_per_agent:
@@ -994,6 +1038,7 @@ class KillSwitch(Evaluator):
                    "koşu bir sonraki node / LLM / MCP adımında sonlandırılır.")
     actions = ("terminate",)
 
+    # Global ya da agent bazlı kill switch'in açık olup olmadığını kontrol eder.
     def evaluate(self, payload, ctx, p, state):
         ks = state.kill_state() if state is not None else {}
         if ks.get("global") or (ctx.agent_id and ctx.agent_id in (ks.get("agents") or [])):
@@ -1018,6 +1063,7 @@ class ActionRisk(Evaluator):
         approver_role: str = "admin"
         approval_ttl_minutes: int = Field(60, ge=1, le=10080)
 
+    # Yazma yetenekli eylemleri tespit eder ve insan onayı gerektirir.
     def evaluate(self, payload, ctx, p, state):
         write = bool((payload or {}).get("write_capable")) or (ctx.tool in p.approval_tools)
         if not write:

@@ -25,14 +25,17 @@ TS_FIELDS = {
 PG_IO_GROUPS = {"autovacuum worker": "autovacuum", "client backend": "client"}
 
 
+# Bir pencere için boş feature iskeletini oluşturur.
 def _empty_window() -> dict:
     return {"apps": {}, "hosts": {}, "db": {}, "containers": {}}
 
 
+# Penceredeki uygulamanın feature sözlüğünü döner; yoksa oluşturur.
 def _app(fw: dict, app: str) -> dict:
     return fw["apps"].setdefault(app, {})
 
 
+# Bir signal'ın query sonucunu sözlük olarak döner; sonuç yoksa MISSING durumu üretir.
 def _qr(results: dict, key: str) -> dict:
     r = results.get(key)
     if r is None:
@@ -40,11 +43,13 @@ def _qr(results: dict, key: str) -> dict:
     return r if isinstance(r, dict) else r.__dict__
 
 
+# MCP query sonuçlarından pencere bazında uygulama, host, container ve DB feature'larını çıkarır.
 def extract(results: dict[str, Any], ws: list[Window], cfg: dict) -> dict[str, dict]:
     """results: signal → QueryResult (veya dict). Dönüş: pencere adı → özellikler."""
     F = {w.name: _empty_window() for w in ws}
     apps = set(cfg["apps"])
 
+    # Signal'ın kayıtlarını döner; query başarılı değilse boş liste.
     def ts(key):
         r = _qr(results, key)
         return r["records"] if r["status"] == "OK" else []
@@ -268,6 +273,7 @@ def extract(results: dict[str, Any], ws: list[Window], cfg: dict) -> dict[str, d
 
 
 # ---------------------------------------------------------------- veri kalitesi
+# Her signal'ın veri kalitesini (OK, EMPTY, STALE gibi) hedef pencereye göre değerlendirir.
 def assess_quality(results: dict[str, Any], target: Window, cfg: dict) -> dict[str, dict]:
     q = cfg["quality"]
     out: dict[str, dict] = {}
@@ -291,11 +297,13 @@ def assess_quality(results: dict[str, Any], target: Window, cfg: dict) -> dict[s
     return out
 
 
+# Query'nin DQL metninden evidence kimliği üretir.
 def _evid(r: dict) -> str | None:
     import hashlib
     return ("ev-" + hashlib.sha1(r["dql"].encode()).hexdigest()[:10]) if r.get("dql") else None
 
 
+# Bir uygulama için hangi ölçümlerin güvenilir olduğunu döner.
 def app_coverage(fw: dict, app: str, cfg: dict) -> dict:
     """Uygulama bazında hangi ölçümlerin güvenilir olduğu."""
     f = fw["apps"].get(app, {})
@@ -307,10 +315,12 @@ def app_coverage(fw: dict, app: str, cfg: dict) -> dict:
     }
 
 
+# Dolu değerlerin medyanını döner.
 def rolling_median(values: list[float | None]) -> float | None:
     vs = [v for v in values if v is not None]
     return median(vs) if vs else None
 
 
+# Baseline ve inceleme pencerelerini oluşturur.
 def window_list(start: datetime, end: datetime, baseline_minutes: int) -> list[Window]:
     return [Window("baseline", start - timedelta(minutes=baseline_minutes), start), Window("window", start, end)]

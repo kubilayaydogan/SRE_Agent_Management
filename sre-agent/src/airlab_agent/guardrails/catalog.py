@@ -120,6 +120,7 @@ _B = [
 ]
 
 
+# Yerleşik guardrail policy tanımlarını sözlük listesi olarak döner.
 def builtin_policies() -> list[dict]:
     out = []
     for (key, name, cat, typ, sev, action, mandatory, stages, prio, params, bound, desc) in _B:
@@ -130,6 +131,7 @@ def builtin_policies() -> list[dict]:
     return out
 
 
+# Yerleşik policy'leri engine'in kullandığı Policy nesnelerine çevirir.
 def builtin_engine_policies() -> list[Policy]:
     return [Policy(id=f"builtin:{d['key']}", key=d["key"], name=d["name"], category=d["category"], type=d["type"],
                    severity=d["severity"], mode="enforce", mandatory=d["mandatory"], stages=tuple(d["stages"]),

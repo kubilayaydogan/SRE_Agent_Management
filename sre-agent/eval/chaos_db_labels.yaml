@@ -1,3 +1,7 @@
+# DİKKAT (2026-11-28): Chaos Lab senaryoları uygulamaları etkileyecek biçimde yeniden düzenlendi (iş satırları / iş
+# tabloları, uygulamanın connection pool'u; docs/lab/chaos-v2-architecture.md §3.1). Aşağıdaki etiketler ÖNCEKİ set
+# içindir: yeni sette her senaryoda pool baskısı (pool_saturation) ve uygulama etkisi de beklenir, lock senaryolarında
+# kaynak nesneler chaos.* değil iş tablolarıdır. Etiketler yeni setin canlı koşusundan sonra güncellenmelidir.
 # Chaos Lab PostgreSQL yük seti (2026-11-27 ve sonrası, S01–S19) — beklenen sonuçlar. Yalnız karşılaştırmada okunur;
 # agent girdisine girmez. Koşu tanımları: scripts/chaos-agent-eval-runs.py --set db (case → senaryo, initiator, targets).
 #

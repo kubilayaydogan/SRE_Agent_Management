@@ -63,6 +63,7 @@ CAPACITY_TTL_S = 6 * 3600
 CAPACITY_RETRY_S = 600
 
 
+# Metnin token sayısını karakter / 4 ile tahmin eder.
 def estimate_tokens(text: str | None) -> int:
     return math.ceil(len(text) / 4) if text else 0
 
@@ -76,11 +77,13 @@ _CAP_INFLIGHT: set[str] = set()
 _STATS = {"lost": 0, "recorded": 0}
 
 
+# Context window kayıtlarının yazılacağı sink fonksiyonunu ayarlar.
 def set_sink(fn: Callable[[dict], None] | None) -> None:
     global _SINK
     _SINK = fn
 
 
+# Model kapasitesini çözen fonksiyonu ayarlar ve verilen modelleri önceden yükler.
 def set_capacity_resolver(fn: Callable[[str], dict | None] | None, *, prefetch: list[str] | None = None) -> None:
     """`fn(model)` bloklayan bir sorgudur (ör. Models API); yalnız arka plan thread'inde çağrılır."""
     global _RESOLVER
@@ -91,10 +94,12 @@ def set_capacity_resolver(fn: Callable[[str], dict | None] | None, *, prefetch: 
         capacity(m)
 
 
+# Context window gözlem sayaçlarının kopyasını döner.
 def stats() -> dict:
     return dict(_STATS)
 
 
+# Modelin kapasitesini resolver ile alır ve önbelleğe yazar.
 def _fetch(model: str) -> None:
     fn = _RESOLVER
     info: dict
@@ -114,6 +119,7 @@ def _fetch(model: str) -> None:
         _CAP_INFLIGHT.discard(model)
 
 
+# Modelin context window kapasitesini önbellekten döner; yoksa arka planda alınmasını başlatır.
 def capacity(model: str | None, *, wait: bool = False) -> dict:
     """Önbellekteki kapasite. Yoksa arka planda alınır; bu çağrı için "bilinmiyor" döner (çağrı beklemez)."""
     if not model:
@@ -141,6 +147,7 @@ def capacity(model: str | None, *, wait: bool = False) -> dict:
 _PENDING: ContextVar[list | None] = ContextVar("airlab_cw_pending", default=None)
 
 
+# Context hazırlama kararını (dahil, özetlendi, çıkarıldı) sonraki model çağrısına bağlanmak üzere not eder.
 def note_context(section: str, *, included: list | None = None, summarized: list | None = None,
                  dropped: list | None = None, reason: str | None = None, token_estimate: int | None = None,
                  status: str | None = None) -> None:
@@ -158,6 +165,7 @@ def note_context(section: str, *, included: list | None = None, summarized: list
         log.debug("context kararı kaydedilemedi", exc_info=True)
 
 
+# Prompt'a giren konuşma geçmişinin kaç mesajının alındığını ve kırpıldığını not eder.
 def note_history_window(history: list[dict], *, keep: int, max_chars: int) -> None:
     """Yönlendirme / yorumlama istemine giren konuşma geçmişi: son `keep` mesaj, mesaj başına `max_chars` karakter."""
     if not history:
@@ -176,6 +184,7 @@ def note_history_window(history: list[dict], *, keep: int, max_chars: int) -> No
                  dropped=dropped, reason=f"son {keep} mesaj, mesaj başına {max_chars} karakter")
 
 
+# Analiz prompt'una ham veri yerine deterministik özetin gönderildiğini not eder.
 def note_analysis_payload(payload: dict | None) -> None:
     """Analiz istemi: Dynatrace MCP sonuçlarının ham hali değil, deterministik analiz özeti gönderilir."""
     if not isinstance(payload, dict):
@@ -187,6 +196,7 @@ def note_analysis_payload(payload: dict | None) -> None:
                  reason="ham tool çıktısı modele gönderilmez")
 
 
+# Referans listesini kayıt için sınırlı ve kısaltılmış biçime getirir.
 def _refs_list(v) -> list:
     out = []
     for x in (v or [])[:50]:
@@ -198,6 +208,7 @@ def _refs_list(v) -> list:
     return out
 
 
+# Bekleyen context notlarını alır ve listeyi boşaltır.
 def _take_pending() -> list | None:
     lst = _PENDING.get()
     if not lst:
@@ -234,6 +245,7 @@ class CwCall:
 CURRENT: ContextVar[CwCall | None] = ContextVar("airlab_cw_call", default=None)
 
 
+# Çağrının yapıldığı LangGraph node adını bulur; bulunamazsa görev adından türetir.
 def _node_name(task: str | None) -> str | None:
     try:
         from langgraph.config import get_config
@@ -245,6 +257,7 @@ def _node_name(task: str | None) -> str | None:
     return TASK_NODE.get(task or "", task)
 
 
+# Model çağrısı gönderilmeden önce context window kaydını başlatır.
 def begin(call, *, envelope_id: str | None = None, streaming: bool = False):
     """Model çağrısı sağlayıcıya gitmeden önce. Dönen token `end` ile kapatılır."""
     try:
@@ -267,6 +280,7 @@ def begin(call, *, envelope_id: str | None = None, streaming: bool = False):
         return None
 
 
+# Provider'a gerçekten gönderilen payload'ın referansını çağrı kaydına bağlar.
 def on_payload(payload: dict) -> None:
     """Sağlayıcı payload'ı (gerçekte gönderilen). Yalnız referansı tutulur; dağılım `end`'de hesaplanır."""
     c = CURRENT.get()
@@ -282,6 +296,7 @@ def on_payload(payload: dict) -> None:
         pass
 
 
+# Streaming chunk'larındaki usage parçalarını toplar.
 def on_chunk(chunk) -> None:
     """Streaming: chunk'lardaki usage parçaları toplanır (final usage); içerik tutulmaz."""
     c = CURRENT.get()
@@ -302,6 +317,7 @@ def on_chunk(chunk) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ HTTP denemeleri
+# HTTP isteğinin Messages API çağrısı olup olmadığını döner.
 def _is_messages(request) -> bool:
     try:
         p = request.url.path
@@ -310,6 +326,7 @@ def _is_messages(request) -> bool:
         return False
 
 
+# Messages API'ye giden her HTTP denemesini çağrı kaydına ekler.
 def on_http_request(request) -> None:
     c = CURRENT.get()
     if c is None or not _is_messages(request):
@@ -322,6 +339,7 @@ def on_http_request(request) -> None:
                        "http_status": None, "t1": None})
 
 
+# Son HTTP denemesinin durum kodunu ve bitiş zamanını yazar.
 def on_http_response(response) -> None:
     c = CURRENT.get()
     if c is None or not c.attempts or not _is_messages(response.request):
@@ -333,6 +351,7 @@ def on_http_response(response) -> None:
         a["request_id"] = (response.headers.get("request-id") or "")[:80] or None
 
 
+# ChatAnthropic'in httpx client'larına deneme hook'larını bir kez ekler.
 def instrument(chat_model) -> bool:
     """ChatAnthropic'in Anthropic istemcilerinin httpx client'ına deneme hook'ları ekler (bir kez). Başarısızsa retry
     denemeleri ayrı görünmez; çağrı etkilenmez."""
@@ -344,9 +363,11 @@ def instrument(chat_model) -> bool:
                 ok = ok or hc is not None
                 continue
             if is_async:
+                # Sync HTTP isteği hook'u.
                 async def req(r):
                     on_http_request(r)
 
+                # Sync HTTP yanıtı hook'u.
                 async def resp(r):
                     on_http_response(r)
             else:
@@ -361,6 +382,7 @@ def instrument(chat_model) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------ dağılım
+# Mesaj içeriğindeki (string ya da blok listesi) metni tek string olarak çıkarır.
 def _text(content) -> str:
     if content is None:
         return ""
@@ -380,6 +402,7 @@ def _text(content) -> str:
     return str(content)
 
 
+# Yapı içindeki referans anahtarlarını (id, evidence gibi) toplar.
 def _walk_refs(obj, out: list, depth: int = 0) -> None:
     if len(out) >= 30 or depth > 6:
         return
@@ -394,6 +417,7 @@ def _walk_refs(obj, out: list, depth: int = 0) -> None:
             _walk_refs(v, out, depth + 1)
 
 
+# Prompt'taki veri bloğunun içerdiği alan ve referansları çıkarır.
 def _block_refs(tag: str, inner: str) -> list[str]:
     try:
         data = json.loads(inner)
@@ -406,6 +430,7 @@ def _block_refs(tag: str, inner: str) -> list[str]:
     return sorted(set(out))[:30]
 
 
+# Gönderilen payload'dan bileşen başına tahmini token dağılımını ve referansları hesaplar.
 def breakdown(payload: dict | None, hints: list | None = None) -> tuple[dict[str, int], dict[str, list]]:
     """Gerçekte gönderilen payload'dan bileşen başına TAHMİNİ token. Bilinmeyen alanlar sayılmaz (Diğer'e düşer)."""
     acc: dict[str, int] = defaultdict(int)
@@ -413,6 +438,7 @@ def breakdown(payload: dict | None, hints: list | None = None) -> tuple[dict[str
     if not payload:
         return {}, {}
 
+    # İpucu verilen alt metinleri ilgili bileşene sayar ve metinden çıkarır.
     def strip_hints(text: str) -> str:
         for comp, sub in hints or []:
             if sub and sub in text:
@@ -478,6 +504,7 @@ def breakdown(payload: dict | None, hints: list | None = None) -> tuple[dict[str
 _CONTEXT_LIMIT_TEXT = ("prompt is too long", "context window", "context_length", "maximum context length")
 
 
+# Model çağrısı hatasını durum ve hata koduna sınıflandırır (context limit, iptal gibi).
 def _classify_error(e: BaseException) -> tuple[str, str, int | None]:
     status = getattr(e, "status_code", None)
     msg = str(e).lower()
@@ -495,12 +522,23 @@ def _classify_error(e: BaseException) -> tuple[str, str, int | None]:
     return "error", name[:64], status
 
 
+# HTTP durum kodunu deneme sonucu koduna çevirir.
+# Sağlayıcının hata metnini maskeleyip kısaltır (neden başarısız olduğu Context Windows'ta ve üst barda görünür).
+def _error_message(error) -> str | None:
+    """Hata metni prompt içeriği taşımaz ama yine de `redact_text`ten geçer; 300 karakterle sınırlanır."""
+    if error is None:
+        return None
+    from .redact import redact_text
+    return redact_text(str(error))[:300] or None
+
+
 def _attempt_code(status: int | None) -> str:
     if status is None:
         return "connection_or_timeout"
     return {429: "rate_limited", 529: "overloaded", 408: "timeout"}.get(status, f"http_{status}")
 
 
+# Yanıt mesajından usage metadata'sını çıkarır.
 def _usage_of(msg) -> dict | None:
     if msg is None:
         return None
@@ -510,6 +548,7 @@ def _usage_of(msg) -> dict | None:
     return dict(u) if u else None
 
 
+# Model çağrısını kapatır ve context window satırlarını sink'e yazar.
 def end(token, *, result=None, error: BaseException | None = None, stream: dict | None = None) -> None:
     if token is None:
         return
@@ -537,6 +576,7 @@ def end(token, *, result=None, error: BaseException | None = None, stream: dict 
             _STATS["lost"] += 1
 
 
+# Çağrı ve her HTTP denemesi için kaydedilecek context window satırlarını üretir.
 def _rows(c: CwCall, result, error, stream) -> list[dict]:
     raw = result.get("raw") if isinstance(result, dict) else result
     if raw is not None:
@@ -631,5 +671,5 @@ def _rows(c: CwCall, result, error, stream) -> list[dict]:
                  "planned_fill": planned, "actual_fill": actual, "components": comps or None, "estimate_over": over,
                  "context_decisions": c.decisions, "stream": stream if c.streaming else None,
                  "request_id": (last or {}).get("request_id"),
-                 "error_message": (str(error)[:300] if error is not None and status == "context_limit" else None)})
+                 "error_message": _error_message(error) if status in ("context_limit", "error") else None})
     return rows

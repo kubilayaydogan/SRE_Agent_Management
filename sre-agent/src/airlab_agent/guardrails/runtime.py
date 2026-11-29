@@ -30,6 +30,7 @@ from .model import (EvalContext, Evaluation, GuardrailBlocked, GuardrailTerminat
 BUCKETS = (0.1, 0.5, 1, 5, 10, 50, 100)            # ms; son kova: ≥100
 
 
+# Süreyi (ms) histogram kovasının indeksine çevirir.
 def bucket(ms: float) -> int:
     for i, b in enumerate(BUCKETS):
         if ms < b:
@@ -56,6 +57,7 @@ class GuardRun:
     _lock: Any = field(default_factory=threading.Lock)
 
     # ---- sayaçlar (atomik: paralel tool çağrılarında sınır aşılamaz)
+    # Bir sayacı (ve tekrar anahtarını) atomik olarak artırır ve yeni değeri döner.
     def reserve(self, counter: str, repeat_key: str | None = None) -> int:
         with self._lock:
             n = self.counters.get(counter, 0) + 1
@@ -64,6 +66,7 @@ class GuardRun:
                 self.repeat[repeat_key] = self.repeat.get(repeat_key, 0) + 1
             return n
 
+    # MCP server'a son 60 saniyede yapılan çağrı sayısını günceller ve döner.
     def rate_hit(self, server: str) -> int:
         t = time.monotonic()
         with _RATE_LOCK:
@@ -73,9 +76,11 @@ class GuardRun:
                 q.popleft()
             return len(q)
 
+    # Çalıştırmanın başından beri geçen süreyi saniye olarak döner.
     def elapsed_s(self) -> float:
         return time.monotonic() - self.started
 
+    # Kill switch'in güncel durumunu okur; okunamazsa snapshot'taki değeri döner.
     def kill_state(self) -> dict:
         if self.kill is not None:
             try:
@@ -85,6 +90,7 @@ class GuardRun:
         return (self.engine.config.get("kill_switch") or {})
 
     # ---- kayıt
+    # Kaydı sink'e gönderir; hata olursa çalıştırmayı etkilemeden kayıp sayar.
     def _emit(self, rec: dict) -> None:
         if self.sink is None:
             return
@@ -94,6 +100,7 @@ class GuardRun:
             with self._lock:
                 self.lost += 1
 
+    # Bir değerlendirmeyi kaydeder; geçenleri toplar, diğerlerini snapshot'la tek tek yazar.
     def record(self, ev: Evaluation, ctx: EvalContext, before: Any, after: Any) -> None:
         if self.sink is None:
             return
@@ -123,6 +130,7 @@ class GuardRun:
         if ev.approval_id:
             self._emit(approval_event(ev, ctx, self.engine.config))
 
+    # Toplanan geçen değerlendirmeleri policy ve aşama başına tek satır olarak yazar.
     def flush_passes(self) -> None:
         with self._lock:
             items, self.passes = list(self.passes.values()), {}
@@ -139,6 +147,7 @@ class GuardRun:
                         "bound_to": p.bound_to})
 
 
+# Değerlendirme bağlamını kayıt kolonlarına çevirir.
 def _ctx_cols(ctx: EvalContext) -> dict:
     return {"run_id": ctx.run_id, "thread_id": ctx.thread_id, "agent_id": ctx.agent_id, "agent_key": ctx.agent_key,
             "agent_version": ctx.agent_version, "run_kind": ctx.run_kind, "user_id": ctx.user_id,
@@ -148,6 +157,7 @@ def _ctx_cols(ctx: EvalContext) -> dict:
             "mcp_call_id": ctx.mcp_call_id, "llm_call_id": ctx.llm_call_id}
 
 
+# Bir değerlendirmeden kaydedilecek evaluation olayını oluşturur.
 def event(ev: Evaluation, ctx: EvalContext, snapshot: dict | None = None) -> dict:
     p, f = ev.policy, ev.finding
     return {"_type": "evaluation", "id": ev.id, "ts": ev.ts.isoformat(), **_ctx_cols(ctx), "node": ctx.node,
@@ -161,6 +171,7 @@ def event(ev: Evaluation, ctx: EvalContext, snapshot: dict | None = None) -> dic
             "bound_to": p.bound_to, "context": _safe_ctx(ctx)}
 
 
+# Bağlamın tool argümanları maskelenmiş kopyasını döner.
 def _safe_ctx(ctx: EvalContext) -> dict:
     v = ctx.view()
     if v.get("tool_args"):
@@ -168,6 +179,7 @@ def _safe_ctx(ctx: EvalContext) -> dict:
     return v
 
 
+# Onay gerektiren değerlendirme için approval isteği kaydını oluşturur.
 def approval_event(ev: Evaluation, ctx: EvalContext, cfg: dict) -> dict:
     m = (ev.finding.matches or [{}])[0]
     params = ctx.tool_args or {}
@@ -190,6 +202,7 @@ _FALLBACK: list[Engine] = [Engine(builtin_engine_policies())]
 _KILL: list[Callable[[], dict] | None] = [None]
 
 
+# Çalıştırma bağlamı dışındaki çağrılar için kullanılacak engine snapshot'ını ayarlar.
 def set_fallback(engine: Engine | None, kill: Callable[[], dict] | None = None) -> None:
     """Süreçte en son yüklenen snapshot (koşu bağlamı dışındaki çağrılar ve DB erişilemezse)."""
     _FALLBACK[0] = engine or Engine(builtin_engine_policies())
@@ -197,19 +210,23 @@ def set_fallback(engine: Engine | None, kill: Callable[[], dict] | None = None) 
         _KILL[0] = kill
 
 
+# Süreçte en son yüklenen engine snapshot'ını döner.
 def fallback_engine() -> Engine:
     return _FALLBACK[0]
 
 
+# Aktif guardrail çalıştırma bağlamını döner.
 def current() -> GuardRun | None:
     return RUN.get()
 
 
+# Yeni bir guardrail çalıştırma bağlamı oluşturur ve aktif yapar.
 def start(engine: Engine | None, ctx: EvalContext, sink=None, kill=None) -> tuple[GuardRun, Any]:
     run = GuardRun(engine=engine or _FALLBACK[0], ctx=ctx, sink=sink, kill=kill or _KILL[0])
     return run, RUN.set(run)
 
 
+# Çalıştırmayı kapatır: toplanan kayıtları yazar ve bağlamı geri alır.
 def finish(run: GuardRun, token: Any = None, status: str = "completed") -> None:
     try:
         run.flush_passes()
@@ -221,6 +238,7 @@ def finish(run: GuardRun, token: Any = None, status: str = "completed") -> None:
                 pass
 
 
+# Verilen aşamada payload'ı değerlendirir; durduran bir karar varsa hata yükseltir.
 def check(stages: str | tuple[str, ...], payload: Any, *, enforce: bool = True, **ctx_updates) -> Outcome:
     run = RUN.get()
     engine = run.engine if run is not None else _FALLBACK[0]
@@ -238,6 +256,7 @@ def check(stages: str | tuple[str, ...], payload: Any, *, enforce: bool = True, 
     return out
 
 
+# Başka bir katmanda uygulanan kuralın kararını yeniden değerlendirmeden kaydeder.
 def observe(layer: str, *, decision: str, stage: str, reason: str | None = None, code: str | None = None,
             duration_ms: float = 0.0, policy_key: str | None = None, **ctx_updates) -> None:
     """Başka katmanda uygulanan kuralın kararını kaydeder (yeniden değerlendirmez)."""
@@ -256,19 +275,23 @@ def observe(layer: str, *, decision: str, stage: str, reason: str | None = None,
 
 
 # ================================================================================================= hook'lar
+# Node başlamadan önce yürütme sayacını artırır ve node_start policy'lerini değerlendirir.
 def node_start(name: str) -> None:
     run = RUN.get()
     seq = run.reserve("node_executions", f"node:{name}") if run is not None else None
     check("node_start", {"node": name, "_seq": seq, "_view": {"node": name}}, node=name)
 
 
+# Node bittikten sonra node_end policy'lerini değerlendirir.
 def node_end(name: str) -> None:
     check("node_end", {"node": name}, node=name)
 
 
+# LangGraph node'unu, öncesinde ve sonrasında guardrail kontrolü yapan sarmalayıcıyla sarar.
 def guard_node(name: str, fn: Callable) -> Callable:
     """LangGraph node sarmalayıcı (sync / async). Guardrail hatası node hatası olarak yükselir."""
     if inspect.iscoroutinefunction(fn):
+        # Async node'u guardrail kontrolleri arasında çalıştırır.
         @functools.wraps(fn)
         async def anode(state, *a, **kw):
             node_start(name)
@@ -277,6 +300,7 @@ def guard_node(name: str, fn: Callable) -> Callable:
             return out
         return anode
 
+    # Sync node'u guardrail kontrolleri arasında çalıştırır.
     @functools.wraps(fn)
     def node(state, *a, **kw):
         node_start(name)
@@ -286,6 +310,7 @@ def guard_node(name: str, fn: Callable) -> Callable:
     return node
 
 
+# Mesajların token sayısını karakter / 4 ile tahmin eder.
 def _est_tokens(msgs: list) -> int:
     n = 0
     for m in msgs or []:
@@ -294,6 +319,7 @@ def _est_tokens(msgs: list) -> int:
     return n // 4
 
 
+# LLM çağrısından önce mesajları değerlendirir; gerekirse sanitize edilmiş halini yazar.
 def llm_request(call, envelope_id: str | None = None) -> None:
     """before_model: call.request['messages'] gerekirse sanitize edilir."""
     run = RUN.get()
@@ -306,6 +332,7 @@ def llm_request(call, envelope_id: str | None = None) -> None:
         call.request["messages"] = out.payload.get("messages", msgs)
 
 
+# Çağrının mesajları içindeki system prompt'u döner.
 def _system_of(call) -> str:
     for m in call.request.get("messages") or []:
         if isinstance(m, (list, tuple)) and len(m) == 2 and m[0] == "system" and isinstance(m[1], str):
@@ -313,12 +340,14 @@ def _system_of(call) -> str:
     return ""
 
 
+# Model yanıtını değerlendirir ve gerekirse düzeltilmiş metni döner.
 def llm_response_text(call, text: str, *, structured: bool = False) -> str:
     out = check("llm_response", {"text": text, "system": _system_of(call), "structured": structured},
                 model=call.target)
     return out.payload.get("text", text) if isinstance(out.payload, dict) else text
 
 
+# MCP tool çağrısından önce argümanları ve DQL'i değerlendirir.
 def mcp_request(*, server: str, tool: str, args: dict, dql: str | None = None, call_id: str | None = None,
                 view: dict | None = None, write_capable: bool = False, annotations: dict | None = None) -> Outcome:
     run = RUN.get()
@@ -330,6 +359,7 @@ def mcp_request(*, server: str, tool: str, args: dict, dql: str | None = None, c
                  tool_args=view or None, mcp_call_id=call_id, parent_span_id=call_id)
 
 
+# MCP yanıtındaki kayıtları değerlendirir ve gerekirse temizlenmiş halini döner.
 def mcp_response(*, server: str, tool: str, status: str, records: list, call_id: str | None = None) -> list:
     payload = {"status": status, "records": records,
                "_view": {"status": status, "records": records[:20], "record_count": len(records)}}
@@ -338,21 +368,25 @@ def mcp_response(*, server: str, tool: str, status: str, records: list, call_id:
     return out.payload.get("records", records) if isinstance(out.payload, dict) else records
 
 
+# Memory'den okunan kayıtları değerlendirir ve gerekirse temizlenmiş halini döner.
 def memory_read(items: list[dict], **ctx) -> list[dict]:
     out = check("memory_read", {"items": items, "_view": {"items": items[:20], "count": len(items)}}, **ctx)
     return out.payload.get("items", items)
 
 
+# Memory'ye yazılacak kaydı memory_write policy'leriyle değerlendirir.
 def memory_write(*, title: str, content: str, memory_type: str, source: str, **ctx) -> Outcome:
     return check("memory_write", {"title": title, "content": content, "memory_type": memory_type, "source": source},
                  **ctx)
 
 
+# Checkpoint'e yazılacak veriyi değerlendirir; değiştiyse temizlenmiş halini döner.
 def checkpoint(data: Any) -> Any:
     out = check("checkpoint", {"data": data, "_view": {"channels": sorted(data)[:50] if isinstance(data, dict) else None}})
     return out.payload.get("data", data) if out.changed else data
 
 
+# Kullanıcıya ya da rapora giden son metni değerlendirir.
 def final_output(text: str, facts: dict | None = None, **ctx) -> Outcome:
     """Kullanıcıya / rapora giden son metin. facts: evidence, evidence_ids, risk, window, schema, data."""
     return check("final_output", {"text": text, **(facts or {})}, **ctx)

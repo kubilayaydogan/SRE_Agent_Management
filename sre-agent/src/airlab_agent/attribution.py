@@ -13,10 +13,12 @@ from typing import Any
 from .scoring import latency_ratio
 
 
+# None olabilen sözlükten anahtarı güvenli biçimde okur.
 def _g(d: dict | None, k: str, default=None):
     return (d or {}).get(k, default)
 
 
+# Baseline'a göre latency, hata oranı ya da pool baskısı artan uygulamaları nedenleriyle bulur.
 def impacted_apps(cur: dict, base: dict, cfg: dict) -> dict[str, dict]:
     out = {}
     im = cfg["impact"]
@@ -36,6 +38,7 @@ def impacted_apps(cur: dict, base: dict, cfg: dict) -> dict[str, dict]:
     return out
 
 
+# İstek hızı (rpm) baseline'a göre belirgin artan uygulamaları ve artış oranını döner.
 def load_increase(cur: dict, base: dict, cfg: dict) -> dict[str, float]:
     out = {}
     for app in cfg["apps"]:
@@ -45,6 +48,7 @@ def load_increase(cur: dict, base: dict, cfg: dict) -> dict[str, float]:
     return out
 
 
+# Blocking edge'lerden, kök blocker'dan başlayan lock bekleme zincirini seviyeleriyle çıkarır.
 def lock_chain(sources: list[str], edges: list[dict]) -> list[dict]:
     """Kilit bekleme zinciri: kök engelleyiciden başlayıp her seviyede bir önceki halkayı bekleyen uygulamalar.
 
@@ -80,6 +84,7 @@ def lock_chain(sources: list[str], edges: list[dict]) -> list[dict]:
     return out
 
 
+# Kök aday listesinden, kendisi başkasını yoğun bekleyen ara halkaları ayıklar.
 def root_sources(rank: dict[str, float], edges: list[dict], max_ratio: float = 0.5) -> list[str]:
     """Kök aday listesinden, kendisi başka uygulamaları yoğun bekleyen ara halkaları ayıklar.
 
@@ -102,6 +107,7 @@ def root_sources(rank: dict[str, float], edges: list[dict], max_ratio: float = 0
     return [min(ordered, key=lambda a: waits.get(a, 0) / max(waited.get(a, 0), 1))] if ordered else []
 
 
+# Lock zincirini "a → b → c" biçiminde metne çevirir.
 def chain_text(chain: list[dict]) -> str:
     """'reservation → checkin → baggage' (aynı seviyedekiler '+' ile)."""
     levels: dict[int, list[str]] = {}
@@ -110,6 +116,7 @@ def chain_text(chain: list[dict]) -> str:
     return " → ".join(" + ".join(levels[k]) for k in sorted(levels))
 
 
+# Kaynak sayısına ve etkinin görülmesine göre confidence düzeyini belirler.
 def _conf(n_sources: int, impact_seen: bool) -> str:
     if n_sources >= 2 and impact_seen:
         return "high"
@@ -118,6 +125,7 @@ def _conf(n_sources: int, impact_seen: bool) -> str:
     return "low"
 
 
+# DB CPU artışının query yükünden mi maintenance'tan mı kaynaklandığını ayırt eder.
 def db_cpu_cause(cur_db: dict, base_db: dict, m: dict, lock_active: bool = False) -> dict[str, Any]:
     """DB CPU artışının olası kaynağı: query yükü mü, maintenance (autovacuum / checkpoint yazma I/O'su) mı.
 
@@ -128,9 +136,11 @@ def db_cpu_cause(cur_db: dict, base_db: dict, m: dict, lock_active: bool = False
         which = "incelenen aralıkta" if not cur_db.get("pg_points") else "önceki dönemde"
         return {"kind": "unknown", "summary": f"postgres.* extension metric'leri {which} yok; ayrım yapılamadı."}
 
+    # Bir metriğin baseline ve inceleme değerini çift olarak döner.
     def pair(key):
         return base_db.get(key), cur_db.get(key)
 
+    # Metriğin verilen oran ve asgari farkla artıp artmadığını söyler.
     def rose(key, ratio, min_delta) -> bool:
         b, c = pair(key)
         return c is not None and (c - (b or 0.0)) >= min_delta and c >= (b or 0.0) * ratio
@@ -169,6 +179,7 @@ SHARED = {*LOCK_IDS, "global_connection_pressure", "db_cpu", "app_vm_cpu", "dead
           "db_memory_pressure", *DB_WORKLOAD}
 
 
+# pg_stat_statements exec time'ı belirgin artan uygulamaları ve artış miktarlarını bulur.
 def exec_sources(cur: dict, base: dict, cfg: dict) -> tuple[list[str], dict[str, float]]:
     """pg_stat_statements exec time'ı (role bazında) belirgin artan uygulamalar: en büyük artışın en az dörtte biri
     ve asgari eşik. Artış yoksa boş liste (source tahmin edilmez)."""
@@ -181,6 +192,7 @@ def exec_sources(cur: dict, base: dict, cfg: dict) -> tuple[list[str], dict[str,
     return [a for a in sorted(sorted(incs), key=incs.get, reverse=True) if incs[a] >= floor], incs
 
 
+# pg_stat_statements çağrı sayısı belirgin artan uygulamaları önceki ve yeni değerleriyle bulur.
 def call_sources(cur: dict, base: dict, cfg: dict) -> dict[str, list[int]]:
     """pg_stat_statements çağrı sayısı (role bazında) belirgin artan uygulamalar → {uygulama: [önceki, incelenen]}
     (çağrı/dk). Çok sayıda küçük statement exec time'da iz bırakmaz (ölçüm: commit storm'da role başına exec time
@@ -194,6 +206,7 @@ def call_sources(cur: dict, base: dict, cfg: dict) -> dict[str, list[int]]:
     return out
 
 
+# PostgreSQL workload mechanism'lerini (deadlock, temp file, write/WAL, scan gibi) tespit eder.
 def db_workload(cur: dict, base: dict, cfg: dict, imp: dict, ev) -> list[dict]:
     """PostgreSQL workload mechanism'leri: deadlock, serialization failure, temp file, write/WAL, update churn,
     read (scan) ve DB_VM memory. Hepsi iki dönemin karşılaştırmasıdır; veri yoksa mechanism üretilmez."""
@@ -207,18 +220,22 @@ def db_workload(cur: dict, base: dict, cfg: dict, imp: dict, ev) -> list[dict]:
     by_calls = sorted(sorted(vol), key=lambda a: vol[a][1], reverse=True)
     mb = 1024 * 1024
 
+    # DB metriğinin asgari değeri ve baseline oranını aşıp aşmadığını söyler.
     def rose(key, min_value, ratio=m["db_rate_ratio"]) -> bool:
         c, b = db.get(key), bdb.get(key)
         return c is not None and c >= min_value and c >= (b or 0.0) * ratio
 
+    # Metriğin baseline ve inceleme değerini ölçekleyip yuvarlayarak döner.
     def pair(key, scale=1.0, nd=1):                      # [önceki dönem, incelenen aralık]
         return [None if x is None else round(x / scale, nd) for x in (bdb.get(key), db.get(key))]
 
+    # Log sayılarına göre olayın kaynağı olan uygulamaları sıralı döner.
     def log_sources(key) -> list[str]:
         by = db.get(key) or {}
         top = max(by.values(), default=0)
         return [a for a in sorted(sorted(by), key=by.get, reverse=True) if by[a] >= top * 0.25]
 
+    # Olay sayısını ve hızının baseline'a göre artıp artmadığını metrik ve log'dan hesaplar.
     def event(metric_key, log_key) -> tuple[float, bool]:
         n = max(db.get(metric_key) or 0, db.get(log_key) or 0) if metric_key else (db.get(log_key) or 0)
         rate = max(db.get(f"{k}_per_min") or 0 for k in (metric_key, log_key) if k)
@@ -400,6 +417,7 @@ def db_workload(cur: dict, base: dict, cfg: dict, imp: dict, ev) -> list[dict]:
     return out
 
 
+# Idle in transaction session birikimini uygulama bazında tespit eder.
 def idle_in_transaction(cur: dict, base: dict, cfg: dict, imp: dict, mechs: list[dict], ev) -> dict | None:
     """Idle in transaction session birikimi (uygulama bazında). Network path latency ile açıklanan uygulamalar hariç."""
     m = cfg["mechanisms"]
@@ -429,6 +447,7 @@ def idle_in_transaction(cur: dict, base: dict, cfg: dict, imp: dict, mechs: list
     }
 
 
+# Tüm mechanism kurallarını çalıştırır; kaynak ve etkilenen uygulama attribution'ını üretir.
 def detect(cur: dict, base: dict, cfg: dict, evidence_ids: dict[str, str | None]) -> dict[str, Any]:
     m = cfg["mechanisms"]
     imp = impacted_apps(cur, base, cfg)
@@ -704,6 +723,7 @@ def detect(cur: dict, base: dict, cfg: dict, evidence_ids: dict[str, str | None]
             "unexplained_impacted": sorted(set(imp) - explained)}
 
 
+# Rapor için alternatif açıklamaları ve dikkat notlarını deterministik olarak üretir.
 def alternatives(attr: dict, quality: dict) -> list[str]:
     """Rapor için alternatif açıklamalar ve dikkat notları (deterministik)."""
     ids = {m["id"] for m in attr["mechanisms"]}

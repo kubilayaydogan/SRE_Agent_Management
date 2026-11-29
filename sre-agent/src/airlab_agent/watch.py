@@ -29,6 +29,7 @@ STOP = threading.Event()
 
 
 # ---------------------------------------------------------------- saf fonksiyonlar (test edilir)
+# Bir dakikalık pencerenin feature'larından watch'ın izlediği metrikleri çıkarır.
 def window_metrics(fw: dict, cfg: dict) -> dict[str, float | None]:
     m: dict[str, float | None] = {}
     minreq = cfg["watch"].get("min_requests", 5)
@@ -50,6 +51,7 @@ THRESH_KEY = {"latency": "latency_ratio", "errors": "error_rate", "pool": "pool_
               "db_conn": "db_conn_ratio", "cpu": "host_cpu_pct"}
 
 
+# Bir metriğin değerini eşiklerle karşılaştırıp bad, clear, hold ya da gap kararı verir.
 def verdict(key: str, value: float | None, history: list[float | None], cfg: dict) -> tuple[str, float | None, float | None]:
     """→ (bad|clear|hold|gap, karşılaştırılan_değer, baseline). Gecikme baseline'a oranla; diğerleri mutlak eşikle."""
     kind = key.split(":")[0]
@@ -70,6 +72,7 @@ def verdict(key: str, value: float | None, history: list[float | None], cfg: dic
     return "hold", value, base
 
 
+# Watch durum makinesini bir pencere ilerletir; açılma, kapanma ve gap geçişlerini üretir.
 def step(c: dict, v: str, now: datetime, cfg: dict) -> tuple[dict, str | None]:
     """Durum makinesi. c: {state, bad, clear, gap, cooldown_until}. Dönüş: (yeni durum, geçiş|None)."""
     w = cfg["watch"]
@@ -101,12 +104,14 @@ def step(c: dict, v: str, now: datetime, cfg: dict) -> tuple[dict, str | None]:
 
 # ---------------------------------------------------------------- döngü
 class Watcher:
+    # Ayarları, MCP gateway üreticisini, analiz fonksiyonunu ve durum deposunu bağlar.
     def __init__(self, settings, gateway_factory, analyze_fn, store, clock=None):
         self.s, self.cfg = settings, settings.cfg
         self.gw_factory, self.analyze_fn = gateway_factory, analyze_fn
         self.store = store
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
+    # Henüz değerlendirilmemiş bir dakikalık pencereleri (ilk çalışmada baseline geçmişini) belirler.
     def _new_windows(self) -> tuple[list[Window], list[Window]]:
         w = self.cfg["watch"]
         lag = self.cfg["windows"]["ingest_lag_seconds"]
@@ -122,6 +127,7 @@ class Watcher:
         n = int((latest - start).total_seconds() // 60)
         return [], [Window(f"w{i}", start + timedelta(minutes=i), start + timedelta(minutes=i + 1)) for i in range(n)]
 
+    # Yeni pencerelerin verisini MCP'den çeker ve her birini değerlendirir.
     def tick(self) -> dict:
         hist_ws, new_ws = self._new_windows()
         ws = hist_ws + new_ws
@@ -152,6 +158,7 @@ class Watcher:
             transitions += self._evaluate(w, window_metrics(F[w.name], self.cfg))
         return {"evaluated": len(new_ws), "transitions": transitions}
 
+    # Bir pencerenin metriklerini durum makinesinden geçirir ve geçişleri işler.
     def _evaluate(self, w: Window, m: dict) -> list[dict]:
         hist = self.store.history(self.cfg["watch"]["baseline_windows"])
         conds = self.store.conds()
@@ -174,6 +181,7 @@ class Watcher:
             self._handle(t, w)
         return out
 
+    # Bir geçişe göre incident açar, mevcut incident'a ekler ya da kapatır ve analizi tetikler.
     def _handle(self, t: dict, w: Window):
         key, tr = t["key"], t["transition"]
         if tr == "gap":
@@ -209,6 +217,7 @@ class Watcher:
             else:
                 self.store.event("key_recovered", key, {"incident": inc["id"], **t})
 
+    # Incident için tam analizi çalıştırır; hata olursa olay kaydeder ve watch'u durdurmaz.
     def _analyze(self, inc, start, end, mode, use_llm) -> str | None:
         try:
             st = self.analyze_fn(start=start, end=end, mode=mode, use_llm=use_llm,
@@ -219,6 +228,7 @@ class Watcher:
             self.store.event("analysis_failed", inc["id"], {"error": f"{type(e).__name__}: {e}"})
             return None
 
+    # Durdurma sinyali gelene kadar tick döngüsünü backoff ile çalıştırır.
     def run_forever(self):
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
@@ -239,6 +249,7 @@ class Watcher:
             STOP.wait(backoff)
         log.info("watch düzgün kapatıldı")
 
+    # Watch'ın güncel durumunu (son pencere, açık incident, açık koşullar) döner.
     def status(self) -> dict[str, Any]:
         return {"last_end": self.store.get("last_end"), "mcp_down": self.store.get("mcp_down", False),
                 "open_incident": self.store.open_incident(),

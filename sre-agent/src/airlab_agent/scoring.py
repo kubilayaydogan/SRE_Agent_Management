@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 
+# Değeri alt ve üst eşik arasında 0–1 aralığına doğrusal olarak ölçekler.
 def ramp(x: float | None, lo_hi: list[float]) -> float | None:
     if x is None:
         return None
@@ -25,6 +26,7 @@ def ramp(x: float | None, lo_hi: list[float]) -> float | None:
     return (x - lo) / (hi - lo)
 
 
+# Latency'nin baseline'a oranını hesaplar; span p95 ya da HTTP ortalamasını kullanır.
 def latency_ratio(cur: dict, base: dict, cfg: dict) -> tuple[float | None, str | None, float | None]:
     """(oran, kaynak, fark_ms). Span p95 her iki pencerede yeterli örnekle varsa onu, yoksa HTTP ortalamasını kullanır.
 
@@ -47,6 +49,7 @@ def latency_ratio(cur: dict, base: dict, cfg: dict) -> tuple[float | None, str |
     return mean or (None, None, None)
 
 
+# Bir uygulamanın risk bileşenlerini (latency, errors, saturation, lock, resource) hesaplar.
 def app_components(cur: dict, base: dict, db: dict, hosts: dict, cfg: dict) -> dict[str, Any]:
     s = cfg["score"]
     ratio, src, delta = latency_ratio(cur, base, cfg)
@@ -73,6 +76,7 @@ def app_components(cur: dict, base: dict, db: dict, hosts: dict, cfg: dict) -> d
             "_latency_ratio": ratio, "_latency_source": src, "_latency_delta_ms": delta}
 
 
+# Bileşenleri ağırlıklarıyla birleştirip risk score, coverage ve bandı üretir.
 def combine(components: dict[str, Any], cfg: dict) -> dict[str, Any]:
     w = cfg["score"]["weights"]
     total = sum(w.values())
@@ -86,6 +90,7 @@ def combine(components: dict[str, Any], cfg: dict) -> dict[str, Any]:
             "missing": sorted(k for k in w if components.get(k) is None)}
 
 
+# Risk score'u düşük, orta, yüksek ya da kritik bandına çevirir.
 def band(score: float | None, cfg: dict) -> str | None:
     if score is None:
         return None
@@ -99,6 +104,7 @@ def band(score: float | None, cfg: dict) -> str | None:
     return "kritik"
 
 
+# Tüm uygulamaların risk score'unu ve genel score'u hesaplar.
 def score_all(cur_fw: dict, base_fw: dict, cfg: dict) -> dict[str, Any]:
     apps = {}
     for app in cfg["apps"]:

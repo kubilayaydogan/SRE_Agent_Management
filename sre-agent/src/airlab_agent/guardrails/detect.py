@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..redact import _extra as _registered_secrets
-from ..redact import _iban_ok, _IIN, _luhn, _tckn_ok
+from ..redact import PW_ASSIGN, PW_NATURAL, TCKN_CTX, _iban_ok, _IIN, _luhn, _tckn_ok
 
 MAX_SCAN_CHARS = 200_000
 
@@ -29,6 +29,7 @@ class Detector:
     group: int = 0                # maskelenecek grup (0 = tümü)
 
 
+# Sayının geçerli bir kart numarası olup olmadığını uzunluk, IIN ve Luhn ile doğrular.
 def _card_ok(raw: str) -> bool:
     d = re.sub(r"[ -]", "", raw)
     return 13 <= len(d) <= 19 and bool(_IIN.match(d)) and _luhn(d)
@@ -53,6 +54,9 @@ DETECTORS: list[Detector] = [
     Detector("password", "Password", "secret",
              re.compile(r"(?i)\b(?:password|passwd|parola|şifre|secret|client_secret)\"?\s*[:=]\s*\"?([^\s\",}]{3,128})"),
              group=1),
+    # Doğal dille yazılan parola: "şifrem Abc123", "parolası: gizli", "my password is Abc123" (kalıplar redact.py'de)
+    Detector("password", "Password", "secret", PW_ASSIGN, group=3),
+    Detector("password", "Password", "secret", PW_NATURAL, group=3),
     Detector("session_id", "Session identifier", "secret",
              re.compile(r"(?i)\b(?:session[_-]?id|sessionid|jsessionid|phpsessid|sid)\"?\s*[:=]\s*\"?([A-Za-z0-9._-]{12,})"),
              group=1),
@@ -61,18 +65,21 @@ DETECTORS: list[Detector] = [
              re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}\b")),
     Detector("national_id", "Ulusal kimlik no (TCKN)", "pii", re.compile(r"(?<![\w.-])[1-9]\d{10}(?![\w.-])"),
              check=_tckn_ok),
+    # Kullanıcının TCKN olduğunu söylediği 11 hane: checksum aranmaz
+    Detector("national_id", "Ulusal kimlik no (TCKN)", "pii", TCKN_CTX, group=2),
     Detector("credit_card", "Kredi kartı", "pii", re.compile(r"(?<![\d.-])\d(?:[ -]?\d){12,18}(?![\d.-])"),
              check=_card_ok),
     Detector("iban", "IBAN", "pii", re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"),
              check=_iban_ok),
 ]
 DETECTOR_TYPES = {d.type: d for d in DETECTORS}
-SECRET_TYPES = [d.type for d in DETECTORS if d.kind == "secret"]
-PII_TYPES = [d.type for d in DETECTORS if d.kind == "pii"]
+SECRET_TYPES = list(dict.fromkeys(d.type for d in DETECTORS if d.kind == "secret"))   # türün birden çok kalıbı olabilir
+PII_TYPES = list(dict.fromkeys(d.type for d in DETECTORS if d.kind == "pii"))
 
 _NESTED_QUANT = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]")
 
 
+# Kullanıcının tanımladığı regex kalıbını ReDoS ve geçerlilik açısından doğrular.
 def validate_custom_pattern(p: str) -> re.Pattern:
     """Yapılandırılabilir kalıp kabulü. Geçersiz → ValueError. Kod çalıştırma yoktur; yalnız regex."""
     if not isinstance(p, str) or not 3 <= len(p) <= 200:
@@ -88,6 +95,7 @@ def validate_custom_pattern(p: str) -> re.Pattern:
     return rx
 
 
+# Yapılandırmadaki özel kalıplardan geçerli olanları dedektöre çevirir.
 def _custom(patterns: list[dict] | None) -> list[Detector]:
     out = []
     for i, c in enumerate(patterns or []):
@@ -100,6 +108,7 @@ def _custom(patterns: list[dict] | None) -> list[Detector]:
     return out
 
 
+# Metinde hassas veriyi (secret ve PII) tarar; eşleşmeleri ve maskelenmiş metni döner.
 def scan(text: str, types: list[str] | None = None, custom: list[dict] | None = None,
          max_chars: int = MAX_SCAN_CHARS) -> tuple[list[dict], str, bool]:
     """Hassas veri tarama. Dönüş: (eşleşmeler [{type,label,kind,start,end}], maskelenmiş metin, kısmi_tarama).
@@ -142,6 +151,7 @@ def scan(text: str, types: list[str] | None = None, custom: list[dict] | None = 
     return hits, "".join(out) + tail, partial
 
 
+# JSON benzeri yapıdaki her string yaprağa verilen fonksiyonu uygular.
 def walk_strings(obj: Any, fn: Callable[[str, str], str | None], path: str = "$", depth: int = 0,
                  budget: list[int] | None = None) -> Any:
     """JSON benzeri yapıda her string yaprağa fn(path, value) uygular; None → değişmez. Sınırlı derinlik/boyut."""
@@ -160,6 +170,7 @@ def walk_strings(obj: Any, fn: Callable[[str, str], str | None], path: str = "$"
     return obj
 
 
+# JSON benzeri yapıdaki string yaprakları yollarıyla birlikte sırayla verir.
 def iter_strings(obj: Any, path: str = "$", depth: int = 0) -> Iterator[tuple[str, str]]:
     if depth > 12:
         return
@@ -197,10 +208,12 @@ INJECTION: list[tuple[re.Pattern, str, float]] = [
 _ZW = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
 
 
+# Metni Unicode NFKC biçimine getirir ve görünmez karakterleri siler.
 def normalize(s: str) -> str:
     return _ZW.sub("", unicodedata.normalize("NFKC", s))
 
 
+# Metinde eşleşen prompt injection kalıplarını bulur.
 def injection(text: str, max_chars: int = 20000) -> list[dict]:
     """Eşleşen injection kalıpları [{rule, score, start, end}] (değer tutulmaz)."""
     if not isinstance(text, str) or not text:
@@ -214,6 +227,7 @@ def injection(text: str, max_chars: int = 20000) -> list[dict]:
     return out
 
 
+# Güvenilmeyen içerikteki talimat benzeri ifadeleri etkisiz bir işaretle değiştirir.
 def neutralize(text: str, max_chars: int = 200_000) -> tuple[str, int]:
     """Güvenilmeyen içerikteki talimat benzeri ifadeleri etkisizleştirir (sanitize)."""
     n = 0

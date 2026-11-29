@@ -9,6 +9,7 @@ from .redact import redact
 
 
 
+# Kaç signal'ın kullanılabilir veri döndürdüğünü ve eksik olanları özetler.
 def coverage_summary(quality: dict) -> dict:
     total = len(quality)
     ok = sum(1 for q in quality.values() if q["status"] == "OK" or q.get("true_zero"))
@@ -16,6 +17,7 @@ def coverage_summary(quality: dict) -> dict:
     return {"signals_ok": ok, "signals_total": total, "ratio": round(ok / total, 3) if total else 0.0, "gaps": gaps}
 
 
+# Tespit edilen mechanism'lere göre insanın yapması önerilen kontrolleri listeler.
 def human_review(attr: dict, quality: dict, scores: dict) -> list[str]:
     out = []
     for m in attr.get("mechanisms", []):
@@ -82,6 +84,7 @@ def human_review(attr: dict, quality: dict, scores: dict) -> list[str]:
     return out or ["Belirgin bir risk yok; rutin monitoring yeterli."]
 
 
+# Graph state'inden maskelenmiş nihai rapor sözlüğünü oluşturur.
 def build(state: dict) -> dict:
     attr = state.get("attribution") or {"mechanisms": [], "impacted": {}, "unexplained_impacted": []}
     scores = state.get("scores") or {"apps": {}, "overall": {"score": None, "band": None, "coverage": 0.0}}
@@ -120,11 +123,13 @@ GAP_TR = {"EMPTY": "veri gelmedi", "STALE": "veri eski", "ERROR": "query hata ve
           "SKIPPED_BUDGET": "query sınırı dolduğu için çalıştırılmadı", "PARTIAL": "veri eksik geldi"}
 
 
+# Confidence düzeyini (high, medium, low) Türkçe karşılığına çevirir.
 def level_text(v: str | None) -> str:
     """confidence düzeyi (high/medium/low) → okura yazılan karşılık."""
     return LEVEL_TR.get(v or "", v or "—")
 
 
+# Eksik veri satırını okurun anlayacağı metne çevirir.
 def gap_text(line: str) -> str:
     """`data_gaps` satırı ('hikari: EMPTY — ayrıntı') → 'hikari (veri gelmedi; ayrıntı)'. Alan değeri değişmez."""
     name, _, rest = line.partition(": ")
@@ -132,12 +137,14 @@ def gap_text(line: str) -> str:
     return f"{name} ({GAP_TR.get(status.strip(), status.strip())}" + (f"; {detail}" if detail else "") + ")"
 
 
+# Etki nedenindeki iç ölçüm adlarını okur diline çevirir.
 def reason_text(reason: str) -> str:
     """`impacted[].reasons` satırındaki iç ölçüm adlarını okur diline çevirir. Alan değeri değişmez."""
     return (reason.replace("http_mean (tail)", "en yavaş istekler").replace("http_mean", "ortalama")
             .replace("span_p95", "p95"))
 
 
+# Değeri rapor için biçimlendirir; boşsa "veri yok" yazar.
 def _fmt(v: Any, pct=False) -> str:
     if v is None:
         return "veri yok"
@@ -146,6 +153,7 @@ def _fmt(v: Any, pct=False) -> str:
     return str(v)
 
 
+# Raporu Markdown metnine çevirir.
 def to_markdown(r: dict) -> str:
     o = r["risk"]["overall"]
     L = []
@@ -209,17 +217,20 @@ def to_markdown(r: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+# ISO zamanını tarihli TSİ metnine çevirir.
 def _stamp(iso_ts: str | None) -> str:
     from .timefmt import tsi
     return tsi(iso_ts, missing=str(iso_ts or "?"))
 
 
+# ISO zamanını yalnız saat olarak TSİ metnine çevirir.
 def _clock(iso_ts: str | None) -> str:
     """'2026-11-21T20:42:00Z' → '23:42 TSİ'."""
     from .timefmt import tsi
     return tsi(iso_ts, date=False)
 
 
+# Öğeleri virgül ve "ve" ile Türkçe liste olarak birleştirir.
 def _join(items: list[str]) -> str:
     items = [i for i in items if i]
     if len(items) <= 1:
@@ -227,6 +238,7 @@ def _join(items: list[str]) -> str:
     return ", ".join(items[:-1]) + " ve " + items[-1]
 
 
+# LLM olmadan, rapordaki ölçümlerden kural tabanlı Türkçe açıklama üretir.
 def deterministic_explanation(r: dict) -> str:
     """Claude yokken kural tabanlı, paragraf düzeninde Türkçe rapor. Yalnız rapordaki ölçülmüş değerleri kullanır."""
     o, c = r["risk"]["overall"], r["causality"]
@@ -303,6 +315,7 @@ def deterministic_explanation(r: dict) -> str:
     return "\n\n".join(paras)
 
 
+# Raporu JSON ve Markdown dosyası olarak kaydeder.
 def save(r: dict, reports_dir: Path) -> tuple[Path, Path]:
     reports_dir.mkdir(parents=True, exist_ok=True)
     j, m = reports_dir / f"{r['id']}.json", reports_dir / f"{r['id']}.md"
@@ -311,6 +324,7 @@ def save(r: dict, reports_dir: Path) -> tuple[Path, Path]:
     return j, m
 
 
+# Rapor dizinindeki en yeni raporların özetini listeler.
 def list_reports(reports_dir: Path, limit: int = 20) -> list[dict]:
     out = []
     for p in sorted(reports_dir.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True)[:limit]:

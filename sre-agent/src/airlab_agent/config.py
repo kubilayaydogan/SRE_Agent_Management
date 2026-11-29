@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 
+# İki yapılandırma sözlüğünü iç içe alanlarıyla birleştirir; ikincisi önceliklidir.
 def _deep_merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -18,6 +19,7 @@ def _deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
+# Varsayılan YAML yapılandırmasını yükler ve varsa kullanıcı dosyasıyla birleştirir.
 def load_yaml_config(path: str | None = None) -> dict:
     base = yaml.safe_load(resources.files("airlab_agent").joinpath("defaults.yaml").read_text(encoding="utf-8"))
     path = path or os.getenv("AGENT_CONFIG")
@@ -40,21 +42,26 @@ class Settings:
     data_dir: Path = Path("./data")
     cfg: dict[str, Any] = field(default_factory=dict)
 
+    # LLM kullanılabilir mi: API anahtarı var ve AGENT_DISABLE_LLM kapalı.
     @property
     def llm_enabled(self) -> bool:
         return bool(self.anthropic_key) and os.getenv("AGENT_DISABLE_LLM", "").lower() not in ("1", "true", "yes")
 
+    # Raporların yazıldığı dizini döner.
     @property
     def reports_dir(self) -> Path:
         return self.data_dir / "reports"
 
+    # Rapor dizinini yoksa oluşturur.
     def ensure_dirs(self) -> None:
         self.reports_dir.mkdir(parents=True, exist_ok=True)
 
+    # Maskelenmesi gereken gizli değerlerin listesini döner.
     def secrets(self) -> list[str]:
         return [s for s in (self.dt_token, self.anthropic_key, self.langsmith_key) if s]
 
 
+# Ortam değişkenlerinden ve YAML dosyasından agent ayarlarını oluşturur.
 def load_settings(config_path: str | None = None) -> Settings:
     env = os.getenv("DT_ENV", "")
     url = os.getenv("DT_MCP_URL") or (

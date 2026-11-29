@@ -38,16 +38,19 @@ class RunBudget:
     (asyncio task'ları ve `asyncio.to_thread` context'i kopyalar → eşzamanlı koşular birbirini etkilemez).
     Token sınırı çağrıdan ÖNCE denetlenir: tek bir çağrı en fazla kendi max_tokens'ı kadar aşabilir."""
 
+    # Çalıştırma başına LLM çağrı ve token sınırlarını ve kullanım kaydını başlatır.
     def __init__(self, max_calls: int, max_tokens: int):
         self.max_calls, self.max_tokens = int(max_calls), int(max_tokens)
         self.calls: list[dict] = []          # {task, model, input_tokens, output_tokens}
         self.denied: list[str] = []          # sınır nedeniyle yapılmayan çağrıların görevi
         self._lock = threading.Lock()
 
+    # O ana kadar kullanılan toplam token sayısını döner.
     @property
     def tokens(self) -> int:
         return sum(c["input_tokens"] + c["output_tokens"] for c in self.calls)
 
+    # Çağrı ya da token sınırı dolduysa çağrıyı reddeder (LlmBudgetExceeded).
     def check(self, task: str) -> None:
         with self._lock:
             reason = None
@@ -59,12 +62,14 @@ class RunBudget:
                 self.denied.append(task)
                 raise LlmBudgetExceeded(reason)
 
+    # Yapılan LLM çağrısının model ve token kullanımını kaydeder.
     def add(self, task: str, model: str | None, msg) -> None:
         u = getattr(msg, "usage_metadata", None) or {}
         with self._lock:
             self.calls.append({"task": task, "model": model, "input_tokens": int(u.get("input_tokens", 0)),
                                "output_tokens": int(u.get("output_tokens", 0))})
 
+    # Bütçe kullanımının özetini (çağrı, token, sınırlar, reddedilenler) döner.
     def summary(self) -> dict:
         with self._lock:
             return {"calls": len(self.calls), "tokens": self.tokens, "max_calls": self.max_calls,
@@ -74,18 +79,21 @@ class RunBudget:
 RUN_BUDGET: ContextVar[RunBudget | None] = ContextVar("airlab_llm_run_budget", default=None)
 
 
+# Aktif çalıştırma bütçesi varsa çağrıdan önce sınır kontrolü yapar.
 def budget_check(task: str) -> None:
     b = RUN_BUDGET.get()
     if b is not None:
         b.check(task)
 
 
+# Aktif çalıştırma bütçesi varsa çağrının kullanımını ekler.
 def budget_add(task: str, model: str | None, msg) -> None:
     b = RUN_BUDGET.get()
     if b is not None:
         b.add(task, model, msg)
 
 
+# LLM'e giden veri bloğunu, zamanları TSİ'ye çevirip `<` ve `>` kaçışlı JSON olarak yazar.
 def data_json(obj) -> str:
     """LLM'e giden veri bloğu için JSON. `<` ve `>` JSON unicode kaçışıyla yazılır: güvenilmeyen metin (log, span adı,
     DB satırı) `</analysis_data>` gibi bir etiketle veri bloğunu kapatıp talimat bölgesine taşamaz (P1.9).
@@ -94,6 +102,7 @@ def data_json(obj) -> str:
     return json.dumps(localize(obj), ensure_ascii=False, default=str).replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+# LLM'in yapılandırılmış çıktısındaki sayı ve listeleri makul aralığa kırpar.
 def bound_llm_output(m):
     """LLM yapılandırılmış çıktısı güvenilmeyen veridir (P1.9): sayılar ve listeler makul aralığa kırpılır.
     Sınırlar JSON şemasına konmaz (sağlayıcının structured output şema desteğine bağımlı olmamak için)."""
@@ -122,6 +131,7 @@ class AnalysisRequest(BaseModel):
     end_utc: str | None = Field(None, description="Mutlak bitiş, ISO-8601 UTC")
     focus_apps: list[str] = Field(default_factory=list, description="Soruda adı geçen uygulamalar")
 
+    # Model doğrulamasından sonra alanları güvenli aralığa kırpar.
     @model_validator(mode="after")
     def _bounds(self):
         return bound_llm_output(self)
@@ -193,6 +203,7 @@ SYSTEM_EXPLAIN = with_policy(SYSTEM_EXPLAIN_BASE)
 _REL = re.compile(r"son\s+(\d+)\s*(dk|dakika|saat|sa)\b", re.I)
 
 
+# LLM yokken sorudaki zaman ifadesini ve uygulama adlarını kural tabanlı yorumlar.
 def heuristic_request(question: str, apps: list[str]) -> AnalysisRequest:
     """Claude yokken deterministik yorum (ör. 'son 30 dakika', 'son 2 saat')."""
     m = _REL.search(question or "")
@@ -208,6 +219,7 @@ class Llm:
     Override yoksa genel istemci CLAUDE_MODEL, RCA istemcisi CLAUDE_RCA_MODEL kullanır; override her ikisini belirler.
     İstemciler (model, tür) başına bir kez kurulur ve önbellekte tutulur."""
 
+    # Claude istemci önbelleğini, model override'ını ve kullanım sayaçlarını başlatır.
     def __init__(self, settings, callbacks=None):
         self.settings = settings
         self.callbacks = callbacks or []
@@ -219,22 +231,27 @@ class Llm:
         self.usage = {"input_tokens": 0, "output_tokens": 0, "calls": 0}
 
     # ------------------------------------------------------------ model seçimi
+    # Çalışma sırasında kullanılacak model override'ını ayarlar ya da kaldırır.
     def set_model(self, model: str | None) -> None:
         self._override = model or None
 
+    # Görev (chat, rca) başına model profillerini ayarlar.
     def set_profiles(self, profiles: dict[str, dict] | None) -> None:
         """Görev ("chat" | "rca") başına profil: model, api_key, max_tokens, timeout_s, effort, retries, base_url.
         Bir sonraki çağrıdan itibaren geçerlidir; istemciler profil değerlerine göre önbelleklenir (süren çağrı etkilenmez)."""
         self._profiles = {k: dict(v) for k, v in (profiles or {}).items() if v}
 
+    # Chat görevlerinde kullanılan modelin adını döner.
     @property
     def model_name(self) -> str:
         return self._override or self._profiles.get("chat", {}).get("model") or self.settings.claude_model
 
+    # RCA açıklamasında kullanılan modelin adını döner.
     @property
     def rca_model_name(self) -> str:
         return self._override or self._profiles.get("rca", {}).get("model") or self.settings.claude_rca_model
 
+    # Görev türü için API anahtarı, token, timeout, effort ve retry parametrelerini çözer.
     def _params(self, kind: str) -> dict:
         b = self.settings.cfg["budgets"]
         rca = kind == "rca"
@@ -246,6 +263,7 @@ class Llm:
         out.update({k: v for k, v in prof.items() if k in out and v not in (None, "")})
         return out
 
+    # Verilen model ve parametreler için Claude istemcisini oluşturur ya da önbellekten döner.
     def _client(self, model: str, kind: str):
         p = self._params(kind)
         # anahtarın kendisi önbellek anahtarında tutulmaz (yalnız özeti)
@@ -269,6 +287,7 @@ class Llm:
                 self._clients[key] = c
             return c
 
+    # Modelin context window kapasitesini Anthropic Models API'sinden okur.
     def model_info(self, model: str) -> dict | None:
         """Context window kapasitesi: Anthropic Models API (`max_input_tokens`, `max_tokens`). Bloklar; yalnız
         context_window arka plan thread'inden çağrılır. İçerik gönderilmez."""
@@ -284,22 +303,26 @@ class Llm:
         return {"capacity": cap, "max_output": getattr(m, "max_tokens", None),
                 "source": "Models API (max_input_tokens)"} if cap else None
 
+    # Yorumlama, yönlendirme ve sohbet yanıtları için istemciyi döner.
     @property
     def chat(self):
         """Yorumlama, yönlendirme ve sohbet cevapları."""
         return self._client(self.model_name, "chat")
 
+    # RCA açıklaması için istemciyi döner.
     @property
     def rca_chat(self):
         """RCA açıklaması (daha yüksek effort ve token bütçesi)."""
         return self._client(self.rca_model_name, "rca")
 
+    # Yanıtın token kullanımını süreç geneli sayaçlara ekler.
     def _track(self, msg) -> None:
         u = getattr(msg, "usage_metadata", None) or {}
         self.usage["input_tokens"] += int(u.get("input_tokens", 0))
         self.usage["output_tokens"] += int(u.get("output_tokens", 0))
         self.usage["calls"] += 1
 
+    # Kullanıcının sorusunu LLM ile yapılandırılmış analiz isteğine çevirir.
     def interpret(self, question: str, history: list[dict] | None = None) -> AnalysisRequest:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sys = SYSTEM_INTERPRET.format(now=now, apps=", ".join(self.settings.cfg["apps"]))
@@ -313,6 +336,7 @@ class Llm:
             from . import middleware as mw          # before_model / wrap_model_call / after_model (client wrapper)
             call = mw.Call(kind="model", target=self.model_name, task="interpret_question", request={"messages": msgs})
 
+            # Yapılandırılmış çıktı isteyen model çağrısını yapar.
             def go(req):
                 runnable = self.chat.with_structured_output(AnalysisRequest, include_raw=True, method="json_schema")
                 o = runnable.invoke(req["messages"], config=child_config(self.callbacks, "interpret_question",
@@ -330,6 +354,7 @@ class Llm:
         except Exception as e:  # noqa: BLE001
             raise LlmUnavailable(f"{type(e).__name__}: {str(e)[:300]}") from None
 
+    # Analiz bulgularını LLM'e Türkçe açıklattırır.
     def explain(self, analysis: dict, question: str | None = None) -> str:
         payload = data_json(redact(analysis, "llm"))
         from .context_window import note_analysis_payload
@@ -341,6 +366,7 @@ class Llm:
             call = mw.Call(kind="model", target=self.rca_model_name, task="explain_findings",
                            request={"messages": [("system", SYSTEM_EXPLAIN), ("human", human)]})
 
+            # RCA modeline açıklama çağrısını yapar.
             def go(req):
                 m = self.rca_chat.invoke(req["messages"], config=child_config(self.callbacks, "explain_findings",
                                                                               metadata={"model": self.rca_model_name}))
@@ -364,6 +390,7 @@ class Llm:
             raise LlmUnavailable(f"{type(e).__name__}: {str(e)[:300]}") from None
 
 
+# Middleware kaydı için yanıtın token sayılarını ve stop_reason değerini döner.
 def _usage_view(msg) -> dict:
     """Middleware kaydı için yanıt metadata'sı (içerik değil): token sayıları ve stop_reason."""
     u = getattr(msg, "usage_metadata", None) or {}
@@ -371,6 +398,7 @@ def _usage_view(msg) -> dict:
             "stop_reason": (getattr(msg, "response_metadata", None) or {}).get("stop_reason")}
 
 
+# Model çıktısındaki terminology ihlallerini yalnız log'lar; metni değiştirmez.
 def _log_terminology(text: str, where: str) -> None:
     """Model çıktısındaki calque'ları yalnız log'lar; çıktı DEĞİŞTİRİLMEZ (log/metric/DQL değerleri bozulmasın)."""
     v = find_violations(text)
@@ -384,6 +412,7 @@ def _log_terminology(text: str, where: str) -> None:
         logging.getLogger(__name__).warning("okur dili: iç ad metne sızdı (%s): %s", where, ", ".join(map(str, i[:10])))
 
 
+# Analiz isteğinden, ingest gecikmesi ve azami süreyi uygulayarak zaman penceresini üretir.
 def resolve_window(req: AnalysisRequest, cfg: dict, now: datetime | None = None) -> tuple[datetime, datetime, list[str]]:
     """İstekten [start, end) üretir; ingest gecikmesi ve azami süre uygulanır. Notlar rapora girer."""
     now = now or datetime.now(timezone.utc)

@@ -74,6 +74,7 @@ UNSUPPORTED_HOOKS = {
 
 
 class MiddlewareBlocked(RuntimeError):
+    # Engelleme kararını saklar ve hata mesajını karardan üretir.
     def __init__(self, decision: "Decision"):
         super().__init__(f"{decision.code or 'blocked'}: {decision.reason or ''}".strip())
         self.decision = decision
@@ -89,6 +90,7 @@ class Decision:
     exc: BaseException | None = None           # engellenince çağırana aynen fırlatılacak hata (ör. LlmBudgetExceeded)
     result: Any = None                          # short_circuit sonucu
 
+    # Kararın çağrıyı durdurup durdurmadığını (block ya da short_circuit) döner.
     @property
     def stops(self) -> bool:
         return self.decision in ("block", "short_circuit")
@@ -119,6 +121,7 @@ class Scope(BaseModel):
     tasks: list[str] = Field(default_factory=list, max_length=50)
     connectors: list[str] = Field(default_factory=list, max_length=20)
 
+    # Kapsamdaki kind değerlerinin geçerli olduğunu doğrular.
     @field_validator("kinds")
     @classmethod
     def _k(cls, v):
@@ -127,6 +130,7 @@ class Scope(BaseModel):
             raise ValueError(f"geçersiz kind: {bad}")
         return v
 
+    # Çağrının bu kapsama (kind, hedef, görev, connector) girip girmediğini döner.
     def matches(self, call: Call) -> bool:
         return ((not self.kinds or call.kind in self.kinds) and (not self.targets or call.target in self.targets)
                 and (not self.tasks or (call.task or "") in self.tasks)
@@ -151,9 +155,11 @@ class Middleware:
     policy_ref: ClassVar[str | None] = None        # kuralın asıl tanımlandığı yer (çoğaltılmaz)
     default_scope: ClassVar[dict] = {}
 
+    # Çağrıdan önce çalışan hook; varsayılan olarak karar üretmez.
     def pre(self, hook: str, call: Call, p: BaseModel, run: "RunMw") -> Decision | None:
         return None
 
+    # Çağrıdan sonra çalışan hook; varsayılan olarak karar üretmez.
     def post(self, hook: str, call: Call, p: BaseModel, run: "RunMw") -> Decision | None:
         return None
 
@@ -171,6 +177,7 @@ class CallLogging(Middleware):
         model_config = ConfigDict(extra="forbid")
         include_request_size: bool = True
 
+    # Çağrının metadata'sını (istenirse istek boyutunu) kaydeder.
     def pre(self, hook, call, p, run):
         if p.include_request_size:
             import json
@@ -190,6 +197,7 @@ class Timing(Middleware):
         model_config = ConfigDict(extra="forbid")
         slow_call_ms: int = Field(30000, ge=100, le=600000, description="Bu süreyi aşan çağrı 'slow' işaretlenir")
 
+    # Çağrı süresini ölçer ve eşiği aşan yavaş çağrıyı işaretler.
     def post(self, hook, call, p, run):
         d = call.state.get("_call_ms")
         slow = d is not None and d > p.slow_call_ms
@@ -207,6 +215,7 @@ class Redaction(Middleware):
     default_order = 30
     policy_ref = "airlab_agent/redact.py (DLP, sink=llm)"
 
+    # Modele giden mesajlardaki secret ve hassas veriyi maskeler.
     def pre(self, hook, call, p, run):
         from .redact import redact_text
         msgs = call.request.get("messages")
@@ -239,6 +248,7 @@ class CallLimit(Middleware):
     default_order = 60
     policy_ref = "Settings › Agent (budgets)"
 
+    # Çalıştırma başına LLM ve tool çağrı bütçesini uygular; dolduysa çağrıyı engeller.
     def pre(self, hook, call, p, run):
         if call.kind == "model":
             from .llm import LlmBudgetExceeded, budget_check
@@ -270,6 +280,7 @@ class ToolAllowlist(Middleware):
         allowed_connectors: list[str] = Field(default_factory=lambda: ["dynatrace"], max_length=20)
         allowed_tools: list[str] = Field(default_factory=lambda: ["execute-dql"], max_length=50)
 
+    # İzinli olmayan connector ya da tool çağrısını engeller.
     def pre(self, hook, call, p, run):
         if call.connector not in p.allowed_connectors or call.target not in p.allowed_tools:
             return Decision("block", reason=f"{call.connector}/{call.target} izinli değil", code="tool_not_allowed",
@@ -291,6 +302,7 @@ class ToolParamValidation(Middleware):
         max_chars: int = Field(8000, ge=100, le=8000)
         allowed_commands: list[str] = Field(default_factory=lambda: ["fetch", "timeseries"], min_length=1)
 
+        # İzinli DQL komut listesinin yalnız fetch ve timeseries içerdiğini doğrular.
         @field_validator("allowed_commands")
         @classmethod
         def _c(cls, v):
@@ -299,6 +311,7 @@ class ToolParamValidation(Middleware):
                 raise ValueError(f"yalnız fetch / timeseries izinli olabilir: {bad}")
             return v
 
+    # DQL tool çağrısının query'sini doğrular; geçersizse engeller.
     def pre(self, hook, call, p, run):
         from .mcp_gateway import validate_dql
         dql = call.request.get("_dql")
@@ -324,6 +337,7 @@ class RetryObserver(Middleware):
     dry_run_support = "unsupported"
     policy_ref = "Settings › Agent (query_retries) · LLM profile (retries)"
 
+    # Çağrının retry denemelerini ve sonuçlarını kaydeder.
     def post(self, hook, call, p, run):
         n = len(call.attempts)
         if n <= 1:
@@ -336,6 +350,7 @@ REGISTRY: dict[str, Middleware] = {m.name: m for m in (CallLogging(), Timing(), 
                                                         ToolAllowlist(), ToolParamValidation(), RetryObserver())}
 
 
+# Kayıtlı tüm middleware'lerin varsayılan yapılandırmasını döner.
 def default_config() -> dict:
     return {n: {"enabled": True, "order": m.default_order, "params": m.Params().model_dump(),
                 "scope": dict(m.default_scope), "version": 0} for n, m in REGISTRY.items()}
@@ -344,6 +359,7 @@ def default_config() -> dict:
 DEFAULT_SETTINGS = {"record_executions": True, "capture_payloads": False, "max_payload_bytes": 16000}
 
 
+# Bir middleware'in tanımını, hook'larını ve parametre şemasını döner.
 def describe(name: str) -> dict:
     m = REGISTRY[name]
     return {"name": m.name, "title": m.title, "kind": m.kind, "description": m.description, "hooks": list(m.hooks),
@@ -352,6 +368,7 @@ def describe(name: str) -> dict:
             "params_schema": m.Params.model_json_schema(), "scope_schema": Scope.model_json_schema()}
 
 
+# Middleware yapılandırmasını (parametre, kapsam, sıra) doğrular; geçersizse hata yükseltir.
 def validate_config(name: str, cfg: dict) -> dict:
     """Backend doğrulaması (arayüz yalnız şemadan form üretir). Geçersiz → ValueError."""
     m = REGISTRY.get(name)
@@ -370,6 +387,7 @@ def validate_config(name: str, cfg: dict) -> dict:
     return {"enabled": bool(cfg.get("enabled", True)), "order": order, "params": params, "scope": scope}
 
 
+# Middleware'lerin order değerlerinin çakışmadığını doğrular.
 def check_orders(cfgs: dict[str, dict]) -> None:
     seen: dict[int, str] = {}
     for n, c in cfgs.items():
@@ -398,10 +416,12 @@ class RunMw:
     _seq: Any = field(default_factory=lambda: itertools.count(1))
     _lock: Any = field(default_factory=threading.Lock)
 
+    # Çalıştırma içindeki bir sonraki sıra numarasını thread-safe döner.
     def next_seq(self) -> int:
         with self._lock:
             return next(self._seq)
 
+    # Middleware yürütme kaydını sink'e gönderir; hata olursa kayıp sayar.
     def emit(self, rec: dict) -> None:
         if self.sink is None or not self.settings.get("record_executions", True):
             return
@@ -417,6 +437,7 @@ _DEFAULT_RUN_CFG = default_config()
 _FALLBACK_CFG: dict = _DEFAULT_RUN_CFG
 
 
+# Çalıştırma bağlamı dışındaki çağrılar için kullanılacak yapılandırmayı ayarlar.
 def set_fallback_config(cfg: dict | None) -> None:
     """Run bağlamı DIŞINDAKİ çağrılar (ör. watch poller) için süreçte en son yüklenen yapılandırma. Kayıt üretilmez.
     Zorunlu middleware'ler her durumda çalışır."""
@@ -424,15 +445,18 @@ def set_fallback_config(cfg: dict | None) -> None:
     _FALLBACK_CFG = {n: dict(c) for n, c in (cfg or {}).items()} or _DEFAULT_RUN_CFG
 
 
+# Aktif middleware çalıştırma bağlamını döner; yoksa fallback yapılandırmayla geçici bir bağlam üretir.
 def current() -> RunMw:
     r = RUN.get()
     return r if r is not None else RunMw(run_id=None, config=_FALLBACK_CFG)
 
 
+# Şu anki UTC zamanını döner.
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Verilen hook ve çağrı için etkin middleware'leri sırasıyla ve parametreleriyle döner.
 def _active(run: RunMw, hook: str, call: Call) -> list[tuple[Middleware, dict, BaseModel]]:
     out = []
     for n, m in REGISTRY.items():
@@ -452,6 +476,7 @@ def _active(run: RunMw, hook: str, call: Call) -> list[tuple[Middleware, dict, B
     return out
 
 
+# Kayıttan önce veriyi maskeler ve boyutunu sınırlar; yakalama kapalıysa None döner.
 def _payload(run: RunMw, obj: Any) -> tuple[Any, bool]:
     """Kayıttan ÖNCE maskeleme + boyut sınırı. Yakalama kapalıysa None."""
     if not run.settings.get("capture_payloads"):
@@ -466,10 +491,12 @@ def _payload(run: RunMw, obj: Any) -> tuple[Any, bool]:
     return data, trunc
 
 
+# İsteğin iç (alt çizgiyle başlayan) alanları çıkarılmış görünümünü döner.
 def _req_view(call: Call) -> dict:
     return {k: v for k, v in call.request.items() if not k.startswith("_")}
 
 
+# Bir middleware yürütmesini ya da çağrı zarfını kayıt satırı olarak yayınlar.
 def _record(run: RunMw, *, rid: str, seq: int, parent: str | None, depth: int, entry: str, call: Call | None,
             hook: str | None, m: Middleware | None, conf: dict | None, t0: datetime, t1: datetime,
             overhead_ms: float | None, wrapped_ms: float | None, d: Decision | None, error: BaseException | None,
@@ -495,6 +522,7 @@ def _record(run: RunMw, *, rid: str, seq: int, parent: str | None, depth: int, e
         "extra": extra or {}})
 
 
+# Tek middleware adımını çalıştırır; güvenlik middleware'i hata verirse fail-closed engeller.
 def _run_step(m: Middleware, fn, hook: str, call: Call, p, run: RunMw) -> tuple[Decision, BaseException | None, float]:
     t = time.perf_counter()
     try:
@@ -508,6 +536,7 @@ def _run_step(m: Middleware, fn, hook: str, call: Call, p, run: RunMw) -> tuple[
     return d, err, (time.perf_counter() - t) * 1000
 
 
+# Bir wrapper'ın pre ve post kararlarını tek kayıt kararında birleştirir.
 def _merge(pre: Decision, post: Decision | None) -> Decision:
     """Bir wrapper'ın pre + post kararından tek kayıt kararı: block/modify/short_circuit önceliklidir; sonra post'un
     anlamlı kararı (ör. Timing: allow + süre); ikisi de not_applicable ise not_applicable."""
@@ -522,6 +551,7 @@ class _CallExec:
     """Bir model/tool çağrısının middleware zinciri: before → wrap pre (dıştan içe) → çağrı → wrap post (içten dışa)
     → after. Her adım execution kaydıdır; parent ilişkisi gerçek iç içeliği taşır."""
 
+    # Çağrı için middleware zincirinin yürütme durumunu (zarf, hook'lar, yığın) başlatır.
     def __init__(self, call: Call, before: str | None, wrap: str, after: str | None):
         self.run = current()
         self.call = call
@@ -533,9 +563,11 @@ class _CallExec:
         self.call_ms: float | None = None
         self.mw_ms = 0.0
 
+    # Kayıt yardımcısını bu çalıştırma bağlamıyla çağırır.
     def _rec(self, **kw):
         _record(self.run, **kw)
 
+    # before ve wrap-pre hook'larını çalıştırır; durduran karar varsa onu döner.
     def enter(self) -> Decision | None:
         run, call = self.run, self.call
         before, wrap, _ = self.hooks
@@ -576,6 +608,7 @@ class _CallExec:
                 return self.blocked
         return None
 
+    # wrap-post ve after hook'larını çalıştırır, kayıtları ve çağrı zarfını yazar.
     def exit(self, error: BaseException | None) -> None:
         run, call = self.run, self.call
         _, wrap, after = self.hooks
@@ -619,6 +652,7 @@ class _CallExec:
                   extra={"total_ms": round(total, 3), "stream": call.stream, "attempts": call.attempts or None,
                          "cache": "not_supported"})
 
+    # Engelleyen kararın hatasını yükseltir.
     def raise_blocked(self):
         d = self.blocked
         if d.exc is not None:
@@ -630,6 +664,7 @@ class _CallExec:
 _MW_DECISION = {"allow": "passed", "modify": "redacted", "block": "blocked", "short_circuit": "blocked"}
 
 
+# Güvenlik middleware'inin kararını Guardrails kaydına yansıtır.
 def _observe(m: Middleware, d: Decision, call: Call, ms: float, envelope_id: str) -> None:
     if not m.security or d.decision not in _MW_DECISION:
         return
@@ -647,6 +682,7 @@ def _observe(m: Middleware, d: Decision, call: Call, ms: float, envelope_id: str
         pass
 
 
+# Model yanıtındaki metni guardrail'den geçirir ve gerekirse düzeltilmiş çıktıyı döner.
 def _guard_output(call: Call, out: Any) -> Any:
     """after_model: model yanıtındaki metin guardrail'den geçer (sızıntı, hassas veri). Yapılandırılmış çıktı
     (structured) yalnız değerlendirilir; dönüşüm uygulanmaz (iç yönlendirme verisidir, kullanıcıya gitmez)."""
@@ -680,6 +716,7 @@ def _guard_output(call: Call, out: Any) -> Any:
 
 
 # ------------------------------------------------------------------------------------------------ çağrı API'leri
+# Sync model çağrısını middleware zinciri içinde çalıştırır.
 def run_model_sync(call: Call, fn: Callable[[dict], Any]) -> Any:
     ex = _CallExec(call, "before_model", "wrap_model_call", "after_model")
     d = ex.enter()
@@ -708,6 +745,7 @@ def run_model_sync(call: Call, fn: Callable[[dict], Any]) -> Any:
     return out
 
 
+# Async model çağrısını middleware zinciri içinde çalıştırır.
 async def run_model_async(call: Call, fn: Callable[[dict], Awaitable[Any]]) -> Any:
     ex = _CallExec(call, "before_model", "wrap_model_call", "after_model")
     d = ex.enter()
@@ -736,6 +774,7 @@ async def run_model_async(call: Call, fn: Callable[[dict], Awaitable[Any]]) -> A
     return out
 
 
+# Streaming model çağrısını middleware zinciri içinde, chunk'ları bekletmeden çalıştırır.
 async def stream_model(call: Call, fn: Callable[[dict], AsyncIterator[Any]]) -> AsyncIterator[Any]:
     """Chunk'lar aynen ve anında iletilir; yalnız sayılır ve ilk chunk zamanı ölçülür (buffer yok)."""
     ex = _CallExec(call, "before_model", "wrap_model_call", "after_model")
@@ -767,6 +806,7 @@ async def stream_model(call: Call, fn: Callable[[dict], AsyncIterator[Any]]) -> 
         ex.exit(err)
 
 
+# Async tool çağrısını middleware zinciri içinde çalıştırır; engellenirse on_blocked sonucunu döner.
 async def run_tool_async(call: Call, fn: Callable[[dict], Awaitable[Any]],
                          on_blocked: Callable[[Decision], Any]) -> Any:
     """Engellenen tool ÇAĞRILMAZ; `on_blocked(decision)` çağıranın eski davranışıyla aynı sonucu üretir."""
@@ -788,6 +828,7 @@ async def run_tool_async(call: Call, fn: Callable[[dict], Awaitable[Any]],
 
 
 # ------------------------------------------------------------------------------------------------ agent lifecycle
+# Çalıştırma başında before_agent hook'larını çalıştırır ve kayıtlarını yazar.
 def agent_start(run: RunMw, *, graph: str) -> None:
     """before_agent hook'ları (custom run wrapper). Kayıtlar run kökünün çocuklarıdır."""
     call = Call(kind="agent", target=graph)
@@ -799,6 +840,7 @@ def agent_start(run: RunMw, *, graph: str) -> None:
                 outcome="continued")
 
 
+# Çalıştırma sonunda after_agent hook'larını çalıştırır ve kök lifecycle kaydını yazar.
 def agent_end(run: RunMw, *, graph: str, status: str, error: str | None = None) -> None:
     """Normal tamamlanmada after_agent hook'ları; her durumda run kökü (lifecycle) kaydı. after_agent bir finally
     mechanism'i DEĞİLDİR: hata / iptal durumunda yalnız kök kayıt `status` ile yazılır."""
@@ -818,6 +860,7 @@ def agent_end(run: RunMw, *, graph: str, status: str, error: str | None = None) 
                    "kind": run.kind})
 
 
+# Bir middleware'i sentetik girdiyle, gerçek çağrı yapmadan deneyip kararını döner.
 def dry_run(name: str, hook: str, call_input: dict, params: dict | None, state: dict | None) -> dict:
     """Sentetik girdiyle karar üretir; gerçek LLM / MCP çağrısı veya yan etki yoktur."""
     m = REGISTRY[name]

@@ -39,19 +39,23 @@ class Violation:
     term: str
     start: int
 
+    # İhlali `'metin' → terim` biçiminde yazar.
     def __str__(self) -> str:
         return f"'{self.text}' → {self.term}"
 
 
+# Terminology YAML dosyasını yükler ve önbelleğe alır.
 @lru_cache(maxsize=1)
 def _data() -> dict:
     return yaml.safe_load(resources.files(__package__).joinpath("terminology.yaml").read_text(encoding="utf-8"))
 
 
+# Alan bazlı teknik terim listelerini döner.
 def domains() -> dict[str, list[str]]:
     return dict(_data()["domains"])
 
 
+# Kelime kelime çeviri (calque) kalıplarını derlenmiş regex olarak döner.
 @lru_cache(maxsize=1)
 def calques() -> tuple[Calque, ...]:
     out = []
@@ -61,10 +65,12 @@ def calques() -> tuple[Calque, ...]:
     return tuple(out)
 
 
+# Metni Türkçe büyük-küçük harf kurallarıyla küçük harfe çevirir.
 def _tr_lower(s: str) -> str:
     return s.replace("I", "ı").replace("İ", "i").lower()
 
 
+# Metinde teknik terimlerin kelime kelime Türkçe çevirilerini bulur.
 def find_violations(text: str | None) -> list[Violation]:
     """Kelime kelime çevrilmiş teknik terimleri döndürür (kod/veri bölgeleri hariç). Çakışan eşleşmelerde ilk
     (daha özel) kalıp kazanır; yaml'daki sıra bu yüzden özelden genele gider."""
@@ -90,6 +96,7 @@ class ReaderTerm:
     say: str
 
 
+# Uygulamanın iç adlarını okur diline çeviren kalıpları döner.
 @lru_cache(maxsize=1)
 def reader_terms() -> tuple[ReaderTerm, ...]:
     """Uygulamanın iç adları ve okura yazılacak karşılıkları (terminology.yaml `reader_terms`)."""
@@ -97,6 +104,7 @@ def reader_terms() -> tuple[ReaderTerm, ...]:
                  for t in _data().get("reader_terms") or [])
 
 
+# Metne sızmış iç adları (mechanism, window gibi) bulur.
 def find_internal(text: str | None) -> list[Violation]:
     """Metne sızan iç adları döndürür (kod / veri bölgeleri hariç). `term` alanı okura yazılacak karşılıktır.
     Deterministik metinler testlerde bununla denetlenir; LLM çıktısında yalnız log'lanır, metin değiştirilmez."""
@@ -109,16 +117,19 @@ def find_internal(text: str | None) -> list[Violation]:
     return sorted(found, key=lambda v: v.start)
 
 
+# İç ad ve okur karşılığı eşlemesini prompt'a eklenecek satırlar olarak yazar.
 def reader_lines() -> str:
     """Prompt için "iç ad → okura yazılacak karşılık" satırları."""
     return "\n".join(f"  · {t.internal} → {t.say}" for t in reader_terms())
 
 
+# Arayüz ve doküman için terim sözlüğünü döner.
 def glossary() -> dict:
     return {"domains": domains(), "calques": [{"pattern": c.pattern.pattern, "term": c.term} for c in calques()],
             "reader_terms": [{"internal": t.internal, "say": t.say} for t in reader_terms()]}
 
 
+# Policy prompt'undaki "şunu değil bunu yaz" örnek listesini üretir.
 def _examples() -> str:
     seen, rows = set(), []
     for c in _data()["calques"]:
@@ -130,6 +141,7 @@ def _examples() -> str:
     return "; ".join(rows)
 
 
+# Alanları ve örnek terimlerini prompt satırları olarak yazar.
 def _domain_lines() -> str:
     return "\n".join(f"  · {name}: {', '.join(terms)} …" for name, terms in domains().items())
 
@@ -157,6 +169,7 @@ DİL VE TERMINOLOGY POLICY (tüm çıktılar için geçerli; diğer kurallarla �
 """
 
 
+# System prompt'a üslup ve terminology policy bloklarını ekler (idempotent).
 def with_policy(system_prompt: str) -> str:
     """Kullanıcıya görünen metin üreten bir system prompt'a ortak yazım üslubunu (style.STYLE_PROMPT) ve policy
     bloğunu ekler (idempotent). Sıra: prompt'un kendi talimatları → üslup → terminology policy (son söz policy'de)."""
@@ -174,6 +187,7 @@ def with_policy(system_prompt: str) -> str:
 # `# term-ok` / `// term-ok` yorumu ile işaretlenir; bu satırlar kullanıcıya gösterilmez.
 ALLOW_MARK = "term-ok"
 
+# Python kaynağındaki kullanıcıya görünen string'lerde calque arar (testler kullanır).
 def scan_python_source(src: str) -> list[tuple[int, str, Violation]]:
     """Python kaynağındaki string literal'leri (docstring ve yorumlar hariç) tarar → (satır, string, violation)."""
     import ast
@@ -200,6 +214,7 @@ _TS_COMMENT = re.compile(r"/\*.*?\*/|(?<![:\"'`])//[^\n]*|\{/\*.*?\*/\}", re.S)
 _TS_TEXT = re.compile(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|>([^<>{}]+)<", re.S)
 
 
+# TypeScript kaynağındaki kullanıcıya görünen metinlerde calque arar (testler kullanır).
 def scan_ts_source(src: str) -> list[tuple[int, str, Violation]]:
     """TS/TSX kaynağındaki string literal'leri ve JSX metnini (yorumlar hariç) tarar."""
     clean = _TS_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), src)

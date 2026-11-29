@@ -43,6 +43,7 @@ DEFAULT_CONFIG: dict = {
 }
 
 
+# Verilen yapılandırmayı varsayılan guardrail yapılandırmasıyla birleştirir.
 def merged_config(cfg: dict | None) -> dict:
     out = json.loads(json.dumps(DEFAULT_CONFIG))
     for k, v in (cfg or {}).items():
@@ -53,6 +54,7 @@ def merged_config(cfg: dict | None) -> dict:
     return out
 
 
+# Policy'nin evaluator hatasında çalıştırmayı durdurup durdurmayacağını söyler.
 def fail_closed(p: Policy, cfg: dict) -> bool:
     if p.mandatory or p.category in FAIL_CLOSED_FIXED:
         return True
@@ -62,10 +64,12 @@ def fail_closed(p: Policy, cfg: dict) -> bool:
 _MARK = "⟦original:"
 
 
+# Payload'ın hassas veri maskelenmiş ve boyutu sınırlanmış kopyasını üretir.
 def safe_snapshot(obj: Any, *, original: bool, limit: int = 16000) -> Any:
     """Kayıt öncesi güvenli kopya: tüm hassas değerler maskelenir (Before görünümü de ham değeri İÇERMEZ). Before'da
     maske `⟦original:tür⟧`, After'da guardrail'in koyduğu `[redacted:tür]` görünür; böylece diff değeri ifşa etmeden
     neyin değiştiğini gösterir. Boyut sınırlıdır."""
+    # Tek bir string'i tarar; hassas veri varsa maskeli halini döner.
     def fn(path, s):
         hits, red, _ = detect.scan(s, None, None, 100_000)
         if not hits:
@@ -82,6 +86,7 @@ def safe_snapshot(obj: Any, *, original: bool, limit: int = 16000) -> Any:
     return data
 
 
+# Nesneyi derinlik ve boyut sınırıyla JSON'a yazılabilir hale getirir.
 def _jsonable(o: Any, depth: int = 0) -> Any:
     if depth > 10:
         return "…"
@@ -95,6 +100,7 @@ def _jsonable(o: Any, depth: int = 0) -> Any:
 
 
 class Engine:
+    # Policy snapshot'ını kurar ve aktif policy'leri aşamalara göre sıralar.
     def __init__(self, policies: list[Policy], config: dict | None = None, revision: int = 0):
         self.config = merged_config(config)
         self.revision = revision
@@ -112,6 +118,7 @@ class Engine:
             self._by_stage[s].sort(key=lambda p: (p.priority, SCOPE_RANK.get(p.scope_level, 99), p.key))
 
     # ---------------------------------------------------------------- çözümleme
+    # Verilen aşamalar ve bağlam için geçerli policy'leri öncelik sırasıyla döner.
     def applicable(self, stages: tuple[str, ...], ctx: EvalContext) -> list[Policy]:
         seen, out = set(), []
         for s in stages:
@@ -122,6 +129,7 @@ class Engine:
         out.sort(key=lambda p: (p.priority, SCOPE_RANK.get(p.scope_level, 99), p.key))
         return out
 
+    # Bu bağlamda geçerli tüm policy'lerin özet listesini döner.
     def effective(self, ctx: EvalContext) -> list[dict]:
         """Seçilen bağlam için geçerli policy'ler, kalıtım seviyesi ve mandatory bilgisi."""
         out = []
@@ -138,6 +146,7 @@ class Engine:
         return out
 
     # ---------------------------------------------------------------- değerlendirme
+    # Payload'ı geçerli policy'lerle değerlendirir ve birleşik sonucu (Outcome) üretir.
     def evaluate(self, stages: str | tuple[str, ...], payload: Any, ctx: EvalContext, state: Any = None) -> Outcome:
         stages = (stages,) if isinstance(stages, str) else tuple(stages)
         ctx.stage = stages[0]
@@ -173,6 +182,7 @@ class Engine:
             final = "blocked"
         return Outcome(stages[0], final, cur, evals, message, approval_id)
 
+    # Tek bir policy'yi değerlendirir; hata, timeout ve fail-safe durumlarını işler.
     def _one(self, p: Policy, payload: Any, ctx: EvalContext, state: Any) -> Evaluation:
         ev_impl = REGISTRY[p.type]
         mode = p.effective_mode()
@@ -214,6 +224,7 @@ class Engine:
 FALLBACK_TEXT = "Bu çıktı bir güvenlik policy'si nedeniyle gösterilmedi."
 
 
+# Payload'ın metnini güvenli yedek metinle değiştirir.
 def _fallback(payload: Any, text: str) -> Any:
     if isinstance(payload, dict):
         return {**payload, "text": text}
