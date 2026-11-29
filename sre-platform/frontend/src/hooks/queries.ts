@@ -80,7 +80,7 @@ export function useSetLlmModel() {
       qc.invalidateQueries({ queryKey: keys.info });
       const name = d.options.find((o) => o.id === d.model)?.label ?? d.model;
       toast.success(d.selected === null ? `Model seçimi kaldırıldı: ${name} (profil / ortam)` : `Model değişti: ${name}`, {
-        description: "Yeni çalıştırmalardan itibaren geçerli; süren çalıştırma etkilenmez.",
+        description: "Yeni run'lardan itibaren geçerli; süren run etkilenmez.",
       });
     },
     onError: (e) => errorToast(e, "Model değiştirilemedi"),
@@ -109,7 +109,7 @@ export function useRiskHistory(hours = 24) {
   });
 }
 
-// ---------------------------------------------------------------- konuşmalar
+// ---------------------------------------------------------------- danışmalar
 export const useConversations = (q?: string) =>
   useQuery({
     queryKey: keys.conversations(q),
@@ -392,12 +392,20 @@ export const useAgentTraces = (p: TraceListParams) =>
     queryKey: ["agent-traces", p],
     queryFn: () => api.get<Page<TraceRunRow>>(`/agent-traces${qs({ ...p })}`),
     placeholderData: keepPreviousData,
+    // çalışan kayıt varken liste kendini yeniler (durum, süre ve olay sayısı güncellenir)
+    refetchInterval: (q) => (q.state.data?.items.some((r) => r.status === "running") ? 5000 : false),
   });
 
 const enc = encodeURIComponent;
 
 export const useAgentTrace = (key?: string) =>
-  useQuery({ queryKey: ["agent-trace", key ?? ""], queryFn: () => api.get<TraceDetail>(`/agent-traces/${enc(key!)}`), enabled: !!key });
+  useQuery({
+    queryKey: ["agent-trace", key ?? ""],
+    queryFn: () => api.get<TraceDetail>(`/agent-traces/${enc(key!)}`),
+    enabled: !!key,
+    // Üst run'ın olayları SSE ile gelir; içindeki analizin olayları çalışma sürerken bu yenilemeyle eklenir
+    refetchInterval: (q) => (q.state.data?.run.recorded && q.state.data.run.status === "running" ? 3000 : false),
+  });
 
 export const useTraceEvent = (key: string, id?: string | null) =>
   useQuery({

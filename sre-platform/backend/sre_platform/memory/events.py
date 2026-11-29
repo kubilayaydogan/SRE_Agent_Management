@@ -63,10 +63,12 @@ CTX: contextvars.ContextVar[MemCtx | None] = contextvars.ContextVar("airlab_memo
 SUPPRESS: contextvars.ContextVar[bool] = contextvars.ContextVar("airlab_memory_suppress", default=False)
 
 
+# Aktif memory korelasyon bağlamını döner.
 def current() -> MemCtx:
     return CTX.get() or MemCtx()
 
 
+# Verilen alanlarla memory korelasyon bağlamını geçici olarak ayarlar.
 @contextmanager
 def bind(**kw):
     """Korelasyon bağlamı: verilen alanlar mevcut bağlamın üzerine yazılır (None olanlar korunur)."""
@@ -78,6 +80,7 @@ def bind(**kw):
         CTX.reset(token)
 
 
+# Blok içinde memory olayı üretimini kapatır.
 @contextmanager
 def suppressed():
     """Platformun kendi okumaları (Checkpoint Explorer, istatistik) agent memory olayı üretmez."""
@@ -88,11 +91,13 @@ def suppressed():
         SUPPRESS.reset(token)
 
 
+# Şu anki UTC zamanını döner.
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
 class MemoryEventPublisher:
+    # Kuyruğu, ayar önbelleğini ve sayaçları başlatır.
     def __init__(self, rt=None, sm=None):
         self.rt = rt
         self.sm = sm if sm is not None else getattr(rt, "sm", None)
@@ -105,11 +110,13 @@ class MemoryEventPublisher:
         self._task: asyncio.Task | None = None
 
     # ------------------------------------------------------------ ayar
+    # Memory observability'nin ayarlarda açık olup olmadığını döner.
     @property
     def enabled(self) -> bool:
         c = self.cfg
         return bool(c.get("memory_enabled", True)) and bool(c.get("memory_observability_enabled", True))
 
+    # Agent Memory ayarlarını süresi dolduysa veritabanından yeniler.
     async def refresh_cfg(self, force: bool = False) -> dict:
         if not force and time.monotonic() - self._cfg_at < CFG_TTL_S:
             return self.cfg
@@ -124,10 +131,12 @@ class MemoryEventPublisher:
             log.warning("memory ayarı okunamadı: %s", type(e).__name__)
         return self.cfg
 
+    # Ayar önbelleğini verilen değerle değiştirir.
     def set_cfg(self, cfg: dict) -> None:
         self.cfg, self._cfg_at = dict(cfg), time.monotonic()
 
     # ------------------------------------------------------------ yayın
+    # Memory olayını maskeleyip kuyruğa ekler; hiçbir koşulda hata yükseltmez.
     def publish(self, event_type: str, *, memory_id: str | None = None, memory_type: str | None = None,
                 namespace: str | None = None, status: str = "ok", duration_ms: float | None = None,
                 error: BaseException | dict | str | None = None, payload: Any = None,
@@ -170,6 +179,7 @@ class MemoryEventPublisher:
             log.warning("memory event üretilemedi tür=%s hata=%s", event_type, type(e).__name__)
             return None
 
+    # Retrieval pipeline kaydını yazılmak üzere kuyruğa ekler.
     def retrieval(self, row: dict, *, force: bool = False) -> None:
         if (SUPPRESS.get() and not force) or not (self.enabled or force):
             return
@@ -191,6 +201,7 @@ class MemoryEventPublisher:
             log.warning("retrieval kaydı üretilemedi hata=%s", type(e).__name__)
 
     # ------------------------------------------------------------ yazma
+    # Kuyruktaki olay ve retrieval kayıtlarını toplu olarak veritabanına yazar.
     async def flush(self) -> int:
         n = 0
         while True:
@@ -221,6 +232,7 @@ class MemoryEventPublisher:
                 log.warning("memory events: %d kayıt yazılamadı hata=%s", len(ev) + len(rv) + len(up),
                             type(e).__name__)
 
+    # Durdurulana kadar kuyruğu periyodik olarak boşaltır.
     async def _pump(self) -> None:
         assert self._stop is not None
         while not self._stop.is_set():
@@ -231,11 +243,13 @@ class MemoryEventPublisher:
             await self.refresh_cfg()
             await self.flush()
 
+    # Ayarları yükler ve arka plan yazma görevini başlatır.
     async def start(self) -> None:
         await self.refresh_cfg(force=True)
         self._stop = asyncio.Event()
         self._task = asyncio.get_running_loop().create_task(self._pump(), name="memory-events")
 
+    # Yazma görevini durdurur ve kalan olayları yazar.
     async def stop(self) -> None:
         if self._stop is not None:
             self._stop.set()
@@ -250,20 +264,24 @@ class MemoryEventPublisher:
 _PUB: MemoryEventPublisher | None = None
 
 
+# Süreç genelindeki memory event yayıncısını ayarlar.
 def install(pub: MemoryEventPublisher | None) -> None:
     global _PUB
     _PUB = pub
 
 
+# Aktif memory event yayıncısını döner.
 def publisher() -> MemoryEventPublisher | None:
     return _PUB
 
 
+# Aktif yayıncı varsa memory olayı yayınlar.
 def publish(event_type: str, **kw) -> uuid.UUID | None:
     p = _PUB
     return p.publish(event_type, **kw) if p is not None else None
 
 
+# Aktif yayıncının ayar önbelleğini döner.
 def cfg() -> dict:
     p = _PUB
     return p.cfg if p is not None else {}
@@ -272,11 +290,13 @@ def cfg() -> dict:
 class timer:
     """`with timer() as t: ...; t.ms`"""
 
+    # Süre ölçümünü başlatır.
     def __enter__(self):
         self._t = time.perf_counter()
         self.ms = 0.0
         return self
 
+    # Geçen süreyi milisaniye olarak kaydeder.
     def __exit__(self, *a):
         self.ms = (time.perf_counter() - self._t) * 1000
         return False

@@ -23,6 +23,7 @@ branch_labels = None
 depends_on = None
 
 
+# Oturum yönetimi için auth session tablosunu oluşturur.
 def upgrade() -> None:
     op.create_table(
         'auth_sessions',
@@ -47,6 +48,7 @@ def upgrade() -> None:
     op.create_index('ix_auth_login_failures_key_ts', 'auth_login_failures', ['key', 'ts'], schema='sre')
 
 
+# Auth session tablosunu kaldırır.
 def downgrade() -> None:
     op.drop_index('ix_auth_login_failures_key_ts', table_name='auth_login_failures', schema='sre')
     op.drop_table('auth_login_failures', schema='sre')

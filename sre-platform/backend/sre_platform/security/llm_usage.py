@@ -17,6 +17,7 @@ from . import audit
 log = logging.getLogger("sre.llm_usage")
 
 
+# Çalıştırma bütçesindeki LLM çağrı kayıtlarını llm_usage tablosuna yazar.
 async def persist(sm, *, run_id: str, trigger: str | None, investigation_id: uuid.UUID | None = None,
                   conversation_id: uuid.UUID | None = None, actor: str = "system:agent") -> dict | None:
     b = RUN_BUDGET.get()

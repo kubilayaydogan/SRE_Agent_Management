@@ -18,6 +18,7 @@ DESCRIPTIONS = {
 }
 
 
+# Agent yapılandırmasındaki uygulamaları applications tablosuna idempotent olarak yazar.
 async def sync_from_config(s: AsyncSession, cfg: dict) -> int:
     """Agent yapılandırmasındaki uygulamaları kaydeder (idempotent). Kaynak gerçek: airlab_agent defaults.yaml."""
     role_by_app = {v: k for k, v in cfg.get("db_role_to_app", {}).items()}
@@ -36,6 +37,7 @@ async def sync_from_config(s: AsyncSession, cfg: dict) -> int:
     return len(rows)
 
 
+# Uygulamaları türe göre listeler.
 async def list_(s: AsyncSession, kind: str | None = None) -> list[Application]:
     stmt = select(Application).order_by(Application.kind, Application.id)
     if kind:
@@ -43,6 +45,7 @@ async def list_(s: AsyncSession, kind: str | None = None) -> list[Application]:
     return list((await s.execute(stmt)).scalars())
 
 
+# Uygulamayı kimliğine göre getirir; yoksa NotFound yükseltir.
 async def get(s: AsyncSession, app_id: str) -> Application:
     a = await s.get(Application, app_id)
     if a is None:

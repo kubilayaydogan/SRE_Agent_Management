@@ -21,22 +21,26 @@ Range = Literal["1h", "24h", "7d", "30d"]
 Status = Literal["ok", "error", "context_limit", "retried", "cancelled"]
 
 
+# Kullanıcının kimliğini ve admin olup olmadığını döner.
 def _viewer(u: User) -> q.Viewer:
     return (str(u.id), getattr(u, "role", None) == Role.ADMIN)
 
 
+# Context window kullanımının genel özetini döner.
 @router.get("/overview")
 async def overview(range: Range = "24h", u: User = Depends(perm(P.OBSERVABILITY_READ)),
                    s: AsyncSession = Depends(db)) -> dict:
     return await q.overview(s, _viewer(u), range)
 
 
+# Context window filtre seçeneklerini döner.
 @router.get("/facets")
 async def facets(range: Range = "24h", u: User = Depends(perm(P.OBSERVABILITY_READ)),
                  s: AsyncSession = Depends(db)) -> dict:
     return await q.facets(s, _viewer(u), range)
 
 
+# LLM çağrılarını filtre, sıralama ve sayfalama ile listeler.
 @router.get("/calls")
 async def calls(range: Range = "24h", run_id: str | None = Query(None, max_length=160),
                 node: str | None = Query(None, max_length=64), model: str | None = Query(None, max_length=128),
@@ -47,6 +51,7 @@ async def calls(range: Range = "24h", run_id: str | None = Query(None, max_lengt
                          limit=limit, offset=offset)
 
 
+# Tek bir LLM çağrısının context window ayrıntısını döner.
 @router.get("/calls/{call_id}")
 async def call(call_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
     try:

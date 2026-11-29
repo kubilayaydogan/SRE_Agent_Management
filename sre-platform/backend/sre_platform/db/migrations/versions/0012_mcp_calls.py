@@ -24,6 +24,7 @@ depends_on = None
 T = 'agent_tool_executions'
 
 
+# MCP çağrı kaydı için gerekli kolon ve index'leri ekler.
 def upgrade() -> None:
     op.add_column(T, sa.Column('mcp_method', sa.String(32), nullable=True), schema='sre')
     op.add_column(T, sa.Column('connector', sa.String(64), nullable=True), schema='sre')
@@ -46,6 +47,7 @@ def upgrade() -> None:
     """)
 
 
+# MCP çağrı kaydı değişikliklerini geri alır.
 def downgrade() -> None:
     op.drop_index('ix_tools_mcp_created', T, schema='sre')
     for c in ('request_preview', 'attempts', 'http_status', 'outcome', 'connector', 'mcp_method'):

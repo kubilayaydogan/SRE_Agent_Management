@@ -4,8 +4,8 @@ import { streamRun } from "@/services/sse";
 import type { AgentEvent } from "@/types/api";
 import { initialRun, runReducer } from "./runReducer";
 
-/** Bir ajan çalıştırmasına (run_id) bağlanır; olayları reducer'a aktarır. Bileşen kaldırılınca yalnız BAĞLANTI
- *  kapanır — çalıştırma backend'de sürer ve sonuç kayıtlara yazılır. */
+/** Bir ajan run'ına (run_id) bağlanır; olayları reducer'a aktarır. Bileşen kaldırılınca yalnız BAĞLANTI
+ *  kapanır — run backend'de sürer ve sonuç kayıtlara yazılır. */
 export function useAgentRun(onEvent?: (e: AgentEvent) => void) {
   const [state, dispatch] = useReducer(runReducer, initialRun);
   const ctl = useRef<AbortController | null>(null);

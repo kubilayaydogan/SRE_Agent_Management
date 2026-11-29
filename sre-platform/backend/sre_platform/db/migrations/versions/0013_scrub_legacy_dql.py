@@ -30,6 +30,7 @@ _LIMIT = re.compile(r"\|\s*limit\s+(\d+)", re.I)
 BATCH = 500
 
 
+# Ham DQL'den kayda yazılabilir güvenli önizleme üretir.
 def preview(dql: str, key: str | None, connector: str | None, tool: str) -> dict:
     found = _TIME_RANGE.findall(dql)
     lim = _LIMIT.findall(dql)
@@ -43,6 +44,7 @@ def preview(dql: str, key: str | None, connector: str | None, tool: str) -> dict
             "dql_sha256": hashlib.sha256(dql.encode()).hexdigest()[:16], "omitted_params": [], "backfilled": True}
 
 
+# Eski kayıtlardaki ham DQL metinlerini güvenli şablonla değiştirir.
 def upgrade() -> None:
     bind = op.get_bind()
     sel = sa.text("""SELECT id, tool_arguments, request_preview, signal, connector, tool_name
@@ -65,5 +67,6 @@ def upgrade() -> None:
             bind.execute(upd, {"id": r["id"], "args": json.dumps(args), "prev": json.dumps(prev)})
 
 
+# Geri alınamaz; silinen ham DQL geri getirilmez.
 def downgrade() -> None:
     pass        # veri temizliği geri alınamaz; yapı değişmedi

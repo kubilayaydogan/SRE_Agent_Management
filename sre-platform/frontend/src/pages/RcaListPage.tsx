@@ -24,7 +24,7 @@ export default function RcaListPage() {
         ) : error ? (
           <ErrorState error={error} onRetry={() => refetch()} />
         ) : !data?.items.length ? (
-          <EmptyState title="RCA raporu yok" description="Tamamlanmış bir investigation'ın detayından veya incident ekranından 'RCA üret' ile oluşturulur." />
+          <EmptyState title="RCA raporu yok" description="Tamamlanmış bir incelemenin detayından veya incident ekranından 'RCA üret' ile oluşturulur." />
         ) : (
           <>
             <TableWrap fetching={isFetching}>

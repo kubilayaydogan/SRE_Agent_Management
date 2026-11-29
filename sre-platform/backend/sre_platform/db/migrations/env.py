@@ -10,6 +10,7 @@ from sre_platform.db.models import SCHEMA, Base
 config = context.config
 
 
+# Migration'ın bağlanacağı veritabanı URL'sini ayarlardan döner.
 def _url() -> str:
     url = config.attributes.get("url") or config.get_main_option("sqlalchemy.url")
     if not url:
@@ -18,6 +19,7 @@ def _url() -> str:
     return url
 
 
+# Autogenerate sırasında yalnız platform şemasındaki nesneleri dahil eder.
 def include_object(obj, name, type_, reflected, compare_to):
     schema = getattr(obj, "schema", None) or (getattr(obj, "table", None) is not None and obj.table.schema)
     if type_ == "table":
@@ -25,6 +27,7 @@ def include_object(obj, name, type_, reflected, compare_to):
     return True
 
 
+# Veritabanına bağlanır ve migration'ları transaction içinde çalıştırır.
 def run_migrations_online() -> None:
     engine = create_engine(_url(), poolclass=pool.NullPool,
                            connect_args={"application_name": "sre-migrate", "connect_timeout": 10,

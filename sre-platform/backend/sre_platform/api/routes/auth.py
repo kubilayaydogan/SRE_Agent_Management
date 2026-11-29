@@ -26,10 +26,12 @@ from ..schemas import (In, LoginIn, PageOut, PasswordChangeIn, SessionOut, Token
 router = APIRouter(tags=["auth"])
 
 
+# İstekten platform ayarlarını döner.
 def _ps(request: Request):
     return request.app.state.rt.ps
 
 
+# Kullanıcı adı ve parolayı doğrular, throttle uygular ve oturum token'ı döner.
 @router.post("/auth/login", response_model=TokenOut)
 async def login(body: LoginIn, request: Request, s: AsyncSession = Depends(db)):
     ps, sm = _ps(request), request.app.state.rt.sm
@@ -56,6 +58,7 @@ async def login(body: LoginIn, request: Request, s: AsyncSession = Depends(db)):
     return TokenOut(access_token=tok, expires_at=exp, user=UserOut.model_validate(u))
 
 
+# Geçerli oturumu kapatır.
 @router.post("/auth/logout", status_code=204)
 async def logout(request: Request, u: User = Depends(current_user), s: AsyncSession = Depends(db)):
     sid = request.state.session_id
@@ -64,11 +67,13 @@ async def logout(request: Request, u: User = Depends(current_user), s: AsyncSess
     return Response(status_code=204)
 
 
+# Oturumdaki kullanıcının bilgisini döner.
 @router.get("/auth/me", response_model=UserOut)
 async def me(u: User = Depends(current_user)):
     return u
 
 
+# Oturumdaki kullanıcının rolünü ve permission'larını döner.
 @router.get("/auth/permissions")
 async def my_permissions(u: User = Depends(current_user)):
     """Oturumdaki kullanıcının permission'ları (arayüz düğmeleri için; yetki kararı her zaman sunucudadır)."""
@@ -76,6 +81,7 @@ async def my_permissions(u: User = Depends(current_user)):
     return {"role": u.role.value, "permissions": sorted(p.value for p in ROLE_PERMISSIONS.get(u.role, ()))}
 
 
+# Kullanıcının bu oturum dışındaki tüm oturumlarını kapatır.
 @router.post("/auth/sessions/revoke-others")
 async def revoke_other_sessions(request: Request, u: User = Depends(current_user), s: AsyncSession = Depends(db)):
     """Bu oturum dışındaki tüm oturumlarımı kapat (ör. başka bir cihazda açık kalan oturum)."""
@@ -85,6 +91,7 @@ async def revoke_other_sessions(request: Request, u: User = Depends(current_user
     return {"revoked": n}
 
 
+# Mevcut parolayı doğrulayıp parolayı değiştirir ve diğer oturumları iptal eder.
 @router.post("/auth/password", status_code=204)
 async def change_password(body: PasswordChangeIn, request: Request, u: User = Depends(current_user),
                           s: AsyncSession = Depends(db)):
@@ -102,21 +109,25 @@ async def change_password(body: PasswordChangeIn, request: Request, u: User = De
     return Response(status_code=204)
 
 
+# Oturum kimliğinin kısaltılmış halini döner.
 def _short(sid: str | None) -> str | None:
     return f"{sid[:8]}…" if sid else None
 
 
+# Oturum kaydını API yanıt modeline çevirir.
 def _session_out(r: AuthSession, current: str | None) -> SessionOut:
     # Oturum kimliğinin tamamı bearer token'ın parçası değildir ama yine de yalnız sahibine/admin'e gösterilir.
     return SessionOut(id=r.id, created_at=r.created_at, last_seen_at=r.last_seen_at, expires_at=r.expires_at,
                       ip=r.ip, user_agent=r.user_agent, current=r.id == current)
 
 
+# Kullanıcının aktif oturumlarını listeler.
 @router.get("/auth/sessions", response_model=list[SessionOut])
 async def my_sessions(request: Request, u: User = Depends(current_user), s: AsyncSession = Depends(db)):
     return [_session_out(r, request.state.session_id) for r in await sessions.list_active(s, u.id)]
 
 
+# Belirli bir oturumu kapatır.
 @router.delete("/auth/sessions/{sid}", status_code=204)
 async def revoke_session(sid: str, request: Request, u: User = Depends(current_user), s: AsyncSession = Depends(db)):
     from ...db.models import Role
@@ -129,12 +140,14 @@ async def revoke_session(sid: str, request: Request, u: User = Depends(current_u
 
 
 # ---------------------------------------------------------------- kullanıcı yönetimi (admin)
+# Kullanıcıları sayfalı listeler.
 @router.get("/users", response_model=PageOut[UserOut])
 async def list_users(page: int = 1, size: int = 50, sort: str | None = None, _: User = Depends(perm(P.USER_MANAGE)),
                      s: AsyncSession = Depends(db)):
     return page_of(await users.list_(s, page, size, sort), UserOut)
 
 
+# Yeni kullanıcı oluşturur ve audit'e yazar.
 @router.post("/users", response_model=UserOut, status_code=201)
 async def create_user(body: UserCreateIn, me_: User = Depends(perm(P.USER_MANAGE)), s: AsyncSession = Depends(db)):
     u = await users.create(s, body.username, body.display_name, body.role, body.password)
@@ -143,12 +156,14 @@ async def create_user(body: UserCreateIn, me_: User = Depends(perm(P.USER_MANAGE
     return u
 
 
+# Bir kullanıcının aktif oturumlarını listeler.
 @router.get("/users/{user_id}/sessions", response_model=list[SessionOut])
 async def user_sessions(user_id: uuid.UUID, _: User = Depends(perm(P.USER_MANAGE)), s: AsyncSession = Depends(db)):
     await users.get(s, user_id)
     return [_session_out(r, None) for r in await sessions.list_active(s, user_id)]
 
 
+# Bir kullanıcının tüm oturumlarını kapatır.
 @router.post("/users/{user_id}/sessions/revoke")
 async def revoke_user_sessions(user_id: uuid.UUID, request: Request, me_: User = Depends(perm(P.USER_MANAGE)),
                                s: AsyncSession = Depends(db)):
@@ -161,6 +176,7 @@ async def revoke_user_sessions(user_id: uuid.UUID, request: Request, me_: User =
     return {"revoked": n}
 
 
+# Kullanıcının rolünü, durumunu ya da parolasını günceller.
 @router.patch("/users/{user_id}", response_model=UserOut)
 async def update_user(user_id: uuid.UUID, body: UserUpdateIn, me_: User = Depends(perm(P.USER_MANAGE)),
                       s: AsyncSession = Depends(db)):
@@ -195,6 +211,7 @@ class ApiKeyCreateIn(In):
     days: int = Field(90, ge=1, le=api_keys.MAX_DAYS)
 
 
+# API key'leri sahipleriyle birlikte listeler.
 @router.get("/api-keys")
 async def list_api_keys(include_inactive: bool = False, _: User = Depends(perm(P.USER_MANAGE)),
                         s: AsyncSession = Depends(db)):
@@ -205,6 +222,7 @@ async def list_api_keys(include_inactive: bool = False, _: User = Depends(perm(P
     return {"items": rows, "allowed_scopes": [p.value for p in api_keys.ALLOWED_SCOPES], "max_days": api_keys.MAX_DAYS}
 
 
+# Yeni API key oluşturur; düz anahtar yalnız bu yanıtta döner.
 @router.post("/api-keys", status_code=201)
 async def create_api_key(body: ApiKeyCreateIn, request: Request, me_: User = Depends(perm(P.USER_MANAGE)),
                          s: AsyncSession = Depends(db)):
@@ -218,6 +236,7 @@ async def create_api_key(body: ApiKeyCreateIn, request: Request, me_: User = Dep
     return {**api_keys.out(k, me_.username), "token": token}
 
 
+# API key'i iptal eder.
 @router.delete("/api-keys/{key_id}")
 async def revoke_api_key(key_id: uuid.UUID, me_: User = Depends(perm(P.USER_MANAGE)), s: AsyncSession = Depends(db)):
     k = await api_keys.revoke(s, key_id, "admin_revoke")

@@ -16,12 +16,14 @@ branch_labels = None
 depends_on = None
 
 
+# Secret yaşam döngüsü (rotation, süre) kolonlarını ekler.
 def upgrade() -> None:
     op.add_column('secrets', sa.Column('expires_at', sa.DateTime(timezone=True)), schema='sre')
     op.add_column('secrets', sa.Column('rotation_days', sa.Integer, server_default=sa.text('90')), schema='sre')
     op.add_column('secrets', sa.Column('description', sa.String(256)), schema='sre')
 
 
+# Secret yaşam döngüsü kolonlarını kaldırır.
 def downgrade() -> None:
     for c in ('description', 'rotation_days', 'expires_at'):
         op.drop_column('secrets', c, schema='sre')

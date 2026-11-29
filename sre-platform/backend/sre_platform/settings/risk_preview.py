@@ -34,6 +34,7 @@ FIXTURES: list[dict[str, Any]] = [
 ]
 
 
+# Temel yapılandırmaya taslak risk ayarlarını uygular.
 def _cfg(base_cfg: dict, risk: dict) -> dict:
     cfg = copy.deepcopy(base_cfg)
     cfg["score"].update(weights=dict(risk["weights"]), bands=dict(risk["bands"]),
@@ -42,6 +43,7 @@ def _cfg(base_cfg: dict, risk: dict) -> dict:
     return cfg
 
 
+# Sabit test senaryolarını verilen risk ayarlarıyla skorlar.
 def score(base_cfg: dict, risk: dict) -> list[dict]:
     cfg = _cfg(base_cfg, risk)
     host = cfg["hosts"]["app"]
@@ -57,6 +59,7 @@ def score(base_cfg: dict, risk: dict) -> list[dict]:
     return out
 
 
+# Geçerli ve taslak risk ayarlarının senaryo skorlarını karşılaştırır.
 def preview(base_cfg: dict, current: dict, draft: dict) -> dict:
     cur, new = score(base_cfg, current), score(base_cfg, draft)
     rows = []

@@ -27,6 +27,7 @@ INTERRUPTED = ("Çalıştırma yarıda kesildi (süreç yeniden başlatıldı ya
                "yeniden çalıştırabilirsiniz.")
 
 
+# Süre sınırını aşmış çalışıyor durumundaki kayıtları kapatır.
 async def close_interrupted(s: AsyncSession, *, run_timeout_s: int, lease_s: int,
                             now: datetime | None = None) -> dict[str, int]:
     """Süre sınırını aşmış 'çalışıyor' kayıtlarını kapatır. Dönüş: tür başına kapatılan kayıt sayısı."""

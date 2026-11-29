@@ -35,6 +35,7 @@ log = logging.getLogger("sre.settings")
 class SettingsConflict(Exception):
     """Revizyon uyuşmazlığı (başka biri kaydetti)."""
 
+    # Güncel revizyon numarasını saklar.
     def __init__(self, current: int):
         super().__init__(f"ayarlar başka bir kullanıcı tarafından değiştirildi (güncel revizyon {current}); "
                          f"sayfayı yenileyip tekrar deneyin")
@@ -42,20 +43,24 @@ class SettingsConflict(Exception):
 
 
 class SettingsInvalid(Exception):
+    # Hata mesajını ve ayrıntıları saklar.
     def __init__(self, message: str, details: list[dict] | None = None):
         super().__init__(message)
         self.details = details or []
 
 
 # ------------------------------------------------------------------------------------------------ bootstrap
+# Agent paketindeki defaults.yaml dosyasını okur.
 def _packaged_defaults() -> dict:
     return yaml.safe_load(resources.files("airlab_agent").joinpath("defaults.yaml").read_text(encoding="utf-8"))
 
 
+# Ortam değişkeninin tanımlı ve dolu olup olmadığını döner.
 def _env_set(name: str | None) -> bool:
     return bool(name) and os.getenv(name) not in (None, "")
 
 
+# Ortam ve uygulama varsayılanlarından başlangıç değerlerini ve alan kaynaklarını üretir.
 def bootstrap(rt) -> tuple[dict[str, dict], dict[str, dict[str, str]]]:
     """Ortam + uygulama varsayılanlarından değerler ve alan kaynakları ("env" | "default")."""
     ps, ag, cfg = rt.ps, rt.agent, rt.agent.cfg
@@ -127,6 +132,7 @@ def bootstrap(rt) -> tuple[dict[str, dict], dict[str, dict[str, str]]]:
     return vals, sources
 
 
+# SRE_SETTINGS_LOCKS ile kilitlenen, arayüzden değiştirilemeyen alanları döner.
 def locks() -> dict[str, dict[str, Any]]:
     """SRE_SETTINGS_LOCKS: 'bölüm.alan=JSON;…' — deployment'ın zorladığı, arayüzden değiştirilemeyen değerler."""
     out: dict[str, dict[str, Any]] = {}
@@ -147,14 +153,17 @@ def locks() -> dict[str, dict[str, Any]]:
 
 
 # ------------------------------------------------------------------------------------------------ okuma
+# Kayıtlı ayar bölümlerini bölüm adına göre sözlük olarak yükler.
 async def load_rows(s: AsyncSession) -> dict[str, SettingsSection]:
     return {r.section: r for r in (await s.execute(select(SettingsSection))).scalars()}
 
 
+# Başlangıç, kayıtlı ve kilitli değerleri öncelik sırasıyla birleştirir.
 def _merge(boot: dict, over: dict, lock: dict) -> dict:
     return {**boot, **over, **lock}
 
 
+# Bölüm verisini şemasına göre doğrular.
 def _validate(section: str, data: dict):
     try:
         return SECTIONS[section].model_validate(data)
@@ -165,6 +174,7 @@ def _validate(section: str, data: dict):
         raise SettingsInvalid(msg, details) from None
 
 
+# Yüklenmiş satırlardan tüm bölümlerin etkili değerlerini hesaplar.
 def effective_from(rt, rows: dict[str, SettingsSection]) -> dict[str, dict]:
     """Tüm bölümlerin etkili değerleri. Kaydı bozuk bir bölüm (ör. elle düzenlenmiş) bootstrap'a döner."""
     boot, _ = bootstrap(rt)
@@ -183,10 +193,12 @@ def effective_from(rt, rows: dict[str, SettingsSection]) -> dict[str, dict]:
     return out
 
 
+# Tüm bölümlerin etkili değerlerini veritabanından yükleyerek döner.
 async def effective(rt, s: AsyncSession) -> dict[str, dict]:
     return effective_from(rt, await load_rows(s))
 
 
+# Bölümün değerlerini, kaynaklarını, kilitlerini ve alan metadata'sını döner.
 def view(rt, section: str, rows: dict[str, SettingsSection]) -> dict:
     boot, sources = bootstrap(rt)
     lk = locks().get(section, {})
@@ -209,6 +221,7 @@ def view(rt, section: str, rows: dict[str, SettingsSection]) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ yazma
+# Settings değişikliğini ortak güvenlik audit'ine yazar.
 async def audit(s: AsyncSession, *, actor: str, action: str, section: str, target: str | None = None,
                 revision: int | None = None, before: dict | None = None, after: dict | None = None,
                 result: str = "ok", detail: str | None = None, **kw) -> None:
@@ -218,11 +231,13 @@ async def audit(s: AsyncSession, *, actor: str, action: str, section: str, targe
                            before=before, after=after, result=result, detail=detail, **kw)
 
 
+# İki sözlük arasında değişen alanların önceki ve yeni değerlerini döner.
 def _diff(a: dict, b: dict) -> tuple[dict, dict]:
     keys = [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
     return {k: a.get(k) for k in keys}, {k: b.get(k) for k in keys}
 
 
+# Bölümü revizyon kontrolü ve doğrulamayla atomik olarak günceller.
 async def update(rt, s: AsyncSession, section: str, *, revision: int, values: dict | None = None,
                  reset: list[str] | None = None, actor: str, note: str | None = None, check=None,
                  action: str = "update") -> dict:
@@ -278,6 +293,7 @@ async def update(rt, s: AsyncSession, section: str, *, revision: int, values: di
     return view(rt, section, rows)
 
 
+# Bölümün revizyon geçmişini döner.
 async def revisions(s: AsyncSession, section: str, limit: int = 50) -> list[dict]:
     q = (select(SettingsRevision).where(SettingsRevision.section == section)
          .order_by(SettingsRevision.revision.desc()).limit(limit))
@@ -285,6 +301,7 @@ async def revisions(s: AsyncSession, section: str, limit: int = 50) -> list[dict
              "created_at": r.created_at.isoformat()} for r in (await s.execute(q)).scalars()]
 
 
+# Eski revizyonun verisini yeni bir revizyon olarak uygular.
 async def rollback(rt, s: AsyncSession, section: str, *, to_revision: int, revision: int, actor: str,
                    check=None) -> dict:
     """Eski revizyonun verisini yeni revizyon olarak uygular (geçmiş değişmez). Secret'lar geri getirilmez."""

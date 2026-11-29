@@ -18,6 +18,7 @@ branch_labels = None
 depends_on = None
 
 
+# Platform run'ı ile LangSmith trace'ini eşleyen trace_links tablosunu oluşturur.
 def upgrade() -> None:
     op.create_table(
         'trace_links',
@@ -44,5 +45,6 @@ def upgrade() -> None:
     op.create_index('ix_trace_links_created', 'trace_links', ['created_at'], schema='sre')
 
 
+# trace_links tablosunu kaldırır.
 def downgrade() -> None:
     op.drop_table('trace_links', schema='sre')

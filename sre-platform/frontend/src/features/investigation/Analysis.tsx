@@ -441,8 +441,8 @@ function Timeline({ inv }: { inv: InvestigationDetail }) {
     { at: base?.start ?? inv.baseline_start, label: "Önceki dönem başlar", detail: base || inv.baseline_end ? `→ ${fmtTime(base?.end ?? inv.baseline_end, false)}` : undefined, tone: "muted" },
     { at: win?.start ?? inv.window_start, label: "İncelenen zaman aralığı başlar", detail: `→ ${fmtTime(win?.end ?? inv.window_end, false)}`, tone: "ink" },
     ...Object.entries(r.impacted ?? {}).map(([a, v]): Item => ({ at: null, label: `${a.replace(/-service$/, "")} etkilendi`, detail: (v.reasons ?? []).join("; "), tone: "warn" })),
-    { at: inv.started_at ?? inv.created_at, label: "Investigation başladı", tone: "muted" },
-    { at: inv.completed_at, label: inv.status === "FAILED" ? "Investigation başarısız" : "Investigation tamamlandı", detail: inv.duration_ms != null ? fmtDuration(inv.duration_ms) : undefined, tone: "muted" },
+    { at: inv.started_at ?? inv.created_at, label: "İnceleme başladı", tone: "muted" },
+    { at: inv.completed_at, label: inv.status === "FAILED" ? "İnceleme başarısız" : "İnceleme tamamlandı", detail: inv.duration_ms != null ? fmtDuration(inv.duration_ms) : undefined, tone: "muted" },
   ];
   const items = all.filter((x) => x.at || x.tone === "warn");
   return (

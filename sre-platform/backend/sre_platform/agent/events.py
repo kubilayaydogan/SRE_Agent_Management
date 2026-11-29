@@ -38,9 +38,11 @@ NODE_MESSAGE = {"plan": "Analiz penceresi ve karşılaştırma (baseline) pencer
 
 
 class Emitter(Protocol):
+    # Bir agent olayını yayınlayan protokol imzası.
     async def __call__(self, type_: EventType, data: dict[str, Any]) -> None: ...
 
 
+# Tür, zaman damgası ve veriyle olay sözlüğü oluşturur.
 def event(type_: EventType, data: dict[str, Any]) -> dict[str, Any]:
     return {"type": type_, "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "data": data}
 
@@ -48,11 +50,14 @@ def event(type_: EventType, data: dict[str, Any]) -> dict[str, Any]:
 class ListEmitter:
     """Testler için olay toplayıcı."""
 
+    # Boş olay listesini başlatır.
     def __init__(self):
         self.events: list[dict] = []
 
+    # Olayı listeye ekler.
     async def __call__(self, type_, data):
         self.events.append(event(type_, data))
 
+    # Toplanan olayların türlerini sırayla döner.
     def types(self) -> list[str]:
         return [e["type"] for e in self.events]

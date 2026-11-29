@@ -23,6 +23,7 @@ RANGES = {"1h": timedelta(hours=1), "24h": timedelta(hours=24), "7d": timedelta(
 Viewer = tuple[str | None, bool]            # (user_id, admin mi)
 
 
+# Kullanıcının görebileceği middleware kayıtlarını sınırlayan filtreyi üretir.
 def visible(viewer: Viewer):
     """Sohbet turu (chat_turn) kayıtları yalnız sahibine görünür (admin hepsini görür) — Agent Trace ile aynı kural."""
     uid, admin = viewer
@@ -31,18 +32,22 @@ def visible(viewer: Viewer):
     return or_(E.run_kind.is_(None), E.run_kind != "chat_turn", E.user_id == uid)
 
 
+# Aralık anahtarını başlangıç zamanına çevirir.
 def since_of(rng: str | None) -> datetime:
     return datetime.now(timezone.utc) - RANGES.get(rng or "24h", RANGES["24h"])
 
 
+# Kolonun verilen yüzdelik değerini hesaplayan SQL ifadesini üretir.
 def _pct(col, p: float):
     return func.percentile_cont(p).within_group(cast(col, Float))
 
 
+# Değeri üç ondalıklı float'a çevirir.
 def _f(v):
     return round(float(v), 3) if v is not None else None
 
 
+# Yürütme kaydını API sözlüğüne çevirir.
 def view(r: E, *, full: bool = False) -> dict:
     out = {"execution_id": str(r.id), "run_id": r.run_id, "run_kind": r.run_kind, "thread_id": r.thread_id,
            "trace_id": r.trace_id, "span_id": None,
@@ -64,6 +69,7 @@ def view(r: E, *, full: bool = False) -> dict:
     return out
 
 
+# Middleware yürütmelerinin özet sayılarını ve overhead sürelerini hesaplar.
 async def overview(s: AsyncSession, rng: str | None) -> dict:
     since = since_of(rng)
     cfg = await service.load(s)
@@ -98,6 +104,7 @@ async def overview(s: AsyncSession, rng: str | None) -> dict:
             "trend": trend, "trend_bucket": bucket, "by_hook": by_hook}
 
 
+# Middleware başına yürütme, block, hata ve overhead istatistiklerini hesaplar.
 async def _stats(s: AsyncSession, since: datetime) -> dict[str, dict]:
     q = select(E.middleware, func.count(), func.count().filter(E.decision == "block"),
                func.count().filter(E.result == "error"), func.count().filter(E.decision == "modify"),
@@ -107,6 +114,7 @@ async def _stats(s: AsyncSession, since: datetime) -> dict[str, dict]:
                 "overhead_p95_ms": _f(p95)} for n, c, bl, er, mo, p50, p95 in (await s.execute(q)).all()}
 
 
+# Her middleware'in en son yürütme kaydını döner.
 async def _last(s: AsyncSession) -> dict[str, dict]:
     sub = select(E.middleware, func.max(E.started_at).label("m")).where(E.entry_type == "middleware") \
         .group_by(E.middleware).subquery()
@@ -116,6 +124,7 @@ async def _last(s: AsyncSession) -> dict[str, dict]:
                            "reason": r.reason, "execution_id": str(r.id)} for r in rows}
 
 
+# Kayıtlı middleware'leri tanım, yapılandırma ve istatistikleriyle listeler.
 async def catalog(s: AsyncSession, rng: str | None = "24h") -> list[dict]:
     cfg = await service.load(s)
     stats, last = await _stats(s, since_of(rng)), await _last(s)
@@ -132,11 +141,13 @@ async def catalog(s: AsyncSession, rng: str | None = "24h") -> list[dict]:
     return out
 
 
+# Kapsam sözlüğünü okunabilir etikete çevirir.
 def _scope_label(scope: dict) -> str:
     parts = [f"{k}: {', '.join(v)}" for k, v in (scope or {}).items() if v]
     return "; ".join(parts) if parts else "global"
 
 
+# Tek bir middleware'in tanımını, sürümlerini ve son yürütmelerini döner.
 async def detail(s: AsyncSession, name: str, viewer: Viewer, rng: str | None = "24h") -> dict:
     cat = {c["name"]: c for c in await catalog(s, rng)}
     if name not in cat:
@@ -157,6 +168,7 @@ async def detail(s: AsyncSession, name: str, viewer: Viewer, rng: str | None = "
             "hook_stats": hooks, "recent": recent}
 
 
+# Yürütme kayıtlarını filtre ve sayfalama ile listeler.
 async def executions(s: AsyncSession, viewer: Viewer, *, rng: str | None = "24h", middleware: str | None = None,
                      hook: str | None = None, decision: str | None = None, result: str | None = None,
                      run_id: str | None = None, target: str | None = None, tool_call_id: str | None = None,
@@ -173,6 +185,7 @@ async def executions(s: AsyncSession, viewer: Viewer, *, rng: str | None = "24h"
     return {"total": total, "items": [view(r) for r in rows], "limit": limit, "offset": offset}
 
 
+# Tek bir yürütme kaydını bağlantılarıyla döner.
 async def execution(s: AsyncSession, eid, viewer: Viewer) -> dict:
     r = (await s.execute(select(E).where(E.id == eid, visible(viewer)))).scalar_one_or_none()
     if r is None:
@@ -184,6 +197,7 @@ async def execution(s: AsyncSession, eid, viewer: Viewer) -> dict:
     return out
 
 
+# Yürütme kaydının Agent Trace, timeline ve MCP çağrısı bağlantılarını üretir.
 def _links(r: E) -> dict:
     return {"agent_trace": f"/agent-trace/{r.run_id}" if r.run_id else None,
             "timeline": f"/agent-middleware?tab=timeline&run={r.run_id}" if r.run_id else None,
@@ -191,6 +205,7 @@ def _links(r: E) -> dict:
             "llm_monitoring": "/llm" if r.target_kind == "model" else None}
 
 
+# Middleware kaydı olan çalıştırmaları listeler.
 async def runs(s: AsyncSession, viewer: Viewer, rng: str | None = "24h", limit: int = 50, offset: int = 0,
                kind: str | None = None) -> dict:
     conds = [E.entry_type == "agent", E.started_at >= since_of(rng), visible(viewer)]
@@ -217,6 +232,7 @@ async def runs(s: AsyncSession, viewer: Viewer, rng: str | None = "24h", limit: 
     return {"total": total, "items": items}
 
 
+# Bir çalıştırmanın yürütmelerini gerçek sırasıyla parent/child ağacı olarak döner.
 async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
     """Gerçek yürütme sırası: `sequence` (run içi monoton sayaç) + parent/child ağacı. Zaman damgasına göre sıralanmaz.
     Paralel tool çağrıları aynı parent (run kökü) altında kardeş zarflardır; iç içe wrapper'lar depth ile görünür."""
@@ -233,6 +249,7 @@ async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
         else:
             roots.append(n)
 
+    # Ağaç düğümlerini sıra numarasına göre özyinelemeli sıralar.
     def sort(ns):
         ns.sort(key=lambda x: x["sequence"])
         for x in ns:
@@ -251,6 +268,7 @@ async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
             "ordering": "sequence + parent_execution_id (zaman damgası değil)"}
 
 
+# Zaman aralığı örtüşen (eşzamanlı çalışan) tool çağrılarını gruplar.
 def _parallel_groups(rows: list[E]) -> list[list[str]]:
     """Zaman aralığı örtüşen tool zarfları (gerçekten eşzamanlı çalışanlar). Yalnız bilgi amaçlıdır."""
     calls = sorted([r for r in rows if r.entry_type == "call" and r.target_kind == "tool" and r.ended_at],
@@ -269,6 +287,7 @@ def _parallel_groups(rows: list[E]) -> list[list[str]]:
     return groups
 
 
+# Saklama süresi dolan yürütme kayıtlarını siler.
 async def retention(s: AsyncSession, days: int) -> int:
     from sqlalchemy import delete
     cutoff = datetime.now(timezone.utc) - timedelta(days=max(int(days), 1))

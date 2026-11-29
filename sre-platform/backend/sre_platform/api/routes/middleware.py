@@ -31,6 +31,7 @@ router = APIRouter(prefix="/middleware", tags=["agent-middleware"])
 Range = Literal["1h", "24h", "7d", "30d"]
 
 
+# Kullanıcının kimliğini ve admin olup olmadığını döner.
 def _viewer(u: User) -> q.Viewer:
     from ...db.models import Role
     return (str(u.id), getattr(u, "role", None) == Role.ADMIN)
@@ -78,12 +79,14 @@ class DryRunIn(BaseModel):
     state: dict[str, int] | None = None
 
 
+# Agent Middleware yürütmelerinin genel özetini döner.
 @router.get("/overview")
 async def overview(range: Range = "24h", _: User = Depends(perm(P.OBSERVABILITY_READ)),
                    s: AsyncSession = Depends(db)) -> dict:
     return await q.overview(s, range)
 
 
+# Desteklenen ve desteklenmeyen hook'ları açıklamalarıyla listeler.
 @router.get("/hooks")
 async def hooks(_: User = Depends(perm(P.OBSERVABILITY_READ))) -> dict:
     return {"hooks": [{"hook": h, **mw.HOOK_INFO[h]} for h in mw.HOOKS],
@@ -94,6 +97,7 @@ async def hooks(_: User = Depends(perm(P.OBSERVABILITY_READ))) -> dict:
             "framework": "özel LangGraph StateGraph (create_agent kullanılmıyor); hook'lar adapter ile bağlı"}
 
 
+# Etkili Agent Middleware ayarlarını döner.
 @router.get("/settings")
 async def mw_settings(request: Request, _: User = Depends(perm(P.OBSERVABILITY_READ)),
                       s: AsyncSession = Depends(db)) -> dict:
@@ -101,18 +105,21 @@ async def mw_settings(request: Request, _: User = Depends(perm(P.OBSERVABILITY_R
     return {**mw.DEFAULT_SETTINGS, **eff}
 
 
+# Kayıtlı middleware'leri yapılandırma ve kullanım özetiyle listeler.
 @router.get("/catalog")
 async def catalog(range: Range = "24h", u: User = Depends(perm(P.OBSERVABILITY_READ)),
                   s: AsyncSession = Depends(db)) -> dict:
     return {"items": await q.catalog(s, range), "can_manage": has(u.role, P.MIDDLEWARE_MANAGE)}
 
 
+# Tek bir middleware'in tanımını, yapılandırmasını ve son yürütmelerini döner.
 @router.get("/catalog/{name}")
 async def detail(name: str, range: Range = "24h", u: User = Depends(perm(P.OBSERVABILITY_READ)),
                  s: AsyncSession = Depends(db)) -> dict:
     return {**await q.detail(s, name, _viewer(u), range), "can_manage": has(u.role, P.MIDDLEWARE_MANAGE)}
 
 
+# Middleware yapılandırmasını sürüm kontrolüyle günceller.
 @router.patch("/catalog/{name}")
 async def update(name: str, body: ConfigPatch, u: User = Depends(perm(P.MIDDLEWARE_MANAGE)),
                  s: AsyncSession = Depends(db)) -> dict:
@@ -120,6 +127,7 @@ async def update(name: str, body: ConfigPatch, u: User = Depends(perm(P.MIDDLEWA
     return await service.update(s, name, version=body.version, values=values, actor=u.username, note=body.note)
 
 
+# Middleware'lerin çalışma sırasını değiştirir.
 @router.post("/reorder")
 async def reorder(body: ReorderIn, u: User = Depends(perm(P.MIDDLEWARE_MANAGE)),
                   s: AsyncSession = Depends(db)) -> dict:
@@ -127,6 +135,7 @@ async def reorder(body: ReorderIn, u: User = Depends(perm(P.MIDDLEWARE_MANAGE)),
     return {"items": [{"name": n, "order": c["order"], "version": c["version"]} for n, c in out.items()]}
 
 
+# Bir middleware'i sentetik girdiyle, gerçek çağrı yapmadan dener.
 @router.post("/dry-run")
 async def dry_run(body: DryRunIn, _: User = Depends(perm(P.OBSERVABILITY_READ))) -> dict:
     if body.name not in mw.REGISTRY:
@@ -142,6 +151,7 @@ async def dry_run(body: DryRunIn, _: User = Depends(perm(P.OBSERVABILITY_READ)))
     return redact(out, "trace")
 
 
+# Middleware yürütme kayıtlarını filtreleyerek listeler.
 @router.get("/executions")
 async def executions(range: Range = "24h", middleware: str | None = Query(None, max_length=64),
                      hook: str | None = Query(None, max_length=32), decision: str | None = Query(None, max_length=16),
@@ -156,12 +166,14 @@ async def executions(range: Range = "24h", middleware: str | None = Query(None, 
                               entry_type=None if entry_type == "all" else entry_type, limit=limit, offset=offset)
 
 
+# Tek bir yürütme kaydının ayrıntısını döner.
 @router.get("/executions/{eid}")
 async def execution(eid: uuid.UUID, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                     s: AsyncSession = Depends(db)) -> dict:
     return await q.execution(s, eid, _viewer(u))
 
 
+# Middleware kaydı olan çalıştırmaları listeler.
 @router.get("/runs")
 async def runs(range: Range = "24h", kind: str | None = Query(None, max_length=16),
                limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
@@ -169,6 +181,7 @@ async def runs(range: Range = "24h", kind: str | None = Query(None, max_length=1
     return await q.runs(s, _viewer(u), range, limit, offset, kind)
 
 
+# Bir çalıştırmanın middleware zaman çizelgesini döner.
 @router.get("/runs/{run_id}/timeline")
 async def timeline(run_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
     return await q.timeline(s, run_id[:160], _viewer(u))

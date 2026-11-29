@@ -59,15 +59,18 @@ _NOT_ACTIVE = """ AND NOT EXISTS (SELECT 1 FROM sre.investigations i WHERE i.run
     AND i.status::text IN ('PENDING', 'RUNNING'))"""
 
 
+# Kural için saklama sınırı tarihini hesaplar.
 def _cut(now: datetime, spec: Any, ret: dict) -> datetime:
     return now - (spec if isinstance(spec, timedelta) else timedelta(days=int(ret[spec])))
 
 
+# Saklama süresi dolan thread kimliklerini listeler.
 async def _threads(s: AsyncSession, cut: datetime, cond: str) -> list[str]:
     q = f"SELECT t.thread_id FROM ({_THREADS}) t WHERE true{cond} LIMIT {MAX_THREADS_PER_RUN}"
     return [r[0] for r in await s.execute(text(q), {"cut": cut})]
 
 
+# Retention'da silinecek kayıtları tablo bazında sayar; silmez.
 async def plan(s: AsyncSession, ret: dict, now: datetime | None = None) -> dict[str, Any]:
     """Silinecekleri SAYAR (silmez). Önizleme ve audit için."""
     now = now or datetime.now(timezone.utc)
@@ -92,6 +95,7 @@ async def plan(s: AsyncSession, ret: dict, now: datetime | None = None) -> dict[
     return out
 
 
+# Retention planını uygular ve silinen kayıt sayılarını döner.
 async def purge(s: AsyncSession, ret: dict, now: datetime | None = None) -> dict[str, Any]:
     """Planı uygular (çağıranın transaction'ında). Sayıları döner."""
     now = now or datetime.now(timezone.utc)
@@ -113,5 +117,6 @@ async def purge(s: AsyncSession, ret: dict, now: datetime | None = None) -> dict
     return out
 
 
+# Plan sözlüğünden iç alanları çıkarır.
 def public(p: dict) -> dict:
     return {k: v for k, v in p.items() if not k.startswith("_")}

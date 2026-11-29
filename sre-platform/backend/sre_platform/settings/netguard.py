@@ -26,6 +26,7 @@ class UnsafeUrl(UserError):
     pass
 
 
+# Giden bağlantı allowlist'ini host, suffix ve ağ listelerine ayrıştırır.
 def _allowlist() -> tuple[set[str], list[str], list[ipaddress._BaseNetwork]]:
     hosts, suffixes, nets = set(), [], []
     for item in (x.strip().lower() for x in os.getenv("SRE_OUTBOUND_ALLOWLIST", "").split(",")):
@@ -43,14 +44,17 @@ def _allowlist() -> tuple[set[str], list[str], list[ipaddress._BaseNetwork]]:
     return hosts, suffixes, nets
 
 
+# Allowlist girdilerini görüntülemek için liste olarak döner.
 def allowlist_view() -> list[str]:
     return [x.strip() for x in os.getenv("SRE_OUTBOUND_ALLOWLIST", "").split(",") if x.strip()]
 
 
+# Host'un allowlist'te olup olmadığını döner.
 def _host_allowed(host: str, hosts: set[str], suffixes: list[str]) -> bool:
     return host in hosts or any(host.endswith(s) for s in suffixes)
 
 
+# Host adını IP adreslerine çözer.
 def _resolve(host: str, port: int) -> list[str]:
     try:
         return sorted({ai[4][0] for ai in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)})
@@ -58,6 +62,7 @@ def _resolve(host: str, port: int) -> list[str]:
         raise UnsafeUrl(f"DNS çözümlenemedi: {host} ({e.strerror or e})") from None
 
 
+# URL'yi SSRF kurallarına göre doğrular ve normalize edilmiş halini döner.
 def check_url(url: str, *, resolver=None) -> str:
     """Güvenli değilse UnsafeUrl. Normalize URL döndürür."""
     resolver = resolver or _resolve
@@ -87,6 +92,7 @@ def check_url(url: str, *, resolver=None) -> str:
     return parts.geturl()
 
 
+# Bağlantı kurulmadan hemen önce URL'yi yeniden doğrular (DNS rebinding'e karşı).
 async def check_runtime(url: str) -> str:
     """Çalışma anında (her bağlantı kurulmadan önce) aynı kural; kayıt sonrası DNS değişimini (rebinding) yakalar.
     Bloklayan DNS çözümü thread'de yapılır. Güvenli değilse UnsafeUrl."""

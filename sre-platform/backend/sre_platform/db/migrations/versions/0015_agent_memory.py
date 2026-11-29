@@ -23,11 +23,13 @@ _TSV = ("to_tsvector('turkish', coalesce(title, '') || ' ' || coalesce(content, 
         "|| to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(content, '') || ' ' || coalesce(category, ''))")
 
 
+# Memory tablolarında ortak kapsam kolonlarını (tenant_id, agent_id) üretir.
 def _scope():
     return [sa.Column('tenant_id', sa.String(64), nullable=False, server_default='default'),
             sa.Column('agent_id', sa.String(64), nullable=False, server_default='sre-agent')]
 
 
+# Agent Memory tablolarını (kayıtlar, olaylar, policy) oluşturur.
 def upgrade() -> None:
     op.create_table(
         'memory_records',
@@ -174,6 +176,7 @@ def upgrade() -> None:
     op.add_column('agent_episodes', sa.Column('archived_at', sa.DateTime(timezone=True), nullable=True), schema='sre')
 
 
+# Agent Memory tablolarını kaldırır.
 def downgrade() -> None:
     op.drop_column('agent_episodes', 'archived_at', schema='sre')
     op.drop_column('known_issues', 'archived_at', schema='sre')

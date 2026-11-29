@@ -85,6 +85,7 @@ export default function DashboardPage() {
   const latest = hist.find((i) => i.status === "COMPLETED" || i.status === "PARTIAL");
   const prev = latest ? hist.slice(hist.indexOf(latest) + 1).find((i) => i.status === "COMPLETED" || i.status === "PARTIAL") : undefined;
   const latestDetail = useInvestigation(latest?.id);
+  const riskStale = !!latest && Date.now() - new Date(latest.created_at).getTime() > 60 * 60_000;
   const riskApps = (latestDetail.data?.report?.risk?.apps ?? {}) as Record<string, AppRisk>;
   const score = toNum(latest?.risk_score);
   const band = bandOf(score);
@@ -165,7 +166,7 @@ export default function DashboardPage() {
                     `${fmtTime(latest.created_at, false)} ölçümü`
                   )
                 ) : (
-                  "Health check ölçümü yok"
+                  "Periyodik inceleme ölçümü yok"
                 )
               }
             />
@@ -224,11 +225,15 @@ export default function DashboardPage() {
             <Card className="xl:col-span-2">
               <CardHeader
                 title="Risk score trendi"
-                description="Zamanlanmış health check · son 24 saat · deterministik scoring"
+                description="Periyodik inceleme · son 24 saat · deterministik scoring"
                 actions={
                   latest && (
-                    <Link to={`/investigations/${latest.id}`} className="text-xs text-muted hover:text-ink">
-                      son ölçüm {fmtTime(latest.created_at, false)} →
+                    <Link
+                      to={`/investigations/${latest.id}`}
+                      className={cn("text-xs hover:text-ink", riskStale ? "text-st-warning-ink" : "text-muted")}
+                      title={riskStale ? "Periyodik inceleme bir saatten uzun süredir yeni ölçüm üretmedi (Settings › Scheduling ve Agent çalışma modunu kontrol edin). Risk score güncel olmayabilir." : undefined}
+                    >
+                      son ölçüm {riskStale ? `${fmtRelative(latest.created_at)} · güncel değil` : fmtTime(latest.created_at, false)} →
                     </Link>
                   )
                 }
@@ -251,7 +256,7 @@ export default function DashboardPage() {
                       { y: RISK_BANDS.medium, label: "yüksek" },
                       { y: RISK_BANDS.high, label: "kritik" },
                     ]}
-                    emptyText="Son 24 saatte health check ölçümü yok"
+                    emptyText="Son 24 saatte periyodik inceleme ölçümü yok"
                   />
                 )}
               </div>
@@ -352,7 +357,7 @@ export default function DashboardPage() {
 
           <Card>
             <CardHeader
-              title="Son investigation'lar"
+              title="Son incelemeler"
               description={d ? `${d.open_investigations} çalışıyor · 7 günde ${d.investigation_stats_7d.total}` : undefined}
               actions={
                 <Link to="/investigations" className="text-xs text-muted hover:text-ink">
@@ -365,7 +370,7 @@ export default function DashboardPage() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Investigation</th>
+                      <th>İnceleme</th>
                       <th>Problem</th>
                       <th className="num">Risk</th>
                       <th>Önem</th>
@@ -398,7 +403,7 @@ export default function DashboardPage() {
                 </table>
               </div>
             ) : (
-              !loading && <EmptyState title="Henüz investigation yok" description="AI Investigation ekranından bir soru sorun." />
+              !loading && <EmptyState title="Henüz inceleme yok" description="AI Danışma ekranından bir soru sorun." />
             )}
           </Card>
         </div>
@@ -454,7 +459,7 @@ function ServicesTable({ d, loading, riskApps, riskAt, selected, onSelect }: {
     <Card>
       <CardHeader
         title="Servis sağlığı"
-        description={`Durum kuralları deterministik · risk: son health check${riskAt ? ` (${fmtTime(riskAt, false)})` : ""} · satırı açarak bileşenleri inceleyin`}
+        description={`Durum kuralları deterministik · risk: son periyodik inceleme${riskAt ? ` (${fmtTime(riskAt, false)})` : ""} · satırı açarak bileşenleri inceleyin`}
       />
       {loading ? (
         <div className="space-y-2 p-3">

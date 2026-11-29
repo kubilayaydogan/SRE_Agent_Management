@@ -18,6 +18,7 @@ log = logging.getLogger("sre.seed")
 SEED_DIR = Path(__file__).parent
 
 
+# Seed dizinindeki YAML dosyalarından known issue ve runbook kayıtlarını okur.
 def load_seed() -> dict[str, list[dict[str, Any]]]:
     out: dict[str, list] = {"known_issues": [], "runbooks": []}
     for p in sorted(SEED_DIR.glob("*.yaml")):
@@ -27,10 +28,12 @@ def load_seed() -> dict[str, list[dict[str, Any]]]:
     return out
 
 
+# Seed kayıtlarını bilgi bankasına yazar.
 async def seed_knowledge(s) -> dict[str, int]:
     return await knowledge.seed(s, load_seed())
 
 
+# Kendi engine'ini açarak seed kayıtlarını yükler.
 async def run_seed(ps: PlatformSettings) -> dict[str, int]:
     eng = make_engine(ps, "sre-seed")
     try:
@@ -40,6 +43,7 @@ async def run_seed(ps: PlatformSettings) -> dict[str, int]:
         await eng.dispose()
 
 
+# Episode'u olmayan tamamlanmış investigation'lar için episode üretir.
 async def backfill_episodes(ps: PlatformSettings) -> int:
     """Episodic memory backfill: episode'u olmayan tamamlanmış investigation'lar (idempotent)."""
     eng = make_engine(ps, "sre-episodes")
@@ -50,10 +54,12 @@ async def backfill_episodes(ps: PlatformSettings) -> int:
         await eng.dispose()
 
 
+# ISO metnini datetime'a çevirir.
 def _ts(v: str | None) -> datetime | None:
     return datetime.fromisoformat(v.replace("Z", "+00:00")) if v else None
 
 
+# Tek bir JSON raporunu investigation kaydı olarak idempotent içe aktarır.
 async def import_report(s, r: dict[str, Any]) -> bool:
     """Tek JSON raporu araştırma kaydı olarak yazar (run_id ile idempotent). Rapor içeriği değiştirilmez."""
     run_id = str(r.get("id") or "")
@@ -83,6 +89,7 @@ async def import_report(s, r: dict[str, Any]) -> bool:
     return True
 
 
+# Dizindeki tüm JSON raporlarını içe aktarır ve sayısını döner.
 async def import_reports(ps: PlatformSettings, directory: str) -> int:
     eng = make_engine(ps, "sre-import")
     n = 0

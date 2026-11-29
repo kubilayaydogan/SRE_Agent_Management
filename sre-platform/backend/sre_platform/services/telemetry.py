@@ -32,11 +32,13 @@ class Span:
     end: datetime
     interval_min: int
 
+    # Aralığın DQL from/to ifadesini döner.
     @property
     def rng(self) -> str:
         return f'from:"{iso(self.start)}", to:"{iso(self.end)}"'
 
 
+# Aralık anahtarından, ingest gecikmesini uygulayarak zaman aralığını üretir.
 def make_span(range_key: str, lag_s: int, now: datetime | None = None) -> Span:
     if range_key not in RANGES:
         raise UserError(f"geçersiz aralık: {range_key} (izinli: {', '.join(RANGES)})")
@@ -47,14 +49,17 @@ def make_span(range_key: str, lag_s: int, now: datetime | None = None) -> Span:
     return Span(range_key, end - timedelta(minutes=minutes), end, iv)
 
 
+# Dışlanan yol öneklerini uri alanı için DQL filtresine çevirir.
 def _uri(cfg) -> str:
     return " and ".join(f'not startsWith(uri, "{p}")' for p in cfg["latency_exclude_path_prefixes"])
 
 
+# Dışlanan yol öneklerini url.path alanı için DQL filtresine çevirir.
 def _path(cfg) -> str:
     return "".join(f' and not startsWith(url.path, "{p}")' for p in cfg["latency_exclude_path_prefixes"])
 
 
+# Dashboard için gereken DQL query'lerini üretir.
 def queries(sp: Span, cfg: dict) -> list[tuple[str, str]]:
     iv = f"{sp.interval_min}m"
     span_f = f'filter span.kind == "server" and isNotNull(spring.application.name){_path(cfg)}'
@@ -79,6 +84,7 @@ def queries(sp: Span, cfg: dict) -> list[tuple[str, str]]:
     ]
 
 
+# Timeseries kaydındaki her değerin zamanını hesaplar.
 def _bins(rec: dict) -> list[datetime]:
     tf, iv = rec.get("timeframe") or {}, num(rec.get("interval"))
     if not tf or not iv:
@@ -88,10 +94,12 @@ def _bins(rec: dict) -> list[datetime]:
     return [start + i * step for i in range(n)]
 
 
+# Değeri verilen ondalığa yuvarlar.
 def _r(v: float | None, n: int = 1) -> float | None:
     return round(v, n) if v is not None else None
 
 
+# MCP sonuçlarından uygulama metriklerini, zaman serilerini ve sağlık durumunu hesaplar.
 def compute(results: dict[str, Any], sp: Span, cfg: dict, *, open_keys: set[str] | None = None) -> dict[str, Any]:
     """MCP sonuçlarından uygulama metrikleri, zaman serileri ve sağlık durumu (saf fonksiyon; test edilebilir)."""
     apps = list(cfg["apps"])
@@ -239,11 +247,13 @@ def compute(results: dict[str, Any], sp: Span, cfg: dict, *, open_keys: set[str]
 
 
 class TelemetryService:
+    # Runtime'ı, önbelleği ve kilitleri başlatır.
     def __init__(self, rt):
         self.rt = rt
         self._cache: dict[str, tuple[float, dict]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
+    # Aralık için telemetry snapshot'ını önbellekten ya da MCP'den döner.
     async def snapshot(self, range_key: str = "1h", *, open_keys: set[str] | None = None) -> dict[str, Any]:
         cfg = self.rt.agent.cfg
         sp = make_span(range_key, cfg["windows"]["ingest_lag_seconds"])
@@ -266,6 +276,7 @@ class TelemetryService:
             self._cache[key] = (time.monotonic(), {"span": sp, **data})
         return self._with_keys(self._cache[key][1], open_keys)
 
+    # Snapshot'a açık watch koşullarını uygular.
     def _with_keys(self, data: dict, open_keys: set[str] | None) -> dict:
         sp = data["span"]
         if not data["available"]:

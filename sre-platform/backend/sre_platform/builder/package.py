@@ -34,12 +34,14 @@ MAX_BYTES = 512 * 1024
 
 
 class SensitiveContent(Exception):
+    # Hassas bilgi bulunan alanların listesini saklar.
     def __init__(self, fields: list[dict]):
         super().__init__("serbest metin alanlarında hassas bilgi bulundu")
         self.fields = fields
 
 
 class PackageInvalid(Exception):
+    # Hata mesajını ve sorun listesini saklar.
     def __init__(self, message: str, issues: list[dict] | None = None):
         super().__init__(message)
         self.message, self.issues = message, issues or []
@@ -99,6 +101,7 @@ class Package(_M):
 
 
 # ------------------------------------------------------------------------------------------------ hassas içerik
+# Dışa aktarılan tüm serbest metin alanlarını (alan, node, metin) listeler.
 def free_text(d: D.Definition, agent: dict) -> list[tuple[str, str | None, str]]:
     """(alan, node_id, metin) — dışa aktarılan tüm serbest metin alanları."""
     out: list[tuple[str, str | None, str]] = [("agent.description", None, agent.get("description") or "")]
@@ -113,6 +116,7 @@ def free_text(d: D.Definition, agent: dict) -> list[tuple[str, str | None, str]]
     return out
 
 
+# Agent'ın serbest metin alanlarında hassas bilgi bulunanları listeler.
 def sensitive_fields(d: D.Definition, agent: dict) -> list[dict]:
     found = []
     for fld, nid, txt in free_text(d, agent):
@@ -124,6 +128,7 @@ def sensitive_fields(d: D.Definition, agent: dict) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------------ dışa aktarma
+# Agent'ı bağımlılıkları taşınabilir referanslara çevrilmiş paket olarak dışa aktarır.
 async def export(rt, s: AsyncSession, a: Agent, *, version: int | None, actor: str) -> dict:
     if a.kind != "custom":
         raise UserError("gömülü SRE Agent dışa aktarılamaz (workflow'u platform kodundadır)")
@@ -144,6 +149,7 @@ async def export(rt, s: AsyncSession, a: Agent, *, version: int | None, actor: s
     refs: dict[str, str] = {}
     llms: dict[str, PkgLlm] = {}
 
+    # LLM profil kimliğini paket içi taşınabilir referansa çevirir.
     def llm_ref(pid: str | None, where: str) -> str | None:
         if not pid:
             return None
@@ -164,7 +170,8 @@ async def export(rt, s: AsyncSession, a: Agent, *, version: int | None, actor: s
     if cid:
         c = connectors.get(cid)
         hashes = {t.get("name"): t.get("hash") for t in ((c.capabilities or {}).get("tools") or [])} if c else {}
-        used = sorted({n["config"].get("tool") for n in defn["workflow"]["nodes"] if n["type"] == "mcp_tool"} |
+        used = sorted({n["config"].get("tool") if n["type"] == "mcp_tool" else "execute-dql"
+                       for n in defn["workflow"]["nodes"] if n["type"] in D.MCP_NODE_TYPES} |
                       set(defn["settings"]["tools"].get("allowed_tools") or []))
         cons.append(PkgConnector(ref="mcp:1", name=c.name if c else None, provider=c.provider if c else "dynatrace",
                                  tools=[PkgTool(name=t, hash=hashes.get(t)) for t in used if t]))
@@ -182,6 +189,7 @@ async def export(rt, s: AsyncSession, a: Agent, *, version: int | None, actor: s
 
 
 # ------------------------------------------------------------------------------------------------ içe aktarma
+# Ham paketi şema sürümüyle doğrulayıp Package nesnesine çevirir.
 def parse_package(raw: Any) -> Package:
     if not isinstance(raw, dict):
         raise PackageInvalid("paket bir JSON nesnesi olmalı")
@@ -195,6 +203,7 @@ def parse_package(raw: Any) -> Package:
                                                               f"{er['msg']}") for er in e.errors()[:20]]) from None
 
 
+# Paketteki taşınabilir referansları eşleştirmedeki gerçek kimliklerle değiştirir.
 def _apply(defn: dict, mapping: dict[str, str | None]) -> dict:
     d = copy.deepcopy(defn)
     m = d.get("settings", {}).get("model", {})
@@ -210,6 +219,7 @@ def _apply(defn: dict, mapping: dict[str, str | None]) -> dict:
     return d
 
 
+# Paketteki bağımlılıklar için ortamdaki en uygun profil ve connector eşleştirmesini önerir.
 def _suggest(pkg: Package, env: V.Env) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     for l in pkg.dependencies.llm_profiles:
@@ -223,6 +233,7 @@ def _suggest(pkg: Package, env: V.Env) -> dict[str, str | None]:
     return out
 
 
+# Eşleştirmenin uyumluluğunu kontrol eder; eksikleri uyarı, uyumsuzlukları hata olarak döner.
 def mapping_issues(pkg: Package, mapping: dict[str, str | None], env: V.Env) -> list[dict]:
     """Eşleştirme uyumluluğu. Eksik eşleştirme uyarıdır (taslak kaydedilebilir); uyumsuzluk hatadır."""
     out = []
@@ -247,7 +258,7 @@ def mapping_issues(pkg: Package, mapping: dict[str, str | None], env: V.Env) -> 
         if env.allowed_models and p["model"] not in env.allowed_models:
             out.append(V.issue("mapping_invalid", f"model izinli listede değil: {p['model']}", field_=f))
         for n in [None, *defn.workflow.nodes]:
-            if n is not None and n.type not in ("llm", "structured_output"):
+            if n is not None and n.type not in D.LLM_NODE_TYPES:
                 continue
             r = V.resolve_model(defn, n, env)
             if r["profile_id"] != pid:
@@ -293,6 +304,7 @@ def mapping_issues(pkg: Package, mapping: dict[str, str | None], env: V.Env) -> 
     return out
 
 
+# Paketi kaydetmeden içe aktarma önizlemesini (eşleştirme, sorunlar) üretir.
 async def preview(rt, s: AsyncSession, raw: Any, *, mapping: dict[str, str | None] | None = None) -> dict:
     pkg = parse_package(raw)
     env = await V.load_env(rt, s)
@@ -313,6 +325,7 @@ async def preview(rt, s: AsyncSession, raw: Any, *, mapping: dict[str, str | Non
                                           for c in env.connectors.values()]}}
 
 
+# Paketi yeni agent ya da mevcut agent'ın taslağı olarak içe aktarır.
 async def import_(rt, s: AsyncSession, raw: Any, *, mapping: dict[str, str | None], target: str,
                   agent_id: str | None, name: str | None, actor: str) -> tuple[Agent, list[dict]]:
     """target: new (varsayılan) | existing (özel agent'a yeni taslak revizyonu). Hata → hiçbir şey kaydedilmez."""

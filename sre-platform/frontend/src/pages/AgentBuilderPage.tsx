@@ -1,23 +1,25 @@
 /** Agent Builder: özel agent'ları görsel workflow olarak oluştur, test et, yayımla; Soru-Cevap ve schedule'larda kullan.
- *  Liste (gömülü SRE Agent sistem agent'ı olarak) · Editör (palet / canvas / ayarlar) · Çalıştırmalar.
+ *  Liste (gömülü SRE Agent sistem agent'ı olarak) · Editör (palet / canvas / ayarlar) · Run'lar.
  *  Yetki backend'de doğrulanır; buradaki rol kontrolleri yalnız arayüzü sadeleştirir. */
 import { MODEL_SOURCE_LABEL, sourceLabel } from "@/lib/runconfig";
-import { Archive, CheckCircle2, Circle, Copy, Download, ExternalLink, FileUp, FlaskConical, Lock, Pencil, Plus, RotateCcw, Save, ShieldCheck, Upload } from "lucide-react";
+import { Archive, CheckCircle2, Circle, Copy, Download, ExternalLink, Eye, FileUp, FlaskConical, Lock, Pencil, Plus, RotateCcw, Save, Search, ShieldCheck, Undo2, Upload } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { Viewport } from "@xyflow/react";
 import { TableWrap } from "@/components/table";
 import { Dialog, TabPanel, Tabs } from "@/components/ui/overlay";
 import { Badge, Button, Card, CardBody, Input, Label, Select, Textarea } from "@/components/ui/primitives";
-import { EmptyState, ErrorState, Notice, Page, PageHeader, TableSkeleton } from "@/components/ui/states";
+import { EmptyState, ErrorState, Notice, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import { Canvas, NODE_ICON } from "@/features/agentbuilder/Canvas";
 import { ImportDialog } from "@/features/agentbuilder/ImportDialog";
 import { AgentSettings, NodeSettings, type Meta } from "@/features/agentbuilder/Panels";
 import { TestPanel } from "@/features/agentbuilder/TestPanel";
-import { checklist, NODE_GUIDE, TEMPLATES, type Template } from "@/features/agentbuilder/guide";
+import { ANALYSIS_TYPES, checklist, NODE_GUIDE, TEMPLATES, type Template } from "@/features/agentbuilder/guide";
 import {
   downloadPackage,
+  LLM_NODE_TYPES,
   MODE_TR,
+  NODE_GROUPS,
   NODE_TR,
   STATUS_TR,
   SYSTEM_AGENT_ID,
@@ -71,6 +73,9 @@ function ListView() {
   const canBuild = can("sre");
   const isAdmin = can("admin");
   const items = list.data?.items ?? [];
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLocaleLowerCase("tr");
+  const rows = needle ? items.filter((a) => `${a.name} ${a.key} ${a.description ?? ""} ${a.model?.model ?? ""}`.toLocaleLowerCase("tr").includes(needle)) : items;
 
   const copy = useAbMutation((a: AgentSummary) => api.post<AgentSummary>(`/agents/${a.id}/copy`, {}), "Kopyalanamadı", { onSuccess: (r) => nav(`/agent-builder/${r.id}`) });
   const setDefault = useAbMutation((id: string) => api.put("/agents/default", { agent_id: id }), "Varsayılan agent değiştirilemedi");
@@ -106,7 +111,7 @@ function ListView() {
         onValueChange={(v) => setSp((p) => (p.set("tab", v), p), { replace: true })}
         tabs={[
           { value: "agents", label: "Agent'lar" },
-          { value: "runs", label: "Çalıştırmalar" },
+          { value: "runs", label: "Run'lar" },
         ]}
       >
         <TabPanel value="agents">
@@ -131,7 +136,11 @@ function ListView() {
                     ))}
                 </Select>
               </label>
-              <label className="ml-auto flex items-center gap-1.5 text-xs text-ink-2">
+              <div className="relative ml-auto">
+                <Search className="pointer-events-none absolute left-2 top-1.5 size-3.5 text-muted" aria-hidden />
+                <Input aria-label="agent ara" placeholder="Ad, açıklama ya da model ara" value={query} onChange={(e) => setQuery(e.target.value)} className="h-7 w-60 pl-7 text-xs" />
+              </div>
+              <label className="flex items-center gap-1.5 text-xs text-ink-2">
                 <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Arşivlenenleri göster
               </label>
             </div>
@@ -139,6 +148,8 @@ function ListView() {
               <TableSkeleton cols={8} />
             ) : list.error ? (
               <ErrorState error={list.error} onRetry={() => list.refetch()} />
+            ) : !rows.length ? (
+              <EmptyState title="Eşleşen agent yok" description={needle ? `"${query.trim()}" ile eşleşen agent bulunamadı.` : "Henüz agent yok."} />
             ) : (
               <TableWrap fetching={list.isFetching}>
                 <table className="data-table">
@@ -149,12 +160,12 @@ function ListView() {
                       <th>Yayımlanmış sürüm</th>
                       <th>Model</th>
                       <th>Modlar</th>
-                      <th>Son çalıştırma</th>
+                      <th>Son run</th>
                       <th className="text-right">İşlemler</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map((a) => (
+                    {rows.map((a) => (
                       <tr key={a.id}>
                         <td className="max-w-80">
                           <Link to={`/agent-builder/${a.id}`} className="font-medium text-accent-text hover:underline">
@@ -185,7 +196,9 @@ function ListView() {
                             <>
                               <StatusTag status={a.last_run.status} />
                               <div className="text-2xs text-muted">
-                                {fmtTime(a.last_run.started_at)} · {MODE_TR[a.last_run.mode]}
+                                <Link to={`/agent-builder?tab=runs&agent=${a.id}`} className="hover:text-ink hover:underline" title="Bu agent'ın run'larını göster">
+                                  {fmtTime(a.last_run.started_at)} · {MODE_TR[a.last_run.mode]}
+                                </Link>
                               </div>
                             </>
                           ) : (
@@ -193,15 +206,21 @@ function ListView() {
                           )}
                         </td>
                         <td className="whitespace-nowrap text-right">
-                          <Button size="sm" variant="ghost" aria-label={`${a.name} düzenle`} onClick={() => nav(`/agent-builder/${a.id}`)} title={a.kind === "system" ? "Görüntüle" : "Düzenle"}>
-                            <Pencil />
-                          </Button>
+                          {a.kind === "system" || !canBuild || a.status === "archived" ? (
+                            <Button size="sm" variant="ghost" aria-label={`${a.name} görüntüle`} onClick={() => nav(`/agent-builder/${a.id}`)} title="Görüntüle">
+                              <Eye />
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="ghost" aria-label={`${a.name} düzenle`} onClick={() => nav(`/agent-builder/${a.id}`)} title="Düzenle">
+                              <Pencil />
+                            </Button>
+                          )}
                           {canBuild && (
                             <>
                               <Button size="sm" variant="ghost" aria-label={`${a.name} kopyala`} disabled={!a.can_copy} title={a.copy_unavailable_reason ?? "Kopyala"} onClick={() => copy.mutate(a)}>
                                 <Copy />
                               </Button>
-                              <Button size="sm" variant="ghost" aria-label={`${a.name} test`} disabled={a.kind === "system"} title={a.kind === "system" ? "Gömülü agent Soru-Cevap ekranından çalışır" : "Taslağı test et"} onClick={() => nav(`/agent-builder/${a.id}?panel=test`)}>
+                              <Button size="sm" variant="ghost" aria-label={`${a.name} test`} disabled={a.kind === "system" || a.status === "archived"} title={a.kind === "system" ? "Gömülü agent Soru-Cevap ekranından çalışır" : a.status === "archived" ? "Arşivlenmiş agent çalıştırılamaz" : "Taslağı test et"} onClick={() => nav(`/agent-builder/${a.id}?panel=test`)}>
                                 <FlaskConical />
                               </Button>
                               <Button size="sm" variant="ghost" aria-label={`${a.name} dışa aktar`} disabled={!a.can_export} title={a.copy_unavailable_reason ?? "Taslağı dışa aktar (JSON)"} onClick={() => void exportDraft(a)}>
@@ -224,7 +243,7 @@ function ListView() {
           </Card>
         </TabPanel>
         <TabPanel value="runs">
-          <RunsView agents={items} />
+          <RunsView agents={items} initialAgent={sp.get("agent") ?? ""} />
         </TabPanel>
       </Tabs>
       {creating && <CreateDialog onClose={() => setCreating(false)} />}
@@ -359,10 +378,15 @@ function ArchiveDialog({ agent, onClose }: { agent: AgentSummary; onClose: () =>
   );
 }
 
-// ================================================================ çalıştırmalar
-function RunsView({ agents, agentId }: { agents: AgentSummary[]; agentId?: string }) {
-  const [f, setF] = useState({ agent_id: agentId ?? "", mode: "", version: "", status: "" });
-  const runs = useAgentRuns({ ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)), limit: 100 });
+// ================================================================ run'lar
+const RUNS_PAGE = 50;
+
+function RunsView({ agents, agentId, initialAgent = "" }: { agents: AgentSummary[]; agentId?: string; initialAgent?: string }) {
+  const [f, setFilters] = useState({ agent_id: agentId ?? initialAgent, mode: "", version: "", status: "" });
+  const [page, setPage] = useState(1);
+  const setF = (next: typeof f) => (setFilters(next), setPage(1));
+  const filtered = Object.values({ ...f, agent_id: agentId ? "" : f.agent_id }).some(Boolean);
+  const runs = useAgentRuns({ ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)), limit: RUNS_PAGE, offset: (page - 1) * RUNS_PAGE });
   const retry = useAbMutation((id: string) => api.post(`/agents/runs/${encodeURIComponent(id)}/retry`), "Tekrar çalıştırılamadı");
   const { can } = useAuth();
   return (
@@ -393,14 +417,19 @@ function RunsView({ agents, agentId }: { agents: AgentSummary[]; agentId?: strin
             </option>
           ))}
         </Select>
-        {runs.data && <span className="ml-auto text-xs text-muted tabular-nums">{runs.data.total} çalıştırma</span>}
+        {filtered && (
+          <Button size="sm" variant="ghost" onClick={() => setF({ agent_id: agentId ?? "", mode: "", version: "", status: "" })}>
+            Filtreleri temizle
+          </Button>
+        )}
+        {runs.data && <span className="ml-auto text-xs text-muted tabular-nums">{fmtNum(runs.data.total)} run</span>}
       </div>
       {runs.isLoading ? (
         <TableSkeleton cols={8} />
       ) : runs.error ? (
         <ErrorState error={runs.error} onRetry={() => runs.refetch()} />
       ) : !runs.data?.items.length ? (
-        <EmptyState title="Çalıştırma yok" description="Soru-Cevap, schedule ve test çalıştırmaları burada listelenir." />
+        <EmptyState title="Run yok" description={filtered ? "Seçili filtrelerle eşleşen run yok." : "Soru-Cevap, schedule ve test run'ları burada listelenir."} />
       ) : (
         <TableWrap fetching={runs.isFetching}>
           <table className="data-table">
@@ -411,7 +440,7 @@ function RunsView({ agents, agentId }: { agents: AgentSummary[]; agentId?: strin
                 <th>Mod</th>
                 <th>Durum</th>
                 <th>Model</th>
-                <th className="num">Token</th>
+                <th className="num" title="girdi / çıktı">Token</th>
                 <th className="num">Süre</th>
                 <th className="num">Başlangıç</th>
                 <th>Bağlantılar</th>
@@ -421,9 +450,9 @@ function RunsView({ agents, agentId }: { agents: AgentSummary[]; agentId?: strin
               {runs.data.items.map((r) => (
                 <tr key={r.run_id}>
                   <td className="max-w-56">
-                    <span className="block truncate font-mono text-2xs" title={r.run_id}>
+                    <Link to={r.links.agent_trace} className="block truncate font-mono text-2xs text-accent-text hover:underline" title={`${r.run_id} · Agent Trace'te aç`}>
                       {r.run_id}
-                    </span>
+                    </Link>
                     {r.schedule_name && <span className="text-2xs text-muted">{r.schedule_name}</span>}
                   </td>
                   <td className="text-xs">
@@ -447,12 +476,14 @@ function RunsView({ agents, agentId }: { agents: AgentSummary[]; agentId?: strin
                         </div>
                       ))
                     ) : (
-                      <span className="text-muted" title="Bu çalıştırmada dil modeli çağrılmadı (deterministik akış ya da LLM kapalı)">
+                      <span className="text-muted" title="Bu run'da dil modeli çağrılmadı (deterministik akış ya da LLM kapalı)">
                         LLM kullanılmadı
                       </span>
                     )}
                   </td>
-                  <td className="num text-xs">{r.usage?.input_tokens != null ? `${fmtNum(r.usage.input_tokens)} / ${fmtNum(r.usage.output_tokens ?? 0)}` : "—"}</td>
+                  <td className="num text-xs" title="girdi / çıktı token">
+                    {r.usage?.input_tokens != null ? `${fmtNum(r.usage.input_tokens)} / ${fmtNum(r.usage.output_tokens ?? 0)}` : "—"}
+                  </td>
                   <td className="num text-xs">{fmtDuration(r.duration_ms)}</td>
                   <td className="num text-xs text-muted">{fmtTime(r.started_at)}</td>
                   <td className="whitespace-nowrap text-xs">
@@ -487,6 +518,7 @@ function RunsView({ agents, agentId }: { agents: AgentSummary[]; agentId?: strin
           </table>
         </TableWrap>
       )}
+      {runs.data && runs.data.total > RUNS_PAGE && <Pagination page={page} pages={Math.ceil(runs.data.total / RUNS_PAGE)} total={runs.data.total} onPage={setPage} />}
     </Card>
   );
 }
@@ -499,7 +531,32 @@ const DEFAULT_CONFIG: Record<string, (id: string) => Record<string, unknown>> = 
   memory_retrieval: (id) => ({ query: "{{input}}", output_var: id }),
   condition: () => ({ field: "", operator: "eq", value: "" }),
   result: () => ({ template: "" }),
+  // gömülü SRE Agent'ın graph node'ları: Analyze adımları ortak "analysis" değişkenini okuyup günceller
+  sre_plan: () => ({ minutes: "30", output_var: "analysis" }),
+  sre_collect: () => ({ input_var: "analysis", output_var: "analysis" }),
+  sre_analyze: () => ({ input_var: "analysis", output_var: "analysis" }),
+  sre_extra_evidence: () => ({ input_var: "analysis", output_var: "analysis" }),
+  sre_explain: () => ({ input_var: "analysis", output_var: "analysis", question: "{{input}}", use_llm: true }),
+  sre_finalize: () => ({ input_var: "analysis", output_var: "analysis" }),
+  sre_route: () => ({ question: "{{input}}", use_llm: true, output_var: "route" }),
+  sre_investigate: () => ({ minutes: "30", question: "{{input}}", use_llm: true, output_var: "analysis" }),
+  sre_recall: () => ({ question: "{{input}}", output_var: "memory" }),
+  sre_respond: () => ({ question: "{{input}}", analysis_var: "analysis", output_var: "answer", stream: true }),
 };
+
+/** Yeni adımın girdilerini bağlandığı önceki adımın çıktısına göre doldurur (analiz / route / memory değişkeni). */
+function wireFrom(src: WfNode, type: string, cfg: Record<string, unknown>): Record<string, unknown> {
+  const ov = src.config.output_var as string | undefined;
+  if (!ov) return cfg;
+  const next = { ...cfg };
+  if (ANALYSIS_TYPES.includes(src.type)) {
+    if ("input_var" in next) next.input_var = next.output_var = ov;
+    if (type === "sre_respond" || type === "sre_recall") next.analysis_var = ov;
+  }
+  if (src.type === "sre_route" && ["sre_plan", "sre_investigate", "sre_recall"].includes(type)) next.route_var = ov;
+  if ((src.type === "sre_recall" || src.type === "memory_retrieval") && type === "sre_respond") next.memory_var = ov;
+  return next;
+}
 
 function resolveLocal(def: Definition, n: WfNode, cat: Catalog | undefined): ResolvedModel {
   const pid = (n.config.llm_profile_id as string) || def.settings.model.llm_profile_id;
@@ -551,7 +608,7 @@ function SystemAgentView({ a }: { a: AgentDetail }) {
         </Card>
         <Card>
           <CardBody>
-            <div className="text-xs text-muted">Son çalıştırma</div>
+            <div className="text-xs text-muted">Son run</div>
             <div className="text-[13px]">{a.last_run ? `${STATUS_TR[a.last_run.status] ?? a.last_run.status} · ${fmtTime(a.last_run.started_at)}` : "—"}</div>
           </CardBody>
         </Card>
@@ -595,7 +652,7 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
   const edit = (d: Definition) => (setDef(d), setDirty(true));
   const models = useMemo(() => {
     const m: Record<string, ResolvedModel> = {};
-    for (const n of shown.workflow.nodes) if (n.type === "llm" || n.type === "structured_output") m[n.id] = resolveLocal(shown, n, cat);
+    for (const n of shown.workflow.nodes) if (LLM_NODE_TYPES.includes(n.type)) m[n.id] = resolveLocal(shown, n, cat);
     return m;
   }, [shown, cat]);
   const sel = shown.workflow.nodes.find((n) => n.id === selected) ?? null;
@@ -624,6 +681,28 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
     errorToast(e, "Kaydedilemedi");
   }, [save.error]);
 
+  // Ctrl/Cmd+S: kaydet (tarayıcının "sayfayı kaydet" penceresi yerine)
+  const canSave = canBuild && !archived && !view && dirty && !save.isPending;
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "s") return;
+      e.preventDefault();
+      if (canSave) save.mutate(undefined);
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Kaydedilmemiş değişiklikleri atar: son kaydedilen taslağa döner. */
+  function discard() {
+    setDef(a.draft!);
+    setMeta({ name: a.name, description: a.description ?? "", modes: a.modes });
+    setIssues(a.issues);
+    setSelected(null);
+    setDirty(false);
+    toast.info("Değişiklikler geri alındı", { description: "Son kaydedilen taslağa dönüldü." });
+  }
+
   const validate = useAbMutation(() => api.post<{ issues: Issue[] }>(`/agents/${a.id}/validate?stage=publish`), "Doğrulanamadı", {
     onSuccess: (r) => (setIssues(r.issues), setTab("issues")),
   });
@@ -639,7 +718,7 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
     const nid = `${type}_${i}`;
     const old = def.workflow.edges.find((e) => e.source === src && (e.branch ?? null) === branch);
     const dy = branch === "true" ? -90 : branch === "false" ? 110 : 0;
-    const node: WfNode = { id: nid, type, label: NODE_TR[type] ?? type, config: DEFAULT_CONFIG[type]?.(nid) ?? {}, position: { x: s0.position.x + 280, y: s0.position.y + dy } };
+    const node: WfNode = { id: nid, type, label: NODE_TR[type] ?? type, config: wireFrom(s0, type, DEFAULT_CONFIG[type]?.(nid) ?? {}), position: { x: s0.position.x + 280, y: s0.position.y + dy } };
     // araya girerken sağdaki node'ları kaydır (üst üste binmesin)
     const shifted = old ? def.workflow.nodes.map((n) => (n.position.x > s0.position.x ? { ...n, position: { ...n.position, x: n.position.x + 280 } } : n)) : def.workflow.nodes;
     const edges = def.workflow.edges.filter((e) => e !== old);
@@ -719,7 +798,12 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
               <Button size="sm" variant="outline" loading={validate.isPending} onClick={() => validate.mutate(undefined)} disabled={dirty} title={dirty ? "Önce kaydedin" : "Yayın doğrulaması"}>
                 <ShieldCheck /> Doğrula
               </Button>
-              <Button size="sm" variant="outline" loading={save.isPending} disabled={!dirty} onClick={() => save.mutate(undefined)}>
+              {dirty && (
+                <Button size="sm" variant="ghost" disabled={save.isPending} onClick={discard} title="Kaydedilmemiş değişiklikleri at; son kaydedilen taslağa dön">
+                  <Undo2 /> Geri al
+                </Button>
+              )}
+              <Button size="sm" variant="outline" loading={save.isPending} disabled={!dirty} onClick={() => save.mutate(undefined)} title="Kaydet (Ctrl+S)">
                 <Save /> Kaydet
               </Button>
             </>
@@ -744,28 +828,39 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
       {archived && <Notice tone="warning" className="m-2">Arşivlenmiş agent düzenlenemez ve çalıştırılamaz.</Notice>}
       <div className="flex min-h-0 flex-1">
         <aside className="w-48 shrink-0 overflow-y-auto border-r border-line p-2" aria-label="node paleti">
-          <div className="mb-1 text-2xs font-semibold uppercase tracking-wide text-muted">Node'lar</div>
-          {cat.nodes
-            .filter((n) => n.type !== "start")
-            .map((n) => {
-              const Icon = NODE_ICON[n.type];
-              return (
-                <button
-                  key={n.type}
-                  type="button"
-                  draggable={!readOnly}
-                  disabled={readOnly}
-                  onDragStart={(e) => (e.dataTransfer.setData("application/x-agent-node", n.type), (e.dataTransfer.effectAllowed = "move"))}
-                  onClick={() => addNode(n.type)}
-                  title={n.description}
-                  className="mb-1 flex w-full items-center gap-2 rounded-md border border-line px-2 py-1.5 text-left text-xs text-ink hover:bg-surface-2 disabled:opacity-50"
-                >
-                  {Icon && <Icon className="size-3.5 text-accent-text" />}
-                  {n.label}
-                </button>
-              );
-            })}
-          <div className="mt-3 mb-1 text-2xs font-semibold uppercase tracking-wide text-muted">Kullanılamıyor</div>
+          {NODE_GROUPS.map((g) => {
+            const list = cat.nodes.filter((n) => n.type !== "start" && (n.group ?? "core") === g.key);
+            if (!list.length) return null;
+            return (
+              <div key={g.key} className="mb-3" role="group" aria-label={g.title}>
+                <div className="mb-1 text-2xs font-semibold uppercase tracking-wide text-muted" title={g.hint}>
+                  {g.title}
+                </div>
+                {list.map((n) => {
+                  const Icon = NODE_ICON[n.type];
+                  return (
+                    <button
+                      key={n.type}
+                      type="button"
+                      draggable={!readOnly}
+                      disabled={readOnly}
+                      onDragStart={(e) => (e.dataTransfer.setData("application/x-agent-node", n.type), (e.dataTransfer.effectAllowed = "move"))}
+                      onClick={() => addNode(n.type)}
+                      title={n.description}
+                      className={cn(
+                        "mb-1 flex w-full items-center gap-2 rounded-md border border-line px-2 py-1.5 text-left text-xs text-ink hover:bg-surface-2 disabled:opacity-50",
+                        g.key !== "core" && "border-l-2 border-l-accent",
+                      )}
+                    >
+                      {Icon && <Icon className="size-3.5 text-accent-text" />}
+                      {n.label}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+          <div className="mb-1 text-2xs font-semibold uppercase tracking-wide text-muted">Kullanılamıyor</div>
           {cat.unavailable_nodes.map((n) => (
             <div key={n.type} className="mb-1 rounded-md border border-dashed border-line px-2 py-1.5 text-xs text-muted" title={n.reason}>
               {n.label}
@@ -851,7 +946,7 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
             </TabPanel>
             <TabPanel value="versions">
               {!a.versions.length ? (
-                <p className="text-xs text-muted">Henüz yayımlanmış sürüm yok. Normal çalıştırmalar yalnız yayımlanmış sürümü kullanır.</p>
+                <p className="text-xs text-muted">Henüz yayımlanmış sürüm yok. Normal run'lar yalnız yayımlanmış sürümü kullanır.</p>
               ) : (
                 <ul className="space-y-1.5">
                   {a.versions.map((v) => (
@@ -903,8 +998,8 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
             </TabPanel>
           </Tabs>
           <div className="mt-4 border-t border-line pt-2 text-2xs text-muted">
-            <Link to={`/agent-builder?tab=runs`} className="inline-flex items-center gap-1 text-accent-text hover:underline">
-              Çalıştırmalar <ExternalLink className="size-3" />
+            <Link to={`/agent-builder?tab=runs&agent=${a.id}`} className="inline-flex items-center gap-1 text-accent-text hover:underline">
+              Bu agent'ın run'ları <ExternalLink className="size-3" />
             </Link>
           </div>
         </aside>
@@ -1041,7 +1136,7 @@ function PublishDialog({ agentId, revision, onClose, onIssues }: { agentId: stri
       open
       onOpenChange={(v) => !v && onClose()}
       title="Yayımla"
-      description="Taslak tam doğrulamadan geçerse değişmez yeni sürüm oluşur ve sonraki çalıştırmalarda kullanılır; başlamış çalıştırmalar kendi sürümüyle tamamlanır."
+      description="Taslak tam doğrulamadan geçerse değişmez yeni sürüm oluşur ve sonraki run'larda kullanılır; başlamış run'lar kendi sürümüyle tamamlanır."
       footer={
         <Button variant="primary" loading={pub.isPending} onClick={() => pub.mutate(undefined)}>
           Yayımla

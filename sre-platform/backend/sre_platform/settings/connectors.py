@@ -34,10 +34,12 @@ DQL_TOOL = "execute-dql"
 MAX_TOOLS = 200
 
 
+# Şu anki UTC zamanını ISO metni olarak döner.
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Ortamdaki Dynatrace bağlantısını bir kez connector olarak kaydeder.
 async def seed(s: AsyncSession, rt) -> None:
     """Ortamdaki Dynatrace bağlantısını bir kez connector olarak kaydeder (yönetici düzenlemeleri ezilmez)."""
     ag = rt.agent
@@ -55,6 +57,7 @@ async def seed(s: AsyncSession, rt) -> None:
     await s.flush()
 
 
+# Connector kaydını secret değeri içermeyen API sözlüğüne çevirir.
 def out(c: Connector) -> dict[str, Any]:
     caps = c.capabilities or {}
     return {"id": str(c.id), "name": c.name, "provider": c.provider, "transport": c.transport, "endpoint": c.endpoint,
@@ -69,6 +72,7 @@ def out(c: Connector) -> dict[str, Any]:
             "updated_at": c.updated_at.isoformat() if c.updated_at else None}
 
 
+# Onaylanacak tool'ların keşfedilmiş ve policy'ye uygun olduğunu doğrular.
 def validate_tools(c: Connector, tools: list[str]) -> None:
     """Onaylanacak tool'lar keşfedilmiş olmalı; read-only politikada yıkıcı tool onaylanamaz."""
     known = {t["name"]: t for t in (c.capabilities or {}).get("tools", [])}
@@ -81,6 +85,7 @@ def validate_tools(c: Connector, tools: list[str]) -> None:
             raise UserError(f"read-only politikada yazma/yıkıcı tool onaylanamaz: {', '.join(bad)}")
 
 
+# Onaylanan tool'ların o anki tanım özetlerini onaylı olarak kaydeder.
 def approve_hashes(c: Connector, tools: list[str]) -> None:
     """Yöneticinin tool onayı (allowed_tools kaydı) o anki keşfedilmiş tanım özetlerini onaylar; inceleme bayrağı kalkar."""
     caps = dict(c.capabilities or {})
@@ -94,6 +99,7 @@ def approve_hashes(c: Connector, tools: list[str]) -> None:
     c.capabilities = caps
 
 
+# Onaylı tool'ların tanım özetinin değişip değişmediğini kontrol eder.
 def _integrity(c: Connector, items: list[dict]) -> tuple[dict, list[str]]:
     """Onaylı tool'ların tanım özeti değişti mi? İlk kez özet görülen onaylı tool için TOFU (o anki özet onaylanır)."""
     prev = c.capabilities or {}
@@ -113,6 +119,7 @@ def _integrity(c: Connector, items: list[dict]) -> tuple[dict, list[str]]:
 
 
 # ------------------------------------------------------------------------------------------------ test / keşif
+# Bağlantı hatasını kategoriye ayırır ve mesajı maskeler.
 def _classify(e: BaseException, token: str | None) -> tuple[str, str]:
     """(kategori, temizlenmiş mesaj)"""
     leaf = e
@@ -135,6 +142,7 @@ def _classify(e: BaseException, token: str | None) -> tuple[str, str]:
     return kind, text[:500]
 
 
+# Connector'a MCP oturumu açar ve verilen fonksiyonu oturumda çalıştırır.
 async def _session(c: Connector, token: str | None, fn):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
@@ -146,11 +154,13 @@ async def _session(c: Connector, token: str | None, fn):
             return await fn(sess, init)
 
 
+# Endpoint'i SSRF kontrolünden geçirir ve bearer token'ı çözer.
 async def _prepare(s: AsyncSession, c: Connector) -> str | None:
     await asyncio.to_thread(netguard.check_url, c.endpoint)
     return await secrets.resolve(s, c.secret_ref) if c.auth_type == "bearer" else None
 
 
+# Connector'ın transport ve kimlik doğrulamasını test eder; tool çalıştırmaz.
 async def test(s: AsyncSession, c: Connector) -> dict[str, Any]:
     """Transport + kimlik doğrulama (initialize). Tool çalıştırılmaz."""
     t0 = time.monotonic()
@@ -158,6 +168,7 @@ async def test(s: AsyncSession, c: Connector) -> dict[str, Any]:
     try:
         token = await _prepare(s, c)
 
+        # MCP initialize yanıtından server bilgisini çıkarır.
         async def info(_sess, init):
             si = getattr(init, "serverInfo", None)
             return {"server": {"name": getattr(si, "name", None), "version": getattr(si, "version", None)},
@@ -181,12 +192,14 @@ async def test(s: AsyncSession, c: Connector) -> dict[str, Any]:
     return res
 
 
+# Connector'ın tool'larını keşfeder ve yeteneklerini kaydeder.
 async def discover(s: AsyncSession, c: Connector) -> dict[str, Any]:
     """tools/list → yetenekler. Sonuç güvenilmeyen veridir; yalnız ad/açıklama/annotation saklanır."""
     token = None
     try:
         token = await _prepare(s, c)
 
+        # tools/list sonucundan tool adı, açıklama, annotation ve özetlerini toplar.
         async def tools(sess, init):
             res = await sess.list_tools()
             si = getattr(init, "serverInfo", None)
@@ -224,18 +237,22 @@ async def discover(s: AsyncSession, c: Connector) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------------------------ analiz gateway
+# Analiz kaynağı olarak işaretli connector'ı döner.
 async def analysis_source(s: AsyncSession) -> Connector | None:
     return (await s.execute(select(Connector).where(Connector.analysis_source))).scalar_one_or_none()
 
 
+# Her çağrıda McpUnavailable yükselten gateway üreticisi döner.
 def unavailable_factory(reason: str):
     from airlab_agent.mcp_gateway import McpUnavailable
 
+    # Verilen nedenle McpUnavailable yükseltir.
     def make(on_event=None):
         raise McpUnavailable(reason)
     return make
 
 
+# Analiz kaynağı connector için policy kontrolünden geçmiş gateway üreticisini hazırlar.
 async def gateway_factory(s: AsyncSession, agent_settings) -> tuple[Any, dict]:
     """Koşu için gateway fabrikası + snapshot bilgisi. Bütçe/zaman aşımı koşunun etkili ayarlarından gelir."""
     from ..security import audit, policy
@@ -274,6 +291,7 @@ async def gateway_factory(s: AsyncSession, agent_settings) -> tuple[Any, dict]:
     retries = min(int(b["query_retries"]), c.retries)
     info.update(query_timeout_s=qt, query_retries=retries)
 
+    # Çalıştırma ayarlarıyla yeni bir MCP gateway oluşturur.
     def make(on_event=None):
         return McpGateway(url, token, timeout_s=qt, retries=retries, max_queries=maxq, on_event=on_event,
                           expected_tool_hash=expected)

@@ -113,6 +113,18 @@ describe("GuardrailsPage", () => {
     expect(screen.getByText("input_prompt_injection")).toBeInTheDocument();
   });
 
+  it("Overview: sekme sayaçları ve KPI'dan filtreli kayıtlara geçiş", async () => {
+    login();
+    const f = mockFetch([["/api/auth/me", SRE], ["/api/guardrails/overview", OVERVIEW], ["/api/guardrails/evaluators", META], ["/api/guardrails/evaluations", { total: 0, items: [] }]]);
+    wrap(<GuardrailsPage />);
+    // açık ihlal (1) ve bekleyen onay (1) sekme başlığında
+    expect(await screen.findByTitle("açık ihlal")).toHaveTextContent("1");
+    expect(screen.getByTitle("onay bekleyen istek")).toHaveTextContent("1");
+    await userEvent.click(screen.getByRole("button", { name: /İhlal/ }));
+    await waitFor(() => expect(f.mock.calls.some(([u]) => String(u).includes("/evaluations") && String(u).includes("decision=violations"))).toBe(true));
+    expect((screen.getByRole("combobox", { name: "karar" }) as HTMLSelectElement).value).toBe("violations");
+  });
+
   it("Policies: mandatory policy'de mode ve durum değiştirilemez; eski sürüme rollback sunulur", async () => {
     login();
     mockFetch([["/api/auth/me", ADMIN], ["/api/guardrails/evaluators", META], ["/api/guardrails/policies/p1", DETAIL], ["/api/guardrails/policies", { items: [POLICY] }]]);

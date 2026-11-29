@@ -14,12 +14,12 @@ import { useEvidence, useGenerateRca, useIncidentMutations, useInvestigation, us
 import { useAuth } from "@/services/auth";
 import { toNum } from "@/lib/risk";
 import { mechanismLabel } from "@/lib/steps";
-import { fmtDuration, fmtPct, fmtRelative, fmtTime, shortId } from "@/lib/utils";
-import type { InvestigationDetail, Trigger } from "@/types/api";
+import { danismaId, fmtDuration, fmtPct, fmtRelative, fmtTime, incelemeId, KAYNAK_TR, shortId } from "@/lib/utils";
+import type { InvestigationDetail } from "@/types/api";
 
 const FAILED_SIGNAL = new Set(["ERROR", "PERMISSION", "UNAVAILABLE", "TIMEOUT", "SKIPPED_BUDGET"]);
 
-const TRIGGER_LABEL: Record<Trigger, string> = { chat: "AI Investigation", manual: "Manuel", scheduled: "Health check", watch: "Watch", import: "İçe aktarım" };
+const TRIGGER_LABEL: Record<string, string> = KAYNAK_TR;
 
 function Facts({ inv, canSettings }: { inv: InvestigationDetail; canSettings: boolean }) {
   const score = toNum(inv.risk_score);
@@ -63,7 +63,10 @@ function Facts({ inv, canSettings }: { inv: InvestigationDetail; canSettings: bo
             </Field>
           )}
           <Field label="Süre">{fmtDuration(inv.duration_ms)}</Field>
-          <Field label="Tetikleyici">{TRIGGER_LABEL[inv.trigger] ?? inv.trigger}</Field>
+          <Field label="Kaynak">
+            {TRIGGER_LABEL[inv.trigger] ?? inv.trigger}
+            {incelemeId(inv.trigger, inv.id) && <span className="ml-1.5 font-mono text-2xs text-muted">{incelemeId(inv.trigger, inv.id)}</span>}
+          </Field>
           <Field label="Run">
             <span className="font-mono text-2xs" title={inv.run_id}>
               {inv.run_id}
@@ -100,7 +103,7 @@ function Similar({ inv }: { inv: InvestigationDetail }) {
       <table className="data-table">
         <thead>
           <tr>
-            <th>Investigation</th>
+            <th>İnceleme</th>
             <th>Problem</th>
             <th className="num">Risk</th>
             <th>Önem</th>
@@ -112,7 +115,7 @@ function Similar({ inv }: { inv: InvestigationDetail }) {
             <tr key={s.id} className={s._self ? "[&>td]:bg-accent/6" : undefined}>
               <td className="primary">
                 {s._self ? (
-                  <span className="text-xs text-muted">bu investigation</span>
+                  <span className="text-xs text-muted">bu inceleme</span>
                 ) : (
                   <Link to={`/investigations/${s.id}`} className="hover:underline">
                     {s.title}
@@ -178,7 +181,7 @@ export default function InvestigationDetailPage() {
   return (
     <Page>
       <PageHeader
-        crumbs={[{ label: "Investigation geçmişi", to: "/investigations" }, { label: d ? shortId(d.id) : "…" }]}
+        crumbs={[{ label: "İncelemeler", to: "/investigations" }, { label: d ? shortId(d.id) : "…" }]}
         title={d ? d.title : <Skeleton className="h-6 w-80" />}
         meta={
           d && (
@@ -187,7 +190,7 @@ export default function InvestigationDetailPage() {
               <span className="tabular-nums">{fmtTime(d.created_at)}</span>
               {d.conversation_id && (
                 <Link className="hover:text-ink" to={`/investigate/${d.conversation_id}`}>
-                  konuşma {shortId(d.conversation_id)} →
+                  danışma {danismaId(d.conversation_id)} →
                 </Link>
               )}
             </>
@@ -254,7 +257,7 @@ export default function InvestigationDetailPage() {
       {d?.error &&
         (done ? (
           <Notice tone="warning" className="mb-3">
-            Çalıştırma tamamlandı, ancak bir adım beklendiği gibi çalışmadı. Sonuç eldeki veriyle üretildi.
+            Run tamamlandı, ancak bir adım beklendiği gibi çalışmadı. Sonuç eldeki veriyle üretildi.
             <details className="mt-1">
               <summary className="cursor-pointer text-xs">Teknik ayrıntı</summary>
               <p className="mt-1 font-mono text-xs break-words">{d.error}</p>
@@ -262,7 +265,7 @@ export default function InvestigationDetailPage() {
           </Notice>
         ) : (
           <Notice tone="critical" className="mb-3">
-            {d.status === "CANCELLED" ? "Çalıştırma iptal edildi; sonuç üretilmedi." : "Çalıştırma tamamlanamadı; sonuç üretilmedi. Yeniden çalıştırabilirsiniz."}
+            {d.status === "CANCELLED" ? "Run iptal edildi; sonuç üretilmedi." : "Run tamamlanamadı; sonuç üretilmedi. Yeniden çalıştırabilirsiniz."}
             <details className="mt-1">
               <summary className="cursor-pointer text-xs">Teknik ayrıntı</summary>
               <p className="mt-1 font-mono text-xs break-words">{d.error}</p>
@@ -327,7 +330,7 @@ export default function InvestigationDetailPage() {
                 </tbody>
               </table>
             ) : (
-              <EmptyState title="Bu investigation için RCA raporu yok" description={done ? "Üstteki 'RCA üret' ile oluşturabilirsiniz." : "RCA yalnız tamamlanmış investigation'lar için üretilebilir."} />
+              <EmptyState title="Bu inceleme için RCA raporu yok" description={done ? "Üstteki 'RCA üret' ile oluşturabilirsiniz." : "RCA yalnız tamamlanmış investigation'lar için üretilebilir."} />
             )}
           </Card>
         </TabPanel>

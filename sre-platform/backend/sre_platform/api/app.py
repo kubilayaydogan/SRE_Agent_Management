@@ -23,11 +23,13 @@ log = logging.getLogger("sre.api")
 CID_RE = re.compile(r"^[A-Za-z0-9._:-]{8,64}$")
 
 
+# Standart hata gövdesiyle (kod, mesaj, correlation ID) JSON yanıtı üretir.
 def _err(status: int, code: str, msg: str, details=None) -> JSONResponse:
     return JSONResponse({"error": code, "message": msg, "correlation_id": correlation_id.get(), "details": details},
                         status_code=status, headers={"X-Correlation-ID": correlation_id.get()})
 
 
+# Açılışta şema sürümünü doğrular, uygulama kataloğunu ve ilk admin'i hazırlar.
 async def bootstrap(rt) -> None:
     """Açılışta: şema sürümü doğrula, uygulama kataloğunu ve ilk admini hazırla (idempotent)."""
     import asyncio
@@ -48,9 +50,11 @@ async def bootstrap(rt) -> None:
     await apply_startup(rt)                     # connector/LLM profili tohumlama + 'restart' ayarlarının uygulanması
 
 
+# FastAPI uygulamasını kurar: lifespan, middleware, hata işleyicileri ve route'lar.
 def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None) -> FastAPI:
     setup_logging()
 
+    # Açılışta runtime'ı kurar, kapanışta kapatır.
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         ps = settings or get_settings()
@@ -90,6 +94,7 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
                                                                                   "Last-Event-ID", "X-Request-ID"],
                            expose_headers=["X-Correlation-ID"])
 
+    # Her isteğe correlation ID ve istemci IP'si atar, güvenlik header'larını ekler.
     @app.middleware("http")
     async def correlate(request: Request, call_next):
         cid = request.headers.get("X-Request-ID", "")
@@ -115,18 +120,22 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
         correlation_id.reset(token)
         return response
 
+    # Bulunamayan kayıt hatasını 404 yanıtına çevirir.
     @app.exception_handler(NotFound)
     async def _nf(_, e):
         return _err(404, "not_found", str(e))
 
+    # Çakışma hatasını 409 yanıtına çevirir.
     @app.exception_handler(Conflict)
     async def _cf(_, e):
         return _err(409, "conflict", str(e))
 
+    # Geçersiz durum geçişini 409 yanıtına çevirir.
     @app.exception_handler(InvalidTransition)
     async def _it(_, e):
         return _err(409, "invalid_transition", str(e))
 
+    # ValueError'ı 422 yanıtına çevirir; yalnız UserError mesajı istemciye gider.
     @app.exception_handler(ValueError)
     async def _ve(request: Request, e):
         # P1.9: yalnız UserError mesajı istemciye gider; diğer ValueError'lar iç ayrıntı (yol, SQL, kütüphane
@@ -143,14 +152,17 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
     from ..settings.runtime import RunNotAllowed
     from ..settings.service import SettingsConflict, SettingsInvalid
 
+    # Ayar revizyon çakışmasını 409 yanıtına çevirir.
     @app.exception_handler(SettingsConflict)
     async def _sc(_, e: SettingsConflict):
         return _err(409, "revision_conflict", str(e), {"current_revision": e.current})
 
+    # Geçersiz ayarı 422 yanıtına çevirir.
     @app.exception_handler(SettingsInvalid)
     async def _si(_, e: SettingsInvalid):
         return _err(422, "invalid_settings", str(e), e.details or None)
 
+    # Policy'nin reddettiği çalıştırmayı audit'e yazar ve hata yanıtı döner.
     @app.exception_handler(RunNotAllowed)
     async def _rn(request: Request, e):
         from ..security import audit
@@ -160,29 +172,35 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
                                     after={"policy_version": getattr(e.decision, "policy_version", None)})
         return _err(409, "agent_disabled", str(e))
 
+    # İsteği yapan kullanıcının adını döner.
     def _actor(request: Request) -> str:
         return getattr(request.state, "username", None) or getattr(request.state, "user_id", None) or "anonymous"
 
+    # Pydantic validation hatasını 422 yanıtına çevirir.
     @app.exception_handler(ValidationError)
     async def _pv(_, e: ValidationError):
         details = [{"loc": list(x.get("loc", [])), "msg": x.get("msg"), "type": x.get("type")} for x in e.errors()]
         return _err(422, "validation_error", "ayar doğrulanamadı", details)
 
+    # Veritabanı bütünlük hatasını ayrıntı sızdırmadan 409 yanıtına çevirir.
     @app.exception_handler(IntegrityError)
     async def _ie(_, e):
         # P1.9: DB mesajı (constraint / kolon / değer) istemciye gitmez; yalnız log'a
         log.warning("integrity error", extra={"err": str(getattr(e, "orig", e)).split("\n")[0][:300]})
         return _err(409, "integrity_error", "veri bütünlüğü kuralı ihlal edildi")
 
+    # Connection Pool timeout'unu 503 yanıtına çevirir.
     @app.exception_handler(PoolTimeout)
     async def _pt(_, e):
         return _err(503, "db_busy", "veritabanı Connection Pool dolu; kısa süre sonra tekrar deneyin")
 
+    # Veritabanı erişim hatasını 503 yanıtına çevirir.
     @app.exception_handler(OperationalError)
     async def _oe(_, e):
         log.error("veritabanı hatası", extra={"err": str(getattr(e, 'orig', e))[:300]})
         return _err(503, "db_unavailable", "veritabanına erişilemiyor")
 
+    # HTTPException'ı standart hata gövdesine çevirir.
     @app.exception_handler(HTTPException)
     async def _he(_, e: HTTPException):
         code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "conflict",
@@ -194,6 +212,7 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
 
     from ..memory.manager import MemoryError_
 
+    # Memory hatasını HTTP yanıtına çevirir.
     @app.exception_handler(MemoryError_)
     async def _mem(_, e: MemoryError_):
         code = {403: "forbidden", 404: "not_found", 409: "conflict"}.get(e.status, "memory_policy")
@@ -201,6 +220,7 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
 
     from ..middleware.service import MiddlewareError
 
+    # Middleware hatasını HTTP yanıtına çevirir.
     @app.exception_handler(MiddlewareError)
     async def _mwe(_, e: MiddlewareError):
         code = {403: "forbidden", 404: "not_found", 409: "conflict"}.get(e.status, "middleware_config_invalid")
@@ -208,6 +228,7 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
 
     from ..guardrails.service import GuardrailError
 
+    # Guardrail hatasını HTTP yanıtına çevirir.
     @app.exception_handler(GuardrailError)
     async def _gre(_, e: GuardrailError):
         return _err(e.status, e.code, e.message, e.details or None)
@@ -216,23 +237,28 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
     from ..builder.service import Invalid as AgentInvalid
     from ..builder.service import NotRunnable
 
+    # Geçersiz agent tanımını 422 yanıtına çevirir.
     @app.exception_handler(AgentInvalid)
     async def _ai(_, e: AgentInvalid):
         return _err(422, "agent_invalid", e.message, e.issues)
 
+    # Çalıştırılamayan agent hatasını 409 yanıtına çevirir.
     @app.exception_handler(NotRunnable)
     async def _nr(_, e: NotRunnable):
         return _err(409, e.code, e.message)
 
+    # Hassas içerik nedeniyle engellenen dışa aktarmayı 422 yanıtına çevirir.
     @app.exception_handler(SensitiveContent)
     async def _sens(_, e: SensitiveContent):
         return _err(422, "sensitive_content", "dışa aktarma engellendi: serbest metin alanlarında hassas bilgi var; "
                                               "alanları düzeltip tekrar deneyin", e.fields)
 
+    # Geçersiz agent paketini 422 yanıtına çevirir.
     @app.exception_handler(PackageInvalid)
     async def _pkg(_, e: PackageInvalid):
         return _err(422, "package_invalid", e.message, e.issues or None)
 
+    # İstek validation hatasını 422 yanıtına çevirir.
     @app.exception_handler(RequestValidationError)
     async def _rv(_, e: RequestValidationError):
         details = [{"loc": list(x.get("loc", [])), "msg": x.get("msg"), "type": x.get("type")} for x in e.errors()]

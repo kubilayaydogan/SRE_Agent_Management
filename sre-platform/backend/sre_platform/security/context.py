@@ -14,6 +14,7 @@ session_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("session
 api_key: contextvars.ContextVar[str | None] = contextvars.ContextVar("api_key", default=None)   # prefix
 
 
+# Metin listesini IP ağ nesnelerine çevirir.
 def parse_networks(items) -> tuple:
     out = []
     for item in items:
@@ -24,6 +25,7 @@ def parse_networks(items) -> tuple:
     return tuple(out)
 
 
+# Güvenilen proxy'lere göre X-Forwarded-For'dan gerçek istemci IP'sini çözer.
 def resolve_client_ip(peer: str | None, forwarded_for: str | None, trusted: tuple) -> str | None:
     if not peer:
         return None

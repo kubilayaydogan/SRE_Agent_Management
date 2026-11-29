@@ -166,6 +166,18 @@ def test_chat_stream_and_records(api_settings, tmp_path):
         assert lst["total"] == 1
         convs = (await c.get("/api/conversations?q=yavaşladı", headers=sre)).json()
         assert convs["total"] == 1
+        # Danışma ID ile arama: danışma listesi ve o danışmanın investigation'ları
+        dns = "DNS-" + cid.replace("-", "")[:8].upper()
+        by_id = (await c.get(f"/api/conversations?q={dns}", headers=sre)).json()
+        assert [x["id"] for x in by_id["items"]] == [cid]
+        assert (await c.get("/api/conversations?q=DNS-00000000", headers=sre)).json()["total"] == 0
+        inv_by = (await c.get(f"/api/investigations?q={dns}", headers=sre)).json()
+        assert inv_by["total"] >= 1 and all(x["conversation_id"] == cid for x in inv_by["items"])
+        # danışma dışı inceleme ID'si (MNL-/PRD-/SGK-): önek kaynağı da süzer; bu kayıt danışmadan geldiği için eşleşmez
+        from sre_platform.repositories.base import inceleme_prefix
+        assert inceleme_prefix("sgk-3c3c34c8") == ("watch", "3c3c34c8") and inceleme_prefix("PRD-12") is None
+        own = "MNL-" + inv_id.replace("-", "")[:8].upper()
+        assert (await c.get(f"/api/investigations?q={own}", headers=sre)).json()["total"] == 0
         return inv_id
     with_client(api_settings, tmp_path, fn)
 

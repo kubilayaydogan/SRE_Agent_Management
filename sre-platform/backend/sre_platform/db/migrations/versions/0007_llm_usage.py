@@ -19,6 +19,7 @@ branch_labels = None
 depends_on = None
 
 
+# LLM kullanım ve bütçe takibi tablosunu oluşturur.
 def upgrade() -> None:
     op.create_table(
         'llm_usage',
@@ -38,5 +39,6 @@ def upgrade() -> None:
     op.create_index('ix_llm_usage_run', 'llm_usage', ['run_id'], schema='sre')
 
 
+# LLM kullanım tablosunu kaldırır.
 def downgrade() -> None:
     op.drop_table('llm_usage', schema='sre')

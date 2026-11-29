@@ -45,9 +45,11 @@ _GR_SESSION: ContextVar = ContextVar("sre_gr_session", default=None)
 
 
 class InvestigationRunner:
+    # Runtime'ı bağlar.
     def __init__(self, rt):
         self.rt = rt
 
+    # Investigation'ı memory ve middleware bağlamı içinde çalıştırır.
     async def run(self, inv_id: uuid.UUID, **kw) -> tuple[Investigation, dict | None]:
         """Memory event korelasyonu (run_id, thread_id, ayar snapshot'ı) koşu boyunca bağlanır ve koşu bitince
         çağıranın bağlamına (ör. sohbet turu) geri döner."""
@@ -88,6 +90,7 @@ class InvestigationRunner:
             mw.RUN.reset(mw_token)
             mem_events.CTX.reset(token)
 
+    # Analiz graph'ını thread'de koşturur; olayları işler ve sonucu veritabanına yazar.
     async def _run(self, inv_id: uuid.UUID, *, emit, cancel: threading.Event | None = None,
                    question: str | None = None, mode: str = "chat", core_llm=None,
                    notes: list[str] | None = None, rc=None,
@@ -134,12 +137,15 @@ class InvestigationRunner:
         loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue()
 
+        # Thread'den event loop'taki kuyruğa güvenli biçimde öğe ekler.
         def put(item):
             loop.call_soon_threadsafe(q.put_nowait, item)
 
+        # MCP gateway olayını kuyruğa ekler.
         def on_tool(ev: dict):
             put(("tool", ev))
 
+        # Node güncellemesini kuyruğa ekler; iptal istendiyse çalıştırmayı keser.
         def on_node(name: str, update: dict):
             put(("node", name, {"status": update.get("status"), "iterations": update.get("iterations")}))
             if cancel.is_set():
@@ -286,6 +292,7 @@ class InvestigationRunner:
                                  "message": error, "investigation_id": str(inv_id)})
         return inv, report
 
+    # Açıksa, benzer geçmiş kayıtları analiz için memory bağlamı olarak hazırlar.
     async def _memory_context(self, inv_id: uuid.UUID, rc) -> None:
         """SRE incident analizi memory akışı (Settings: analysis_memory_enabled, varsayılan KAPALI).
 
@@ -323,6 +330,7 @@ class InvestigationRunner:
             log.warning("analysis memory context eklenemedi: %s", type(e).__name__)
             mem_events.publish("MEMORY_BACKEND_ERROR", status="error", error=e, node="memory_context")
 
+    # Yavaş trace kimliklerini ve Davis problem'lerini ek evidence olarak ekler.
     async def _correlate(self, inv_id: uuid.UUID, start, end, emit, rc=None) -> None:
         """Yavaş trace kimlikleri + Davis problemleri → ek kanıt (puanlamayı değiştirmez)."""
         from ..services import correlation
@@ -346,6 +354,7 @@ class InvestigationRunner:
                                               "records": 1, "trace_id": it.get("trace_id"),
                                               "dynatrace_query_id": it.get("dynatrace_query_id")})
 
+    # Kuyruktaki tool ya da node olayını tool kaydına ve kullanıcı olayına çevirir.
     async def _handle(self, item: tuple, inv_id: uuid.UUID, rows: dict, node_t: list, emit,
                       step_override: str | None = None) -> None:
         kind = item[0]
@@ -421,6 +430,7 @@ class InvestigationRunner:
                                               "node": name, "message": msg})
 
 
+# Gateway olayından tool kaydının MCP alanlarını çıkarır.
 def mcp_fields(ev: dict) -> dict:
     """Gateway olayından çağrı kaydının MCP alanları. Gönderilmeyen çağrıda (sent=False) mcp_method yazılmaz."""
     out = {"connector": ev.get("connector"), "request_preview": ev.get("request_preview"),
@@ -430,6 +440,7 @@ def mcp_fields(ev: dict) -> dict:
     return {k: v for k, v in out.items() if v is not None}
 
 
+# Değeri UUID'ye çevirir; geçersizse None döner.
 def _uuid(v) -> uuid.UUID | None:
     try:
         return uuid.UUID(str(v)) if v else None
@@ -437,10 +448,12 @@ def _uuid(v) -> uuid.UUID | None:
         return None
 
 
+# Şu anki UTC zamanını döner.
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Investigation ve rapordan kısa sonuç özetini üretir.
 def summary_of(inv: Investigation, report: dict | None) -> dict[str, Any]:
     r = report or {}
     return {"investigation_id": str(inv.id), "run_id": inv.run_id, "status": inv.status.value,

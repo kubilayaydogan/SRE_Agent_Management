@@ -29,6 +29,7 @@ class Env:
     middleware: dict[str, dict] = field(default_factory=dict)      # name → {mandatory, title, params}
 
 
+# Doğrulama için ortam bilgisini (profiller, connector'lar, policy'ler) veritabanından yükler.
 async def load_env(rt, s: AsyncSession) -> Env:
     from ..db.models import Connector, LlmProfile
     from ..middleware import service as mw_service
@@ -51,11 +52,13 @@ async def load_env(rt, s: AsyncSession) -> Env:
     return env
 
 
+# Doğrulama sorunu sözlüğünü üretir.
 def issue(code: str, message: str, *, node: str | None = None, field_: str | None = None,
           severity: str = "error") -> dict:
     return {"severity": severity, "code": code, "message": message, "node_id": node, "field": field_}
 
 
+# Değerin geçerli bir JSON Schema nesnesi olduğunu kontrol eder.
 def _schema_ok(schema: Any) -> str | None:
     if not isinstance(schema, dict) or schema.get("type") != "object":
         return "şema bir JSON Schema nesnesi olmalı (type: object)"
@@ -69,6 +72,7 @@ def _schema_ok(schema: Any) -> str | None:
     return None
 
 
+# Tanımın şemasını ve graph yapısını (bağlantılar, döngüler, erişilebilirlik) doğrular.
 def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = None) -> tuple[D.Definition | None, list[dict]]:
     """Şema + graph yapısı. Bağımlılık (profil / connector) kontrolü `dependencies`'tedir."""
     out: list[dict] = []
@@ -153,6 +157,7 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
     color: dict[str, int] = {}
     cyc: set[str] = set()
 
+    # Graph'ta döngü arayan derinlik öncelikli gezinme.
     def dfs(u: str, stack: list[str]):
         color[u] = 1
         stack.append(u)
@@ -189,6 +194,7 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
                                               f"{', '.join(sorted(RESERVED))})", field_="settings.instructions.variables"))
     ancestors: dict[str, set[str]] = {}
 
+    # Bir node'un tüm ata node'larını hesaplar.
     def anc(nid: str, path: frozenset = frozenset()) -> set[str]:
         if nid in ancestors:
             return ancestors[nid]
@@ -203,7 +209,9 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
     for n in nodes:
         ov = D.output_var(n)
         if ov:
-            if ov in outputs and outputs[ov] != n.id:
+            # Analyze adımları aynı analiz değişkenini okuyup günceller; bu tekrar beklenen durumdur
+            chained = n.type in D.SRE_STATE_TYPES and n.config.get("input_var") == ov
+            if ov in outputs and outputs[ov] != n.id and not chained:
                 out.append(issue("output_var_duplicate", f"'{ov}' başka bir node'da da üretiliyor ({outputs[ov]})",
                                  node=n.id, field_="output_var", severity="warning"))
             outputs.setdefault(ov, n.id)
@@ -216,6 +224,16 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
         refs = [(k, r) for k, txt in D.text_fields(n).items() for r in D.template_vars(txt)]
         if n.type == "condition" and isinstance(n.config.get("field"), str):
             refs.append(("field", n.config["field"].strip().removeprefix("{{").removesuffix("}}").strip()))
+        refs.extend(D.var_refs(n).items())
+        pre = D.SRE_PREREQ.get(n.type)
+        iv = n.config.get("input_var")
+        if pre and isinstance(iv, str) and iv and not any(
+                by_id[a].type in (pre, "sre_investigate") and D.output_var(by_id[a]) == iv for a in anc(n.id)
+                if a in by_id):
+            label = next(c["label"] for c in D.CATALOG if c["type"] == pre)
+            out.append(issue("sre_order", f"bu adımdan önce '{iv}' değişkenine yazan bir {label} node'u olmalı "
+                                          f"(sıra: Plan → Collect → Analyze → Extra Evidence → Explain → Finalize)",
+                             node=n.id, field_="input_var"))
         for k, r in refs:
             if r.split(".")[0] not in avail:
                 out.append(issue("unknown_variable", f"'{r}' bu node'dan önce üretilmiyor (kullanılabilir: "
@@ -231,11 +249,12 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
     if modes and "scheduled" in modes and io.scheduled_output_format == "json" and io.output_schema is None:
         out.append(issue("scheduled_json_schema", "zamanlanmış çalışmada JSON çıktı için output şeması tanımlayın",
                          field_="settings.io.output_schema"))
-    mcp_n = sum(1 for n in nodes if n.type == "mcp_tool")
+    mcp_n = sum(1 for n in nodes if n.type in D.MCP_NODE_TYPES)
     if mcp_n > d.settings.limits.max_tool_calls:
-        out.append(issue("limit_tool_calls", f"{mcp_n} MCP Tool node'u var; maksimum tool çağrısı "
+        out.append(issue("limit_tool_calls", f"{mcp_n} MCP kullanan node var; maksimum tool çağrısı "
                                              f"{d.settings.limits.max_tool_calls}", field_="settings.limits.max_tool_calls"))
-    llm_n = sum(1 for n in nodes if n.type in ("llm", "structured_output"))
+    llm_n = sum(1 for n in nodes if n.type in D.LLM_NODE_TYPES
+                or (n.type in D.PLATFORM_LLM_TYPES and n.config.get("use_llm", True) is not False))
     if llm_n > d.settings.limits.max_llm_calls:
         out.append(issue("limit_llm_calls", f"{llm_n} LLM node'u var; maksimum LLM çağrısı "
                                             f"{d.settings.limits.max_llm_calls}", field_="settings.limits.max_llm_calls"))
@@ -245,14 +264,17 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
     return d, out
 
 
+# Node'un türüne özgü yapılandırma alanlarını doğrular.
 def _node_config(n: D.Node, d: D.Definition) -> list[dict]:
     c, out = n.config, []
 
+    # Zorunlu metin alanının dolu olduğunu kontrol eder.
     def need(k: str, msg: str):
         v = c.get(k)
         if not (isinstance(v, str) and v.strip()):
             out.append(issue("config_missing", msg, node=n.id, field_=k))
 
+    # Çıktı değişkeni adının geçerli ve ayrılmamış olduğunu kontrol eder.
     def ovar():
         v = c.get("output_var")
         if not (isinstance(v, str) and D.IDENT.match(v)) or v in RESERVED:
@@ -302,9 +324,47 @@ def _node_config(n: D.Node, d: D.Definition) -> list[dict]:
             out.append(issue("config_missing", "karşılaştırma değeri zorunlu", node=n.id, field_="value"))
     elif n.type == "result":
         need("template", "Sonuç şablonu zorunlu (ör. {{answer}})")
+    elif n.type in D.SRE_TYPES:
+        ovar()
+        for k, v in c.items():
+            if k in D.VAR_FIELDS and v not in (None, "") and not (isinstance(v, str) and D.IDENT.match(v)):
+                out.append(issue("config_invalid", "değişken adı geçersiz (küçük harf, rakam, _)", node=n.id, field_=k))
+        if n.type in D.SRE_STATE_TYPES:
+            need("input_var", "analiz değişkenini seçin (Plan node'unun çıktısı, ör. analysis)")
+        if n.type in ("sre_plan", "sre_investigate"):
+            m = c.get("minutes")
+            if isinstance(m, bool) or (isinstance(m, (int, float)) and not 1 <= m <= 43200) or \
+                    (isinstance(m, str) and m.strip() and "{{" not in m and not m.strip().isdigit()):
+                out.append(issue("config_invalid", "dakika 1-43200 arası sayı ya da {{değişken}} olmalı", node=n.id,
+                                 field_="minutes"))
+            bm = c.get("baseline_minutes")
+            if bm is not None and not (isinstance(bm, int) and not isinstance(bm, bool) and 1 <= bm <= 10080):
+                out.append(issue("config_invalid", "baseline kaydırması 1-10080 dakika", node=n.id,
+                                 field_="baseline_minutes"))
+            if isinstance(c.get("end"), str) and c["end"].strip() and not str(c.get("start") or "").strip():
+                out.append(issue("config_invalid", "bitiş verildiyse başlangıç da verilmeli", node=n.id, field_="start"))
+        if n.type in ("sre_collect", "sre_investigate"):
+            from airlab_agent.signals import CATALOG as SIGNALS
+            sig = c.get("signals")
+            if sig is not None and not (isinstance(sig, list) and all(isinstance(x, str) and x in SIGNALS for x in sig)):
+                out.append(issue("config_invalid", f"signals: geçerli değerler {', '.join(SIGNALS)}", node=n.id,
+                                 field_="signals"))
+        if n.type in D.PLATFORM_LLM_TYPES and c.get("use_llm") not in (None, True, False):
+            out.append(issue("config_invalid", "use_llm true / false", node=n.id, field_="use_llm"))
+        if n.type == "sre_recall":
+            if d.settings.memory.source != "platform":
+                out.append(issue("memory_disabled", "Recall için Memory ayarlarında kaynak 'platform' seçin",
+                                 node=n.id, field_="settings.memory.source"))
+            k = c.get("top_k")
+            if k is not None and not (isinstance(k, int) and 1 <= k <= 20):
+                out.append(issue("config_invalid", "top_k 1-20", node=n.id, field_="top_k"))
+        if n.type == "sre_respond":
+            need("analysis_var", "analiz değişkenini seçin (Finalize ya da Investigate çıktısı, ör. analysis)")
+            _model_fields(n, out)
     return out
 
 
+# Node'un model parametrelerini (max_tokens, temperature gibi) doğrular.
 def _model_fields(n: D.Node, out: list[dict]) -> None:
     c = n.config
     mt = c.get("max_tokens")
@@ -316,6 +376,7 @@ def _model_fields(n: D.Node, out: list[dict]) -> None:
         out.append(issue("config_invalid", "stream true / false", node=n.id, field_="stream"))
 
 
+# Node ve agent ayarlarından geçerli modeli ve profili çözer.
 def resolve_model(d: D.Definition, n: D.Node | None, env: Env) -> dict:
     """Çözülmüş model: node ayarı agent varsayılanını geçersiz kılar. Secret yok."""
     m = d.settings.model
@@ -332,11 +393,12 @@ def resolve_model(d: D.Definition, n: D.Node | None, env: Env) -> dict:
             "temperature": c.get("temperature", m.temperature) if "temperature" in c else m.temperature}
 
 
+# Agent'ın bağlantı, yetenek ve policy bağımlılıklarını kontrol eder.
 def dependencies(d: D.Definition, env: Env, *, modes: list[str] | None = None) -> list[dict]:
     """Bağlantı / yetenek / policy kontrolleri. Eksik eşleştirme `dependency_missing` kodlu hatadır."""
     out: list[dict] = []
     s = d.settings
-    llm_nodes = [n for n in d.workflow.nodes if n.type in ("llm", "structured_output")]
+    llm_nodes = [n for n in d.workflow.nodes if n.type in D.LLM_NODE_TYPES]
     if s.model.llm_profile_id and s.model.llm_profile_id not in env.profiles:
         out.append(issue("dependency_missing", "agent LLM profili bu ortamda yok; Model ayarından eşleştirin",
                          field_="settings.model.llm_profile_id"))
@@ -383,7 +445,7 @@ def dependencies(d: D.Definition, env: Env, *, modes: list[str] | None = None) -
         if r["effort"] and known and caps and not caps.get("effort", True):
             out.append(issue("effort_unsupported", f"{model} effort parametresini desteklemiyor", node=nid,
                              field_="effort"))
-    mcp = [n for n in d.workflow.nodes if n.type == "mcp_tool"]
+    mcp = [n for n in d.workflow.nodes if n.type in D.MCP_NODE_TYPES]
     con = env.connectors.get(str(s.tools.connector_id)) if s.tools.connector_id else None
     if s.tools.connector_id and con is None:
         out.append(issue("dependency_missing", "MCP connector bu ortamda yok; MCP ayarından eşleştirin",
@@ -391,7 +453,7 @@ def dependencies(d: D.Definition, env: Env, *, modes: list[str] | None = None) -
     from ..security import policy
     allow_mw = (env.middleware.get("tool_allowlist") or {}).get("params") or {}
     for n in mcp:
-        tool = n.config.get("tool")
+        tool = n.config.get("tool") if n.type == "mcp_tool" else DQL_TOOL     # SRE node'ları execute-dql kullanır
         if con is None:
             if not s.tools.connector_id:
                 out.append(issue("dependency_missing", "MCP connector seçilmedi (MCP ve araçlar ayarı)", node=n.id,
@@ -424,6 +486,7 @@ def dependencies(d: D.Definition, env: Env, *, modes: list[str] | None = None) -
     return out
 
 
+# Verilen aşama için yapısal ve bağımlılık doğrulamalarını birlikte çalıştırır.
 def run_all(raw: dict, env: Env | None, *, name: str | None, modes: list[str] | None,
             stage: str) -> tuple[D.Definition | None, list[dict]]:
     """stage: save (yalnız yapısal hatalar engeller) | test | publish (bağımlılıklar dahil)."""
@@ -436,5 +499,6 @@ def run_all(raw: dict, env: Env | None, *, name: str | None, modes: list[str] | 
     return d, issues
 
 
+# Sorunlar arasından engelleyici olanları (error) seçer.
 def blocking(issues: list[dict]) -> list[dict]:
     return [i for i in issues if i["severity"] == "error"]

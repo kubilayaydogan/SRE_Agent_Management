@@ -309,7 +309,7 @@ export function LlmProvidersSection() {
     <SectionForm
       section="llm"
       title="LLM Providers — görev yönlendirmesi"
-      description="Yalnız gerçekten LLM kullanan adımlar için model seçilir: chat (soru yorumlama, yönlendirme, sohbet cevabı) ve RCA (açıklama). Üst bardaki model seçimi profil modelini ezer."
+      description="Yalnız gerçekten LLM kullanan adımlar için model seçilir: chat (soru yorumlama, yönlendirme, danışma cevabı) ve RCA (açıklama). Üst bardaki model seçimi profil modelini ezer."
       render={render}
       aside={(v) => <Notice tone="info">{String((v.status as { fallback: string }).fallback)}</Notice>}
     >

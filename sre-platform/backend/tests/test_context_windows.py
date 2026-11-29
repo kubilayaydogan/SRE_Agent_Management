@@ -192,3 +192,37 @@ def test_legacy_retry_context_limit_sort_filters_rbac_retention(api_settings, tm
     assert "explain" in facets["nodes"] and facets["models"] == [MODEL]
     assert res["llm_context_calls"] == 1 and left == 4                    # llm_runs_days (180) dışı silindi
     assert bad == 404 and denied == 403 and anon == 401
+
+
+def test_llm_health_reports_failing_streak_and_incident_counts(api_settings, tmp_path):
+    """Üst bar: son LLM çağrısı hata ise kaç çağrıdır böyle olduğu ve sağlayıcı mesajı döner; toparlanınca ok.
+    Incident sekme sayaçları telemetri sorgusu gerektirmeyen kendi endpoint'inden gelir."""
+    async def fn(c, app):
+        from sre_platform.api.routes.catalog import _llm_health
+        h = await login(c)
+        rt = app.state.rt
+        now = datetime.now(timezone.utc)
+        async with transaction(rt.sm) as s:
+            empty = await _llm_health(s)
+            s.add(LlmContextCall(**_synthetic(started_at=now - timedelta(minutes=30), ended_at=now - timedelta(minutes=30))))
+            for i, m in enumerate((None, "Your credit balance is too low to access the Anthropic API.")):
+                s.add(LlmContextCall(**_synthetic(status="error", error_code="AnthropicInvalidRequestError", http_status=400,
+                                                  error_message=m, started_at=now - timedelta(minutes=10 - i),
+                                                  ended_at=now - timedelta(minutes=10 - i))))
+        async with transaction(rt.sm) as s:
+            failing = await _llm_health(s)
+            s.add(LlmContextCall(**_synthetic(started_at=now, ended_at=now)))
+        async with transaction(rt.sm) as s:
+            recovered = await _llm_health(s)
+        before = (await c.get("/api/incidents/counts", headers=h)).json()
+        await c.post("/api/incidents", headers=h, json={"title": "Sayaç testi", "severity": "low"})
+        after = (await c.get("/api/incidents/counts", headers=h)).json()
+        anon = await c.get("/api/incidents/counts")
+        return empty, failing, recovered, before, after, anon.status_code
+
+    empty, failing, recovered, before, after, anon = with_client(api_settings, tmp_path, fn)
+    assert empty is None
+    assert failing["ok"] is False and failing["failed_calls"] == 2 and failing["http_status"] == 400
+    assert "credit balance" in failing["message"]
+    assert recovered["ok"] is True
+    assert after.get("OPEN", 0) == before.get("OPEN", 0) + 1 and anon == 401

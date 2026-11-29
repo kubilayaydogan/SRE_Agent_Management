@@ -3,7 +3,7 @@
  *  Agent özel LangGraph StateGraph kullanır (create_agent yok); hook'lar gerçek çağrı yollarına adapter ile bağlıdır.
  *  Kaydedilmeyen alan "yakalanmadı", desteklenmeyen alan "desteklenmiyor" yazar; örnek veri gösterilmez. */
 import { ConceptHelp } from "@/components/ConceptHelp";
-import { ArrowDown, ArrowUp, ExternalLink, FlaskConical, Lock, ShieldCheck } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ExternalLink, FlaskConical, Lock, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { RangeTabs, RefreshControl, SearchInput } from "@/components/filters";
@@ -127,6 +127,8 @@ export default function AgentMiddlewarePage() {
       { replace: true },
     );
   const ov = useMwOverview(range);
+  // Tek adımda sekme + filtre (KPI bağlantıları): önceki sekmenin filtreleri taşınmaz
+  const go = (t: string, params: Record<string, string> = {}) => setSp({ tab: t, range, ...params }, { replace: true });
   return (
     <Page wide>
       <PageHeader
@@ -142,7 +144,7 @@ export default function AgentMiddlewarePage() {
       />
       <Tabs value={tab} onValueChange={(v) => set("tab", v)} tabs={TABS}>
         <TabPanel value="overview">
-          <OverviewTab range={range} />
+          <OverviewTab range={range} onOpen={go} />
         </TabPanel>
         <TabPanel value="catalog">
           <CatalogTab range={range} open={sp.get("mw")} onOpen={(n) => set("mw", n)} />
@@ -169,21 +171,41 @@ export default function AgentMiddlewarePage() {
 }
 
 // ================================================================================================= Overview
-function OverviewTab({ range }: { range: MwRange }) {
+/** Tıklanabilir KPI hücresi: ilgili sekmeyi filtreli açar. */
+function KpiLink({ onClick, hint, children }: { onClick: () => void; hint: string; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} title={hint} className="block min-w-0 text-left [&>div]:h-full [&>div]:transition-colors [&>div]:hover:bg-surface-2">
+      {children}
+    </button>
+  );
+}
+
+function OverviewTab({ range, onOpen }: { range: MwRange; onOpen: (tab: string, params?: Record<string, string>) => void }) {
   const { data: d, isLoading, error, refetch } = useMwOverview(range);
   const hooks = useMwHooks();
   if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
   return (
     <div className="space-y-4">
-      <MetricStrip className="grid-cols-2 md:grid-cols-4 xl:grid-cols-8">
-        <StatTile loading={isLoading} label="Registered" value={fmtNum(d?.registered)} sub={`${fmtNum(d?.mandatory)} zorunlu`} />
-        <StatTile loading={isLoading} label="Enabled" value={fmtNum(d?.enabled)} />
-        <StatTile loading={isLoading} label="Executions" value={fmtNum(d?.executions)} sub={`${fmtNum(d?.runs)} run`} />
-        <StatTile loading={isLoading} label="Blocked" value={fmtNum(d?.blocked)} />
-        <StatTile loading={isLoading} label="Modified" value={fmtNum(d?.modified)} />
-        <StatTile loading={isLoading} label="Middleware Errors" value={fmtNum(d?.errors)} />
-        <StatTile loading={isLoading} label="Pending Policy Decisions" value="desteklenmiyor" missing sub={d?.pending_policy_note} />
-        <StatTile loading={isLoading} label="Wrapped Calls" value={fmtNum(d?.wrapped_calls)} sub="model + tool" />
+      <MetricStrip className="grid-cols-2 md:grid-cols-4 xl:grid-cols-7">
+        <KpiLink onClick={() => onOpen("catalog")} hint="Catalog'u aç">
+          <StatTile loading={isLoading} label="Registered" value={fmtNum(d?.registered)} sub={`${fmtNum(d?.mandatory)} zorunlu`} />
+        </KpiLink>
+        <StatTile loading={isLoading} label="Enabled" value={fmtNum(d?.enabled)} tone={d && d.enabled < d.registered ? "text-st-warning-ink" : undefined} sub={d && d.enabled < d.registered ? `${fmtNum(d.registered - d.enabled)} kapalı` : undefined} />
+        <KpiLink onClick={() => onOpen("executions")} hint="Execution kayıtlarını aç">
+          <StatTile loading={isLoading} label="Executions" value={fmtNum(d?.executions)} sub={`${fmtNum(d?.runs)} run`} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("executions", { decision: "block" })} hint="Engellenen execution'ları aç">
+          <StatTile loading={isLoading} label="Blocked" value={fmtNum(d?.blocked)} tone={d?.blocked ? "text-st-critical-ink" : undefined} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("executions", { decision: "modify" })} hint="Değiştirilen execution'ları aç">
+          <StatTile loading={isLoading} label="Modified" value={fmtNum(d?.modified)} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("executions", { result: "error" })} hint="Hata veren execution'ları aç">
+          <StatTile loading={isLoading} label="Middleware Errors" value={fmtNum(d?.errors)} tone={d?.errors ? "text-st-critical-ink" : undefined} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("executions", { entry: "call" })} hint="Model / tool çağrılarını aç">
+          <StatTile loading={isLoading} label="Wrapped Calls" value={fmtNum(d?.wrapped_calls)} sub="model + tool" />
+        </KpiLink>
       </MetricStrip>
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -205,6 +227,7 @@ function OverviewTab({ range }: { range: MwRange }) {
           <TimeSeriesChart
             emptyText="Bu aralıkta middleware execution'ı yok"
             format={(v) => fmtNum(v)}
+            integer
             series={[
               { id: "exec", label: "Executions", color: SERIES[0], points: (d?.trend ?? []).map((r) => ({ t: r.t, v: r.executions })) },
               { id: "blocked", label: "Blocked", color: SERIES[1], points: (d?.trend ?? []).map((r) => ({ t: r.t, v: r.blocked })) },
@@ -237,7 +260,6 @@ function HookMap({ hooks, byHook }: { hooks: ReturnType<typeof useMwHooks>["data
                 <th>Hook</th>
                 <th>Bağlandığı gerçek çağrı yolu</th>
                 <th>Adapter</th>
-                <th>LangChain hook</th>
                 <th className="num">Executions</th>
                 <th className="num">Overhead p95</th>
               </tr>
@@ -248,20 +270,28 @@ function HookMap({ hooks, byHook }: { hooks: ReturnType<typeof useMwHooks>["data
                   <td><Mono>{h.hook}</Mono></td>
                   <td className="text-xs">{h.attach}</td>
                   <td className="text-xs">{h.adapter}</td>
-                  <td className="text-xs">{h.langchain_builtin ? "evet" : "hayır (adapter)"}</td>
                   <td className="num">{fmtNum(stats[h.hook]?.executions ?? 0)}</td>
                   <td className="num">{ms(stats[h.hook]?.overhead_p95_ms)}</td>
-                </tr>
-              ))}
-              {hooks.unsupported.map((u) => (
-                <tr key={u.name} className="text-muted">
-                  <td className="text-xs">{u.name}</td>
-                  <td className="text-xs" colSpan={5}>desteklenmiyor — {u.reason}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </TableWrap>
+        {hooks.hooks.every((h) => !h.langchain_builtin) && (
+          <p className="text-xs text-muted">Hook'ların hiçbiri LangChain'in yerleşik hook'u değil; hepsi adapter ile gerçek çağrı yoluna bağlı.</p>
+        )}
+        {hooks.unsupported.length > 0 && (
+          <details className="text-xs">
+            <summary className="cursor-pointer text-muted">Desteklenmeyen özellikler ({hooks.unsupported.length})</summary>
+            <ul className="mt-1.5 space-y-1 text-muted">
+              {hooks.unsupported.map((u) => (
+                <li key={u.name}>
+                  <span className="text-ink-2">{u.name}</span>: {u.reason}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
       </CardBody>
     </Card>
   );
@@ -784,6 +814,7 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
   const cur = run ?? runs.data?.items[0]?.run_id ?? null;
   const tl = useMwTimeline(cur);
   const [open, setOpen] = useState<string | null>(null);
+  const [all, setAll] = useState<boolean | null>(null); // null: varsayılan (sorunsuz çağrılar kapalı)
   const parallel = useMemo(() => new Set((tl.data?.parallel_groups ?? []).flat()), [tl.data]);
   if (runs.error) return <ErrorState error={runs.error} onRetry={() => runs.refetch()} />;
   return (
@@ -841,7 +872,16 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
                 <span>durum: <span className="text-ink-2">{tl.data.status}</span></span>
                 <span>kayıp kayıt: {tl.data.lost_records ?? NOT_CAPTURED}</span>
                 {tl.data.parallel_groups.length > 0 && <span>{tl.data.parallel_groups.length} paralel tool grubu (∥ işaretli)</span>}
+                <span className="ml-auto flex gap-3">
+                  <button type="button" className="text-accent-text hover:underline" onClick={() => setAll(true)}>
+                    Tümünü aç
+                  </button>
+                  <button type="button" className="text-accent-text hover:underline" onClick={() => setAll(false)}>
+                    Tümünü kapat
+                  </button>
+                </span>
               </div>
+              <p className="text-xs text-muted">Her çağrının middleware adımları kapalı gelir; block, modify ya da hata içeren çağrılar açık gelir.</p>
               {tl.data.nested_runs.length > 0 && (
                 <Notice tone="info">
                   İç run'lar:{" "}
@@ -852,9 +892,9 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
                   ))}
                 </Notice>
               )}
-              <ol className="space-y-0.5" aria-label="Yürütme sırası">
+              <ol key={`${cur}|${String(all)}`} className="space-y-0.5" aria-label="Yürütme sırası">
                 {tl.data.tree.map((n) => (
-                  <TreeNode key={n.execution_id} n={n} depth={0} parallel={parallel} onOpen={setOpen} />
+                  <TreeNode key={n.execution_id} n={n} depth={0} parallel={parallel} onOpen={setOpen} all={all} />
                 ))}
               </ol>
             </div>
@@ -866,7 +906,17 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
   );
 }
 
-function TreeNode({ n, depth, parallel, onOpen }: { n: TimelineNode; depth: number; parallel: Set<string>; onOpen: (id: string) => void }) {
+/** Dikkat gerektiren kayıt: block / modify / short_circuit kararı ya da hata (alt kayıtlar dahil). */
+const needsAttention = (n: TimelineNode): boolean =>
+  n.result === "error" || n.decision === "block" || n.decision === "modify" || n.decision === "short_circuit" || n.children.some(needsAttention);
+const countMw = (n: TimelineNode): number => n.children.reduce((a, c) => a + (c.entry_type === "middleware" ? 1 : 0) + countMw(c), 0);
+
+function TreeNode({ n, depth, parallel, onOpen, all }: { n: TimelineNode; depth: number; parallel: Set<string>; onOpen: (id: string) => void; all: boolean | null }) {
+  // Model / tool çağrısının altındaki middleware zinciri daraltılabilir
+  const collapsible = n.entry_type === "call" && n.children.length > 0;
+  const attention = collapsible && needsAttention(n);
+  const [own, setOwn] = useState<boolean | null>(null);
+  const isOpen = !collapsible || (own ?? all ?? attention);
   const label =
     n.entry_type === "agent"
       ? `agent ${n.run_kind ?? ""} — ${n.outcome ?? ""}`
@@ -875,21 +925,32 @@ function TreeNode({ n, depth, parallel, onOpen }: { n: TimelineNode; depth: numb
         : `${n.hook} › ${n.middleware}`;
   return (
     <li>
+      <div className="flex items-center" style={{ paddingLeft: `${depth * 16 + 4}px` }}>
+        {collapsible ? (
+          <button type="button" onClick={() => setOwn(!isOpen)} aria-expanded={isOpen} aria-label={`${n.target ?? "çağrı"}: middleware adımlarını ${isOpen ? "kapat" : "aç"}`}
+            className="shrink-0 rounded p-0.5 text-muted hover:bg-surface-2 hover:text-ink">
+            {isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+          </button>
+        ) : (
+          <span className="w-[18px] shrink-0" />
+        )}
       <button type="button" onClick={() => onOpen(n.execution_id)}
-        className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-surface-2" style={{ paddingLeft: `${depth * 16 + 4}px` }}>
+        className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-surface-2">
         <span className="w-8 shrink-0 text-right text-muted tabular-nums">#{n.sequence}</span>
         {parallel.has(n.execution_id) && <span title="Paralel çalışan tool çağrısı" aria-label="paralel">∥</span>}
         <span className={cn("min-w-0 flex-1 truncate", n.entry_type !== "middleware" && "font-medium text-ink")}>{label}</span>
+        {collapsible && !isOpen && <span className="shrink-0 text-muted">{countMw(n)} middleware · hepsi geçti</span>}
         {n.decision && <DecisionTag d={n.decision} />}
         {n.result === "error" && <ResultTag r="error" />}
         <span className="w-24 shrink-0 text-right text-muted tabular-nums" title="overhead / wrapped">
           {n.overhead_ms != null ? ms(n.overhead_ms) : ""}{n.wrapped_ms != null ? ` · ${ms(n.wrapped_ms)}` : ""}
         </span>
       </button>
-      {n.children.length > 0 && (
+      </div>
+      {n.children.length > 0 && isOpen && (
         <ol>
           {n.children.map((c) => (
-            <TreeNode key={c.execution_id} n={c} depth={depth + 1} parallel={parallel} onOpen={onOpen} />
+            <TreeNode key={c.execution_id} n={c} depth={depth + 1} parallel={parallel} onOpen={onOpen} all={all} />
           ))}
         </ol>
       )}

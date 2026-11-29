@@ -21,17 +21,20 @@ KEY = "llm_model"
 MODELS = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5"}
 
 
+# Runtime'daki Llm çekirdek nesnesini döner.
 def _core(rt):
     port = getattr(rt, "llm", None)
     return getattr(port, "llm", None) if port is not None else None
 
 
+# Etkili llm ayar bölümünü ve satırını döner.
 async def _section(rt, s: AsyncSession) -> tuple[dict, SettingsSection | None]:
     from ..settings import service
     rows = await service.load_rows(s)
     return service.effective_from(rt, rows)["llm"], rows.get("llm")
 
 
+# Etkili model seçimini okuyup LLM istemcisine uygular.
 async def refresh(rt) -> str | None:
     """Etkili seçimi okuyup uygular. Seçili model kimliğini (yoksa None) döndürür; hata akışı durdurmaz."""
     core = _core(rt)
@@ -50,11 +53,13 @@ async def refresh(rt) -> str | None:
     return model
 
 
+# İzinli model listesini döner.
 def _allowed(rt) -> frozenset[str]:
     from ..settings import llm_profiles
     return llm_profiles.allowed_models(rt)
 
 
+# Arayüzden seçilen modeli doğrular, kaydeder ve uygular.
 async def select(rt, model: str | None, *, username: str) -> dict:
     """Üst bar seçimi. `None` / boş = seçimi kaldır (görev LLM profili ya da ortam modeli geçerli olur)."""
     model = model or None
@@ -79,6 +84,7 @@ async def select(rt, model: str | None, *, username: str) -> dict:
     return await state(rt)
 
 
+# Geçerli model seçimini ve seçilebilir modelleri döner.
 async def state(rt) -> dict:
     await refresh(rt)
     core = _core(rt)
@@ -97,6 +103,7 @@ async def state(rt) -> dict:
             "changed_at": row.updated_at.isoformat() if row and row.updated_at else None}
 
 
+# Eski kv model seçimini bir kez Settings'e taşır.
 async def migrate_legacy(rt, s: AsyncSession) -> None:
     """kv.llm_model → Settings llm.model_override (yalnız Settings'te seçim yoksa; bir kez)."""
     from ..settings import service

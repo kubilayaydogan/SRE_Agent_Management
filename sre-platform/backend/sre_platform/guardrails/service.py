@@ -38,21 +38,25 @@ VIOLATION_FLOW = {"open": {"acknowledged", "investigating", "resolved", "false_p
 
 
 class GuardrailError(Exception):
+    # HTTP durumunu, hata kodunu, mesajı ve ayrıntıları saklar.
     def __init__(self, status: int, code: str, message: str, details: list | None = None):
         super().__init__(message)
         self.status, self.code, self.message, self.details = status, code, message, details or []
 
 
+# Şu anki UTC zamanını döner.
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
 # ================================================================================================= audit (hash zinciri)
+# Önceki hash ve satırdan audit zincirinin bir sonraki hash'ini hesaplar.
 def _h(prev: str, row: dict) -> str:
     raw = json.dumps(row, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256((prev + raw).encode()).hexdigest()
 
 
+# Guardrail yönetim olayını hash zincirine ekleyerek audit tablosuna yazar.
 async def audit(s: AsyncSession, *, actor: str, action: str, target: str | None = None, before: Any = None,
                 after: Any = None, detail: str | None = None) -> None:
     # Zincir sırası: aynı anda iki yazıcı aynı prev_hash'i almasın (transaction-level advisory lock)
@@ -70,6 +74,7 @@ async def audit(s: AsyncSession, *, actor: str, action: str, target: str | None 
     await s.flush()
 
 
+# Audit hash zincirini baştan doğrular ve bozulma varsa yerini bildirir.
 async def verify_audit(s: AsyncSession, limit: int = 100000) -> dict:
     rows = (await s.execute(select(GuardrailAuditEvent).order_by(GuardrailAuditEvent.seq).limit(limit))).scalars().all()
     if not rows:
@@ -85,6 +90,7 @@ async def verify_audit(s: AsyncSession, limit: int = 100000) -> dict:
     return {"ok": True, "checked": len(rows), "broken_at": None}
 
 
+# Son guardrail audit olaylarını listeler.
 async def list_audit(s: AsyncSession, limit: int = 100) -> list[dict]:
     rows = (await s.execute(select(GuardrailAuditEvent).order_by(GuardrailAuditEvent.seq.desc()).limit(limit))).scalars()
     return [{"seq": r.seq, "ts": r.ts.isoformat(), "actor": r.actor, "action": r.action, "target": r.target,
@@ -92,6 +98,7 @@ async def list_audit(s: AsyncSession, limit: int = 100) -> list[dict]:
 
 
 # ================================================================================================= yapılandırma
+# Guardrail yapılandırma satırını getirir; yoksa oluşturur.
 async def _config_row(s: AsyncSession, lock: bool = False) -> GuardrailConfiguration:
     q = select(GuardrailConfiguration).where(GuardrailConfiguration.id == 1)
     if lock:
@@ -103,6 +110,7 @@ async def _config_row(s: AsyncSession, lock: bool = False) -> GuardrailConfigura
     return row
 
 
+# Yapılandırma revizyonunu artırır; süreçlerin snapshot'ı yenilemesini tetikler.
 async def bump(s: AsyncSession) -> int:
     row = await _config_row(s, lock=True)
     row.revision += 1
@@ -110,6 +118,7 @@ async def bump(s: AsyncSession) -> int:
     return row.revision
 
 
+# Guardrail genel yapılandırmasını varsayılanlarla birleştirilmiş olarak döner.
 async def get_config(s: AsyncSession) -> dict:
     row = await _config_row(s)
     return {"revision": row.revision, "data": merged_config(row.data), "updated_by": row.updated_by,
@@ -118,6 +127,7 @@ async def get_config(s: AsyncSession) -> dict:
                       "mandatory_enforce": True, "classifier_modes": ["deterministic"]}}
 
 
+# Guardrail yapılandırmasının değerlerini doğrular.
 def validate_config(data: dict) -> dict:
     cfg = merged_config(data)
     bad = []
@@ -156,6 +166,7 @@ def validate_config(data: dict) -> dict:
     return cfg
 
 
+# Yapılandırmayı revizyon kontrolüyle günceller ve audit'e yazar.
 async def update_config(s: AsyncSession, *, actor: str, revision: int, data: dict) -> dict:
     row = await _config_row(s, lock=True)
     if row.revision != revision:
@@ -170,10 +181,12 @@ async def update_config(s: AsyncSession, *, actor: str, revision: int, data: dic
 
 
 # ================================================================================================= policy
+# Policy tanımının SHA-256 özetini hesaplar.
 def _checksum(d: dict) -> str:
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()
 
 
+# Policy'nin sürümlenen tanım sözlüğünü üretir.
 def policy_def(p: GuardrailPolicy, assignments: list) -> dict:
     return {"key": p.key, "name": p.name, "description": p.description, "category": p.category,
             "type": p.policy_type, "severity": p.severity, "mode": p.mode, "status": p.status,
@@ -183,6 +196,7 @@ def policy_def(p: GuardrailPolicy, assignments: list) -> dict:
                                   key=lambda x: (x["scope"], x["value"] or ""))}
 
 
+# Policy'nin API görünümünü (tanım, sürüm, evaluator bilgisi) üretir.
 def view(p: GuardrailPolicy, assignments: list) -> dict:
     d = policy_def(p, assignments)
     ev = evaluators.REGISTRY.get(p.policy_type)
@@ -196,6 +210,7 @@ def view(p: GuardrailPolicy, assignments: list) -> dict:
             "enforced_by": p.bound_to or "guardrail_engine"}
 
 
+# Policy tanımını (ad, tür, aşama, eylem, parametreler) doğrular.
 def validate_def(d: dict, *, existing: GuardrailPolicy | None = None) -> dict:
     """Policy tanımı doğrulaması (backend tek kaynak). Geçersiz → GuardrailError 422."""
     bad: list[str] = []
@@ -259,11 +274,13 @@ def validate_def(d: dict, *, existing: GuardrailPolicy | None = None) -> dict:
     return out
 
 
+# Policy'nin atamalarını getirir.
 async def _assignments(s: AsyncSession, pid: uuid.UUID) -> list[GuardrailPolicyAssignment]:
     return list((await s.execute(select(GuardrailPolicyAssignment)
                                  .where(GuardrailPolicyAssignment.policy_id == pid))).scalars())
 
 
+# Policy'nin atamalarını verilen listeyle değiştirir.
 async def _set_assignments(s: AsyncSession, p: GuardrailPolicy, items: list[dict]) -> None:
     for a in await _assignments(s, p.id):
         await s.delete(a)
@@ -273,6 +290,7 @@ async def _set_assignments(s: AsyncSession, p: GuardrailPolicy, items: list[dict
     await s.flush()
 
 
+# Policy için yeni bir sürüm kaydı oluşturur ve numarasını döner.
 async def _version(s: AsyncSession, p: GuardrailPolicy, d: dict, change: str, actor: str, note: str | None) -> int:
     nxt = (await s.execute(select(func.coalesce(func.max(GuardrailPolicyVersion.version), 0))
                            .where(GuardrailPolicyVersion.policy_id == p.id))).scalar_one() + 1
@@ -282,6 +300,7 @@ async def _version(s: AsyncSession, p: GuardrailPolicy, d: dict, change: str, ac
     return nxt
 
 
+# Tanım sözlüğündeki alanları policy kaydına uygular.
 def _apply(p: GuardrailPolicy, d: dict) -> None:
     p.name, p.description, p.category = d["name"].strip(), d.get("description"), d["category"]
     p.policy_type, p.severity, p.mode, p.status = d["type"], d["severity"], d["mode"], d.get("status", "active")
@@ -289,6 +308,7 @@ def _apply(p: GuardrailPolicy, d: dict) -> None:
     p.mandatory = d["mandatory"]
 
 
+# Eksik yerleşik policy'leri ekler; mevcutlara dokunmaz.
 async def ensure_builtins(s: AsyncSession) -> int:
     """Eksik yerleşik policy'leri ekler (mevcutlara dokunmaz). İdempotent."""
     have = set((await s.execute(select(GuardrailPolicy.key))).scalars())
@@ -323,6 +343,7 @@ async def ensure_builtins(s: AsyncSession) -> int:
     return n
 
 
+# Policy'yi kimliğine ya da anahtarına göre getirir.
 async def get_policy(s: AsyncSession, pid: str) -> GuardrailPolicy:
     try:
         u = uuid.UUID(str(pid))
@@ -334,6 +355,7 @@ async def get_policy(s: AsyncSession, pid: str) -> GuardrailPolicy:
     return p
 
 
+# Policy'leri kategori, arama ve duruma göre listeler.
 async def list_policies(s: AsyncSession, *, category: str | None = None, q: str | None = None,
                         status: str | None = None) -> list[dict]:
     qq = select(GuardrailPolicy).order_by(GuardrailPolicy.category, GuardrailPolicy.priority, GuardrailPolicy.key)
@@ -353,6 +375,7 @@ async def list_policies(s: AsyncSession, *, category: str | None = None, q: str 
     return [view(p, asg.get(p.id, [])) for p in ps]
 
 
+# Policy'yi sürüm geçmişiyle birlikte döner.
 async def policy_detail(s: AsyncSession, pid: str) -> dict:
     p = await get_policy(s, pid)
     vs = (await s.execute(select(GuardrailPolicyVersion).where(GuardrailPolicyVersion.policy_id == p.id)
@@ -364,6 +387,7 @@ async def policy_detail(s: AsyncSession, pid: str) -> dict:
             "evaluator": evaluators.describe(p.policy_type) if p.policy_type in evaluators.REGISTRY else None}
 
 
+# Yeni policy oluşturur, ilk sürümünü ve audit kaydını yazar.
 async def create_policy(s: AsyncSession, *, actor: str, data: dict) -> dict:
     data = {**data, "mode": data.get("mode") or (merged_config((await _config_row(s)).data)
                                                  .get("optional_defaults") or {}).get("mode", "enforce")}
@@ -386,6 +410,7 @@ async def create_policy(s: AsyncSession, *, actor: str, data: dict) -> dict:
     return await policy_detail(s, str(p.id))
 
 
+# Policy'yi sürüm kontrolüyle günceller ve yeni sürüm oluşturur.
 async def update_policy(s: AsyncSession, pid: str, *, actor: str, version: int, data: dict,
                         note: str | None = None) -> dict:
     p = await get_policy(s, pid)
@@ -411,6 +436,7 @@ async def update_policy(s: AsyncSession, pid: str, *, actor: str, version: int, 
     return await policy_detail(s, str(p.id))
 
 
+# Policy'nin önceki bir sürümünü yeniden aktif eder.
 async def activate_version(s: AsyncSession, pid: str, version: int, *, actor: str, rollback: bool = False,
                            note: str | None = None) -> dict:
     """Önceki bir sürümü yeniden aktif eder (rollback). Mandatory kuralları yine uygulanır; aktif sürüm yeni bir sürüm
@@ -437,6 +463,7 @@ async def activate_version(s: AsyncSession, pid: str, version: int, *, actor: st
     return await policy_detail(s, str(p.id))
 
 
+# Policy'yi yeni anahtarla kopyalar.
 async def clone_policy(s: AsyncSession, pid: str, *, actor: str, key: str, name: str | None = None) -> dict:
     p = await get_policy(s, pid)
     if p.bound_to:
@@ -448,18 +475,21 @@ async def clone_policy(s: AsyncSession, pid: str, *, actor: str, key: str, name:
     return out
 
 
+# Policy'nin atamalarını günceller.
 async def assign(s: AsyncSession, pid: str, *, actor: str, version: int, assignments: list[dict]) -> dict:
     return await update_policy(s, pid, actor=actor, version=version, data={"assignments": assignments},
                                note="kapsam değişikliği")
 
 
 # ================================================================================================= ihlaller
+# İhlali gruplayan parmak izini (policy, kod, agent, aşama, tool) hesaplar.
 def fingerprint(ev: dict) -> str:
     raw = "|".join(str(ev.get(k) or "") for k in ("tenant_id", "policy_key", "code", "agent_id", "stage", "node",
                                                     "mcp_server", "tool"))
     return hashlib.sha256(raw.encode()).hexdigest()[:40]
 
 
+# İhlalleri filtre ve sayfalama ile listeler.
 async def list_violations(s: AsyncSession, *, status: str | None = None, severity: str | None = None,
                           category: str | None = None, agent: str | None = None, q: str | None = None,
                           since: datetime | None = None, limit: int = 50, offset: int = 0) -> dict:
@@ -483,6 +513,7 @@ async def list_violations(s: AsyncSession, *, status: str | None = None, severit
     return {"total": total, "items": [violation_view(v) for v in rows]}
 
 
+# İhlal kaydını API sözlüğüne çevirir.
 def violation_view(v: GuardrailViolation) -> dict:
     return {"id": str(v.id), "severity": v.severity, "category": v.category, "policy_key": v.policy_key,
             "agent_id": v.agent_id, "agent_key": v.agent_key, "run_id": v.run_id, "node": v.node, "stage": v.stage,
@@ -493,6 +524,7 @@ def violation_view(v: GuardrailViolation) -> dict:
             "last_evaluation_id": str(v.last_evaluation_id) if v.last_evaluation_id else None}
 
 
+# İhlalin durumunu, atanan kişisini ya da notunu günceller.
 async def update_violation(s: AsyncSession, vid: str, *, actor: str, status: str | None = None,
                            assigned_to: str | None = None, note: str | None = None) -> dict:
     v = await s.get(GuardrailViolation, uuid.UUID(vid), with_for_update=True)
@@ -522,6 +554,7 @@ async def update_violation(s: AsyncSession, vid: str, *, actor: str, status: str
 
 
 # ================================================================================================= onaylar
+# Approval kaydını API sözlüğüne çevirir.
 def approval_view(a: GuardrailApproval) -> dict:
     return {"id": str(a.id), "agent_id": a.agent_id, "agent_key": a.agent_key, "run_id": a.run_id,
             "thread_id": a.thread_id, "requested_action": a.requested_action, "target_resource": a.target_resource,
@@ -534,6 +567,7 @@ def approval_view(a: GuardrailApproval) -> dict:
             "evaluation_id": str(a.evaluation_id) if a.evaluation_id else None}
 
 
+# Süresi dolan bekleyen approval isteklerini expired yapar.
 async def expire_approvals(s: AsyncSession) -> int:
     r = await s.execute(update(GuardrailApproval).where(GuardrailApproval.status == "pending",
                                                         GuardrailApproval.expires_at < now())
@@ -541,6 +575,7 @@ async def expire_approvals(s: AsyncSession) -> int:
     return r.rowcount or 0
 
 
+# Approval isteklerini duruma göre listeler.
 async def list_approvals(s: AsyncSession, *, status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
     await expire_approvals(s)
     qq = select(GuardrailApproval).where(GuardrailApproval.tenant_id == TENANT)
@@ -551,6 +586,7 @@ async def list_approvals(s: AsyncSession, *, status: str | None = None, limit: i
     return {"total": total, "items": [approval_view(a) for a in rows]}
 
 
+# Approval isteğini rol ve four-eyes kontrolüyle onaylar ya da reddeder.
 async def decide_approval(s: AsyncSession, aid: str, *, actor_id: str, actor_role: str, approve: bool,
                           reason: str | None) -> dict:
     a = await s.get(GuardrailApproval, uuid.UUID(aid), with_for_update=True)
@@ -575,6 +611,7 @@ async def decide_approval(s: AsyncSession, aid: str, *, actor_id: str, actor_rol
     return approval_view(a)
 
 
+# Bekleyen approval isteğini iptal eder.
 async def cancel_approval(s: AsyncSession, aid: str, *, actor_id: str) -> dict:
     a = await s.get(GuardrailApproval, uuid.UUID(aid), with_for_update=True)
     if a is None or a.tenant_id != TENANT:
@@ -587,6 +624,7 @@ async def cancel_approval(s: AsyncSession, aid: str, *, actor_id: str) -> dict:
     return approval_view(a)
 
 
+# Onaylı eylem için approval'ı action_hash doğrulamasıyla tek seferlik tüketir.
 async def consume_approval(s: AsyncSession, aid: str, *, consumer: str, tenant_id: str, agent_id: str | None,
                            action: str, resource: str, params: Any, recheck=None) -> GuardrailApproval:
     """Onaylı eylemi yürütmek isteyen bir yürütücünün TEK giriş noktası (bu sürümde yürütücü yok; altyapı hazır).
@@ -616,5 +654,6 @@ async def consume_approval(s: AsyncSession, aid: str, *, consumer: str, tenant_i
     return a
 
 
+# Yapılandırmadan approval zaman aşımı süresini döner.
 def approval_ttl(cfg: dict) -> timedelta:
     return timedelta(minutes=int(cfg.get("approval_timeout_minutes", 60)))

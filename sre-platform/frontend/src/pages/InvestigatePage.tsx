@@ -18,7 +18,7 @@ import type { RunState } from "@/hooks/runReducer";
 import { useAgentRun } from "@/hooks/useAgentRun";
 import { api } from "@/services/api";
 import { useAuth } from "@/services/auth";
-import { cn, fmtTime } from "@/lib/utils";
+import { cn, danismaId, fmtTime } from "@/lib/utils";
 import type { Message, RunOut } from "@/types/api";
 
 const EXAMPLES = [
@@ -29,7 +29,7 @@ const EXAMPLES = [
   "Son 24 saatin error rate'lerini analiz et.",
 ];
 
-/** Takip soruları: sade metin bağlantıları (sohbet "pill"leri değil). */
+/** Takip soruları: sade metin bağlantıları (danışma "pill"leri değil). */
 function Suggestions({ items, onPick, disabled, title = "Takip soruları" }: { items: string[]; onPick: (s: string) => void; disabled?: boolean; title?: string }) {
   if (!items.length) return null;
   return (
@@ -76,7 +76,7 @@ function Turn({ role, children, meta }: { role: "user" | "assistant"; children: 
 
 const SOURCE_LABEL: Record<string, string> = { llm: "Claude", deterministic: "deterministik (LLM yok)", memory: "kayıtlar", guardrail: "güvenlik policy'si" };
 
-/** Yanıtın altındaki "bu yanıt nasıl üretildi" satırı: model + seçim kaynağı ve çalıştırma kayıtlarına bağlantılar. */
+/** Yanıtın altındaki "bu yanıt nasıl üretildi" satırı: model + seçim kaynağı ve run kayıtlarına bağlantılar. */
 function RunLinks({ md, canOpen }: { md: Message["metadata"]; canOpen: boolean }) {
   const inv = md.investigation;
   const m = inv ? (md.llm?.rca ?? md.llm?.chat) : md.llm?.chat;
@@ -84,7 +84,7 @@ function RunLinks({ md, canOpen }: { md: Message["metadata"]; canOpen: boolean }
   return (
     <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
       {m && usedLlm && m.model && (
-        <span title="Neden bu model? Seçim kaynağı çalıştırma başında kaydedilir.">
+        <span title="Neden bu model? Seçim kaynağı run başında kaydedilir.">
           model: <span className="font-mono">{m.model}</span> · kaynak: {sourceLabel(m)}
         </span>
       )}
@@ -104,7 +104,7 @@ function RunLinks({ md, canOpen }: { md: Message["metadata"]; canOpen: boolean }
         </Link>
       )}
       {canOpen && md.run_id && (
-        <Link className="text-accent-text hover:underline" to={`/agent-trace/${encodeURIComponent(md.run_id)}`} title="Bu turun node'ları, state değişiklikleri ve LLM çağrıları">
+        <Link className="text-accent-text hover:underline" to={`/agent-trace/${encodeURIComponent(md.run_id)}`} title="Bu sorunun node'ları, state değişiklikleri ve LLM çağrıları">
           Agent Trace
         </Link>
       )}
@@ -112,7 +112,7 @@ function RunLinks({ md, canOpen }: { md: Message["metadata"]; canOpen: boolean }
   );
 }
 
-/** İlk kullanım: bir sorunun yanıta nasıl dönüştüğü. Her adım, çalıştırma bittikten sonra açılabilen gerçek kayda karşılık gelir. */
+/** İlk kullanım: bir sorunun yanıta nasıl dönüştüğü. Her adım, run bittikten sonra açılabilen gerçek kayda karşılık gelir. */
 function HowItWorks() {
   const steps: [string, string][] = [
     ["Soru", "Agent soruyu yorumlar: hangi servis, hangi zaman aralığı."],
@@ -135,7 +135,7 @@ function HowItWorks() {
         ))}
       </ol>
       <p className="mt-2 text-2xs text-muted">
-        Yanıt geldikten sonra altındaki “Adımları aç”, “Evidence'ı aç” ve “MCP çağrılarını aç” bağlantılarıyla bu çalıştırmanın kendi kayıtlarına gidebilirsiniz. Dynatrace verisi yoksa sonuç “veri yok” olarak
+        Yanıt geldikten sonra altındaki “Adımları aç”, “Evidence'ı aç” ve “MCP çağrılarını aç” bağlantılarıyla bu run'ın kendi kayıtlarına gidebilirsiniz. Dynatrace verisi yoksa sonuç “veri yok” olarak
         gösterilir; örnek veri kullanılmaz.
       </p>
     </details>
@@ -179,7 +179,7 @@ function LiveAnswer({ s }: { s: RunState }) {
         <span>{lastThought?.message ?? "Başlatılıyor…"}</span>
         {s.connection === "reconnecting" && (
           <span className="inline-flex items-center gap-1 text-st-warning-ink">
-            <WifiOff className="size-3.5" /> bağlantı koptu, yeniden bağlanılıyor (çalıştırma sürüyor)
+            <WifiOff className="size-3.5" /> bağlantı koptu, yeniden bağlanılıyor (run sürüyor)
           </span>
         )}
         {s.cancelRequested && s.phase === "streaming" && <span className="text-st-warning-ink">iptal istendi…</span>}
@@ -200,7 +200,7 @@ function LiveAnswer({ s }: { s: RunState }) {
         <div role="alert" className="mt-2 flex items-start gap-2 rounded-md border border-l-2 border-st-critical/50 px-3 py-2 text-xs text-ink">
           <AlertTriangle className="mt-px size-4 shrink-0 text-st-critical" />
           <span>
-            {s.error.code === "cancelled" ? "Çalıştırma iptal edildi." : s.error.code === "timeout" ? "Timeout: analiz süre sınırını aştı." : s.error.message}
+            {s.error.code === "cancelled" ? "Run iptal edildi." : s.error.code === "timeout" ? "Timeout: analiz süre sınırını aştı." : s.error.message}
           </span>
         </div>
       )}
@@ -218,13 +218,13 @@ export default function InvestigatePage() {
   const [pendingUser, setPendingUser] = useState<string | null>(null);
   const [app, setApp] = useState("");
   const [showSide, setShowSide] = useState(false);
-  // Agent seçimi: yeni konuşmada seçilen agent (boş = platform varsayılanı); mevcut konuşma kendi agent'ına bağlıdır
+  // Agent seçimi: yeni danışmada seçilen agent (boş = platform varsayılanı); mevcut danışma kendi agent'ına bağlıdır
   const [pick, setPick] = useState("");
   const bottom = useRef<HTMLDivElement>(null);
   const attachedFor = useRef<string | null>(null);
   const runFailed = useRef(false);
-  // Ekrandaki bekleyen soru ve canlı yanıt hangi konuşmaya ait (yeni konuşmada null). Kullanıcı başka konuşmaya
-  // geçince bu durum taşınmaz; aksi halde yeni sorunun canlı yanıtı listedeki diğer konuşmada da görünür.
+  // Ekrandaki bekleyen soru ve canlı yanıt hangi danışmaya ait (yeni danışmada null). Kullanıcı başka danışmaya
+  // geçince bu durum taşınmaz; aksi halde yeni sorunun canlı yanıtı listedeki diğer danışmada da görünür.
   const owner = useRef<string | null>(conversationId ?? null);
   const gen = useRef(0);
 
@@ -239,7 +239,7 @@ export default function InvestigatePage() {
         qc.invalidateQueries({ queryKey: ["dashboard"] }),
         qc.invalidateQueries({ queryKey: ["wm"] }),
       ]).then(() => {
-        if (g !== gen.current) return; // bu arada başka konuşmaya geçildi
+        if (g !== gen.current) return; // bu arada başka danışmaya geçildi
         setPendingUser(null);
         if (!runFailed.current) run.detach(); // hata/iptal mesajı ekranda kalsın
         runFailed.current = false;
@@ -248,8 +248,8 @@ export default function InvestigatePage() {
   });
   const busy = run.state.phase === "streaming";
 
-  // konuşma değişti: önceki konuşmanın bekleyen sorusu ve canlı yanıtı ekrandan kalkar (run backend'de sürer;
-  // o konuşmaya dönülünce active_run_id üzerinden yeniden bağlanılır)
+  // danışma değişti: önceki danışmanın bekleyen sorusu ve canlı yanıtı ekrandan kalkar (run backend'de sürer;
+  // o danışmaya dönülünce active_run_id üzerinden yeniden bağlanılır)
   useEffect(() => {
     const id = conversationId ?? null;
     if (owner.current === id) return;
@@ -261,7 +261,7 @@ export default function InvestigatePage() {
     attachedFor.current = null;
   }, [conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // sayfa yenilendiyse / başka sekmede başlatıldıysa süren çalıştırmaya yeniden bağlan
+  // sayfa yenilendiyse / başka sekmede başlatıldıysa süren run'a yeniden bağlan
   useEffect(() => {
     const id = conv.data?.id === conversationId ? conv.data?.active_run_id : null;
     if (id && attachedFor.current !== id) {
@@ -290,13 +290,13 @@ export default function InvestigatePage() {
         time_range: time,
       });
       if (g !== gen.current) {
-        // yanıt gelmeden başka konuşmaya geçildi; run kendi konuşmasında sürer, liste yenilensin
+        // yanıt gelmeden başka danışmaya geçildi; run kendi danışmasında sürer, liste yenilensin
         qc.invalidateQueries({ queryKey: ["conversations"] });
         return;
       }
       attachedFor.current = r.run_id;
       if (!conversationId && r.conversation_id) {
-        owner.current = r.conversation_id; // aynı soru yeni konuşmanın sayfasında kalır
+        owner.current = r.conversation_id; // aynı soru yeni danışmanın sayfasında kalır
         nav(`/investigate/${r.conversation_id}`, { replace: true });
         qc.invalidateQueries({ queryKey: ["conversations"] });
       }
@@ -337,7 +337,7 @@ export default function InvestigatePage() {
     if (conversationId && v !== convAgent) {
       setPick(v);
       nav("/investigate");
-      toast.info("Agent değişti: yeni konuşma başlatıldı", { description: "Önceki konuşma kendi agent'ıyla kayıtlı kalır." });
+      toast.info("Agent değişti: yeni danışma başlatıldı", { description: "Önceki danışma kendi agent'ıyla kayıtlı kalır." });
       return;
     }
     setPick(v === defaultAgent ? "" : v);
@@ -346,7 +346,7 @@ export default function InvestigatePage() {
   const agentSlot = canRunAgents && choices.length > 1 && (
     <Select
       aria-label="agent seçimi"
-      title="Soru-Cevap agent'ı. Değiştirmek yeni konuşma başlatır."
+      title="Soru-Cevap agent'ı. Değiştirmek yeni danışma başlatır."
       value={current}
       onChange={(e) => changeAgent(e.target.value)}
       disabled={busy}
@@ -363,7 +363,7 @@ export default function InvestigatePage() {
   );
   const agentNote =
     convAgent && !currentAgent && agentList.data ? (
-      <p className="mt-1 text-2xs text-st-warning-ink">Bu konuşmanın agent'ı artık çalıştırılamıyor (yayından kaldırılmış ya da arşivlenmiş); yeni konuşma başlatın.</p>
+      <p className="mt-1 text-2xs text-st-warning-ink">Bu danışmanın agent'ı artık çalıştırılamıyor (yayından kaldırılmış ya da arşivlenmiş); yeni danışma başlatın.</p>
     ) : currentAgent && currentAgent.kind === "custom" ? (
       <p className="mt-1 text-2xs text-muted">
         Agent: <b>{currentAgent.name}</b> {currentAgent.published_version_label} · {currentAgent.model?.model ?? ""}
@@ -386,13 +386,18 @@ export default function InvestigatePage() {
       {showSide && <div className="fixed inset-0 z-20 bg-black/40 md:hidden" onClick={() => setShowSide(false)} />}
       <section className="flex min-w-0 flex-1 flex-col">
         <div className="flex h-10 items-center gap-2 border-b border-line px-4">
-          <button className="text-ink-2 md:hidden" onClick={() => setShowSide(true)} aria-label="konuşmalar">
+          <button className="text-ink-2 md:hidden" onClick={() => setShowSide(true)} aria-label="danışmalar">
             <PanelLeft className="size-5" />
           </button>
-          <h1 className="truncate text-[13px] font-semibold text-ink">{conv.data?.title ?? (conversationId ? "…" : "Yeni investigation")}</h1>
+          <h1 className="truncate text-[13px] font-semibold text-ink">{conv.data?.title ?? (conversationId ? "…" : "Yeni danışma")}</h1>
           {busy && (
             <span className="ml-2 inline-flex items-center gap-1 text-xs text-accent-text">
               <Loader2 className="size-3.5 animate-spin" /> çalışıyor
+            </span>
+          )}
+          {conversationId && (
+            <span className="shrink-0 font-mono text-2xs text-muted" title={`Danışma ID · ${conversationId}`}>
+              {danismaId(conversationId)}
             </span>
           )}
           <FocusBar conversationId={conversationId} busy={busy} canEdit={canRun} />
@@ -411,10 +416,10 @@ export default function InvestigatePage() {
                 <div className="flex items-start gap-3">
                   <Search className="mt-0.5 size-4 shrink-0 text-muted" />
                   <div>
-                    <p className="text-[13px] font-medium text-ink">Yeni investigation</p>
+                    <p className="text-[13px] font-medium text-ink">Yeni danışma</p>
                     <p className="mt-0.5 max-w-2xl text-xs text-muted">
                       Agent Dynatrace MCP üzerinden servis, PostgreSQL, log ve trace verilerini toplar; evidence'ı ilişkilendirir, deterministik risk score hesaplar ve
-                      geçmiş investigation'larla karşılaştırır. Sonuç, investigation kaydı olarak saklanır.
+                      geçmiş incelemelerle karşılaştırır. Sonuç, inceleme kaydı olarak saklanır.
                     </p>
                   </div>
                 </div>
@@ -430,7 +435,7 @@ export default function InvestigatePage() {
             {conv.data?.resumable && !busy && (
               <div className="flex items-center gap-3 rounded-md border border-l-2 border-st-warning/50 bg-surface px-3 py-2 text-[13px]">
                 <AlertTriangle className="size-4 shrink-0 text-st-warning" />
-                <span className="flex-1">Son tur yarıda kaldı (ör. servis yeniden başlatıldı). Kaldığı adımdan sürdürülebilir: {conv.data.pending_steps.join(", ")}</span>
+                <span className="flex-1">Son soru yarıda kaldı (ör. servis yeniden başlatıldı). Kaldığı adımdan sürdürülebilir: {conv.data.pending_steps.join(", ")}</span>
                 {canRun && (
                   <Button size="sm" variant="outline" onClick={resume}>
                     <RotateCcw /> Sürdür

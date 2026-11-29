@@ -10,7 +10,7 @@ import { useAuth } from "@/services/auth";
 import type { InvestigationSummary } from "@/types/api";
 import { FeedbackBar } from "./FeedbackBar";
 
-/** Araştırma özeti kartı (sohbet içinde). Tüm değerler kayıttan gelir; eksikler açıkça belirtilir. */
+/** Araştırma özeti kartı (danışma içinde). Tüm değerler kayıttan gelir; eksikler açıkça belirtilir. */
 export function InvestigationCard({ inv }: { inv: InvestigationSummary }) {
   const { can } = useAuth();
   const nav = useNavigate();
@@ -22,7 +22,7 @@ export function InvestigationCard({ inv }: { inv: InvestigationSummary }) {
   return (
     <div className="mt-3 rounded-md border border-line">
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-        <span className="text-xs font-medium text-ink">Investigation</span>
+        <span className="text-xs font-medium text-ink">İnceleme</span>
         <InvestigationStatusBadge status={inv.status} />
         <SeverityBadge severity={inv.severity} />
         <ConfidenceBadge confidence={inv.confidence} />

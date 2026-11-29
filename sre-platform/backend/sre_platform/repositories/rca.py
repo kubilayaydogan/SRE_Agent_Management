@@ -15,6 +15,7 @@ from ..db.models import AgentFeedback, Confidence, RcaReport, Verdict
 from .base import NotFound, Page, order_by, paginate, ts_match, ts_rank
 
 
+# Investigation için maskelenmiş alanlarla yeni RCA raporu oluşturur.
 async def create(s: AsyncSession, inv_id: uuid.UUID, data: dict[str, Any]) -> RcaReport:
     txt = lambda k: redact_text(data[k]) if data.get(k) else None  # noqa: E731
     r = RcaReport(investigation_id=inv_id, incident_id=data.get("incident_id"), application_id=data.get("application_id"),
@@ -34,6 +35,7 @@ async def create(s: AsyncSession, inv_id: uuid.UUID, data: dict[str, Any]) -> Rc
     return r
 
 
+# RCA raporunu kimliğine göre getirir; yoksa NotFound yükseltir.
 async def get(s: AsyncSession, rca_id: uuid.UUID) -> RcaReport:
     r = await s.get(RcaReport, rca_id)
     if r is None:
@@ -41,6 +43,7 @@ async def get(s: AsyncSession, rca_id: uuid.UUID) -> RcaReport:
     return r
 
 
+# Investigation'ın en son RCA raporunu döner.
 async def latest_for(s: AsyncSession, inv_id: uuid.UUID) -> RcaReport | None:
     return (await s.execute(select(RcaReport).where(RcaReport.investigation_id == inv_id)
                             .order_by(RcaReport.generated_at.desc()).limit(1))).scalar_one_or_none()
@@ -49,6 +52,7 @@ async def latest_for(s: AsyncSession, inv_id: uuid.UUID) -> RcaReport | None:
 SORTS = {"generated_at": RcaReport.generated_at, "confidence": RcaReport.confidence, "title": RcaReport.title}
 
 
+# RCA raporlarını filtre ve sayfalama ile listeler.
 async def list_(s: AsyncSession, *, application_id: str | None = None, incident_id: uuid.UUID | None = None,
                 investigation_id: uuid.UUID | None = None, q: str | None = None, since: datetime | None = None,
                 page: int = 1, size: int = 25, sort: str | None = None) -> Page[RcaReport]:
@@ -71,6 +75,7 @@ async def list_(s: AsyncSession, *, application_id: str | None = None, incident_
 
 
 # ---------------------------------------------------------------- geri bildirim
+# Kullanıcının investigation geri bildirimini ekler ya da günceller.
 async def upsert_feedback(s: AsyncSession, *, inv_id: uuid.UUID, user_id: uuid.UUID, verdict: Verdict,
                           rating: int | None = None, comment: str | None = None,
                           rca_id: uuid.UUID | None = None) -> AgentFeedback:
@@ -87,11 +92,13 @@ async def upsert_feedback(s: AsyncSession, *, inv_id: uuid.UUID, user_id: uuid.U
     return await s.get(AgentFeedback, fid, populate_existing=True)
 
 
+# Investigation'a verilen geri bildirimleri döner.
 async def feedback_for(s: AsyncSession, inv_id: uuid.UUID) -> list[AgentFeedback]:
     return list((await s.execute(select(AgentFeedback).where(AgentFeedback.investigation_id == inv_id)
                                  .order_by(AgentFeedback.created_at))).scalars())
 
 
+# Geri bildirim sayılarını verdict'e göre özetler.
 async def feedback_summary(s: AsyncSession) -> dict[str, int]:
     rows = (await s.execute(select(AgentFeedback.verdict, func.count()).group_by(AgentFeedback.verdict))).all()
     return {v.value: n for v, n in rows}

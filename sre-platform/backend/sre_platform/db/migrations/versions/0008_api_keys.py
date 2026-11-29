@@ -17,6 +17,7 @@ branch_labels = None
 depends_on = None
 
 
+# API key tablosunu oluşturur.
 def upgrade() -> None:
     op.create_table(
         'api_keys',
@@ -37,5 +38,6 @@ def upgrade() -> None:
     op.create_index('ix_api_keys_owner', 'api_keys', ['owner_id'], schema='sre')
 
 
+# API key tablosunu kaldırır.
 def downgrade() -> None:
     op.drop_table('api_keys', schema='sre')

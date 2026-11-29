@@ -32,11 +32,13 @@ log = logging.getLogger("sre.worker")
 STOP = asyncio.Event()
 
 
+# Başlangıç ve bitişi TSİ saatiyle aralık metnine çevirir (başlıkta 'TSİ' eki yazılmaz).
 def _span(start, end) -> str:
     from airlab_agent.timefmt import span
-    return span(start, end)
+    return span(start, end, label=False)
 
 
+# Hiçbir şey yapmayan olay yayıcı.
 async def _noop(*_a, **_k):
     return None
 
@@ -45,19 +47,23 @@ async def _noop(*_a, **_k):
 class WatchJob:
     """Watcher thread'de çalışır; PG durumu kalıcıdır, worker yeniden başlasa da aynı pencere iki kez sayılmaz."""
 
+    # Watch durum deposunu ve platform watcher'ı kurar.
     def __init__(self, rt):
         from .services.watch_pg import PgStateStore, PlatformWatcher
         self.store = PgStateStore(rt.ps.libpq_url)
         self.watcher = PlatformWatcher(rt, asyncio.get_running_loop(), self.store)
 
+    # Watch'ın bir turunu thread'de çalıştırır ve durumunu döner.
     async def __call__(self, rt, params: dict) -> dict[str, Any]:
         r = await asyncio.to_thread(self.watcher.tick)
         return {**r, **self.watcher.status()}
 
+    # Durum deposu bağlantısını kapatır.
     def close(self):
         self.store.close()
 
 
+# Zamanlamada seçili agent ile health check çalıştırır.
 async def health_check(rt, params: dict) -> dict[str, Any]:
     """Health check: schedule'da seçili agent (varsayılan gömülü SRE Agent). Özel agent seçildiyse onun yayımlanmış
     sürümü zamanlanmış modda çalışır; çalıştırılamıyorsa koşu nedeniyle kaydedilir (başka agent'a geçilmez)."""
@@ -86,6 +92,7 @@ async def health_check(rt, params: dict) -> dict[str, Any]:
     return out
 
 
+# Custom agent'ı zamanlanmış olarak çalıştırır ve sonucunu özetler.
 async def _custom_agent(rt, params: dict, *, schedule_name: str) -> dict[str, Any]:
     from .builder import runs as agent_runs
     from .builder import service as agents
@@ -113,11 +120,13 @@ async def _custom_agent(rt, params: dict, *, schedule_name: str) -> dict[str, An
     return out
 
 
+# Agent Builder zamanlamasının işini çalıştırır.
 async def agent_run(rt, params: dict) -> dict[str, Any]:
     """Agent Builder schedule'ı (job_type=agent_run)."""
     return await _custom_agent(rt, params, schedule_name=params.get("_job_name") or "agent")
 
 
+# Gömülü SRE Agent ile son pencere için zamanlanmış investigation çalıştırır.
 async def _system_health_check(rt, params: dict) -> dict[str, Any]:
     from airlab_agent.graph import new_run_id
 
@@ -138,14 +147,14 @@ async def _system_health_check(rt, params: dict) -> dict[str, Any]:
     start = end - timedelta(minutes=int(params.get("window_minutes", ps.health_check_window_minutes)))
     async with transaction(rt.sm) as s:
         inv = await investigations.create(s, run_id=new_run_id("hc"), trigger=Trigger.SCHEDULED,
-                                          title=f"Zamanlanmış sağlık kontrolü {_span(start, end)}",
+                                          title=f"Periyodik inceleme {_span(start, end)}",
                                           window_start=start, window_end=end,
                                           description="Periyodik analiz (sre-worker)")
         inv_id = inv.id
     llm = rt.llm.llm if (eff["agent"]["scheduled_llm"] and rt.llm is not None and hasattr(rt.llm, "llm")) else None
     async with rt.sem:
         done, report = await InvestigationRunner(rt).run(inv_id, emit=_noop, mode="scheduled", core_llm=llm,
-                                                         notes=["zamanlanmış sağlık kontrolü"])
+                                                         notes=["periyodik kontrol"])
     if report:
         await rt.memory.remember_investigation(done, user_id=None, conversation_id=None)
     out: dict[str, Any] = {"investigation_id": str(done.id), "status": done.status.value,
@@ -156,7 +165,7 @@ async def _system_health_check(rt, params: dict) -> dict[str, Any]:
         out["models"] = srt.models_view(llm_snap.get("effective"), ("rca",)) if (llm_snap.get("run") or {}).get("used") \
             else []
     if done.status == InvestigationStatus.FAILED:          # iş geçmişinde başarısız görünsün (araştırma kaydı da FAILED)
-        raise RuntimeError(f"sağlık kontrolü analizi başarısız (araştırma {done.id}): {done.error or '?'}"[:1500])
+        raise RuntimeError(f"periyodik inceleme başarısız (inceleme {done.id}): {done.error or '?'}"[:1500])
     # Yüksek/kritik ve mekanizması belli bulgu → incident (aynı mekanizma için tek açık kayıt). Watch açık bir
     # incident yürütüyorsa yalnız ona bağlanır (çift incident yok).
     if done.status == InvestigationStatus.COMPLETED and done.severity in (Severity.HIGH, Severity.CRITICAL) \
@@ -170,7 +179,7 @@ async def _system_health_check(rt, params: dict) -> dict[str, Any]:
                         s, title=f"Sağlık kontrolü: {done.root_cause_hypothesis or done.primary_mechanism}"[:300],
                         source=IncidentSource.AGENT, severity=done.severity, investigation_id=done.id,
                         application_id=done.application_id, dedup_key=f"health:{done.primary_mechanism}",
-                        description="Zamanlanmış health check yüksek riskli bir mechanism tespit etti.")
+                        description="Periyodik inceleme yüksek riskli bir mechanism tespit etti.")
                     out["incident_created"] = True
                 except Conflict:
                     target = await incidents.open_by_dedup(s, f"health:{done.primary_mechanism}")
@@ -180,6 +189,7 @@ async def _system_health_check(rt, params: dict) -> dict[str, Any]:
     return out
 
 
+# Saklama süresi dolan kayıtları siler ve silme olduysa audit'e yazar.
 async def retention(rt, params: dict) -> dict[str, Any]:
     """Kategori başına saklama süresi Settings > Retention'dan (services/retention.py). Silme olduysa tek audit."""
     from .security import audit, sessions
@@ -207,6 +217,7 @@ async def retention(rt, params: dict) -> dict[str, Any]:
     return out
 
 
+# LangSmith senkron işini çalıştırır.
 async def langsmith_sync(rt, params: dict) -> dict[str, Any]:
     from .services.langsmith_sync import sync
     return await sync(rt, params)
@@ -215,6 +226,7 @@ async def langsmith_sync(rt, params: dict) -> dict[str, Any]:
 HEARTBEAT = os.getenv("SRE_WORKER_HEARTBEAT", os.path.join(tempfile.gettempdir(), "sre-worker.heartbeat"))
 
 
+# Container healthcheck'i için heartbeat dosyasını günceller.
 def _heartbeat() -> None:
     """Container healthcheck'i için: başarılı her turdan sonra dosya zamanı güncellenir (DB'ye erişebilen canlı worker)."""
     try:
@@ -224,6 +236,7 @@ def _heartbeat() -> None:
         pass
 
 
+# Güvenlik operasyonları işini çalıştırır.
 async def security_ops(rt, params: dict) -> dict[str, Any]:
     from .services.security_ops import run
     return await run(rt, params)
@@ -236,6 +249,7 @@ HANDLERS = {"health_check": health_check, "retention": retention, "langsmith_syn
 JOB_TYPES = {"watch": "watch", "health-check": "health_check", "langsmith-sync": "langsmith_sync"}
 
 
+# Zamanlanmış iş tanımlarını etkili ayarlardan oluşturur ya da günceller.
 async def ensure_jobs(rt) -> None:
     """İş tanımlarını etkili ayarlardan (Settings > Scheduling; yoksa ortam değişkenleri) oluşturur/günceller."""
     from .settings import runtime as srt
@@ -250,6 +264,7 @@ async def ensure_jobs(rt) -> None:
 
 
 # ---------------------------------------------------------------- döngü
+# Zamanı gelen işleri lease ile alıp çalıştırır ve sonuçlarını kaydeder.
 async def run_due(rt, worker_id: str, handlers: dict, *, lease_s: int) -> list[dict]:
     """Vadesi gelen işleri kiralayıp çalıştırır (tek tur)."""
     done = []
@@ -284,6 +299,7 @@ async def run_due(rt, worker_id: str, handlers: dict, *, lease_s: int) -> list[d
     return done
 
 
+# Süre sınırını aşmış çalışıyor durumundaki kayıtları kapatır.
 async def reconcile(rt, *, lease_s: int) -> dict[str, int]:
     """Süre sınırını aşmış 'çalışıyor' kayıtlarını (investigation, iş, agent çalıştırması) kapatır."""
     from .services.reconcile import close_interrupted
@@ -293,6 +309,7 @@ async def reconcile(rt, *, lease_s: int) -> dict[str, int]:
         return await close_interrupted(s, run_timeout_s=timeout, lease_s=lease_s)
 
 
+# Worker döngüsü: işleri lease ile alır, çalıştırır ve sonuçlarını kaydeder.
 async def main(ps: PlatformSettings, *, once: bool = False, runtime=None) -> int:
     from .agent.runtime import create_runtime
     from .api.app import bootstrap

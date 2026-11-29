@@ -7,10 +7,15 @@ import { AppSelect, SearchInput } from "@/components/filters";
 import { Button, Card, Input, Label, Select, Textarea } from "@/components/ui/primitives";
 import { Dialog } from "@/components/ui/overlay";
 import { EmptyState, ErrorState, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
-import { useDashboard, useIncidentMutations, useIncidents } from "@/hooks/queries";
+import { useQuery } from "@tanstack/react-query";
+import { useIncidentMutations, useIncidents } from "@/hooks/queries";
+import { api } from "@/services/api";
 import { useAuth } from "@/services/auth";
 import { cn, fmtRelative, fmtTime } from "@/lib/utils";
 import type { IncidentStatus, Severity } from "@/types/api";
+
+/** Incident'ı açan: sağlık kontrolü (eşik aşımı), kullanıcı ya da agent. */
+const SOURCE_TR: Record<string, string> = { watch: "Sağlık kontrolü", manual: "Manuel", agent: "Agent" };
 
 const TABS: { v: string; l: string; s: IncidentStatus[] }[] = [
   { v: "active", l: "Aktif", s: ["OPEN", "INVESTIGATING", "MITIGATED"] },
@@ -97,7 +102,13 @@ export default function IncidentsPage() {
     size: 50,
     sort,
   });
-  const counts = useDashboard("15m").data?.incident_counts ?? {};
+  // Sayaçlar kendi hafif endpoint'inden gelir (Overview özeti telemetri sorguladığı için saniyeler sürer);
+  // yüklenene kadar sayı gösterilmez — "0" yanıltıcı olur.
+  const counts = useQuery({
+    queryKey: ["incidents", "counts"],
+    queryFn: () => api.get<Partial<Record<IncidentStatus, number>>>("/incidents/counts"),
+    refetchInterval: 30_000,
+  }).data;
   const active = ["q", "app", "severity"].filter((k) => g(k)).length;
 
   return (
@@ -115,7 +126,7 @@ export default function IncidentsPage() {
       />
       <div role="tablist" aria-label="durum" className="mb-3 flex flex-wrap gap-0.5 border-b border-line">
         {TABS.map((t) => {
-          const n = t.s.length ? t.s.reduce((a, s) => a + (counts[s] ?? 0), 0) : undefined;
+          const n = t.s.length && counts ? t.s.reduce((a, s) => a + (counts[s] ?? 0), 0) : undefined;
           return (
             <button
               key={t.v}
@@ -193,7 +204,7 @@ export default function IncidentsPage() {
                         <IncidentStatusBadge status={i.status} />
                       </td>
                       <td>{i.application_id ? <AppTag id={i.application_id} /> : <span className="text-xs text-muted">—</span>}</td>
-                      <td className="text-xs">{i.source}</td>
+                      <td className="text-xs">{SOURCE_TR[i.source] ?? i.source}</td>
                       <td className="num text-xs">{fmtTime(i.detected_at)}</td>
                       <td className="num text-xs text-muted">{fmtRelative(i.updated_at)}</td>
                     </tr>

@@ -26,7 +26,7 @@ export function fmtPct(ratio: number | null | undefined, digits = 1): string {
 
 export function fmtDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return NA;
-  if (ms < 1000) return `${ms} ms`;
+  if (ms < 1000) return `${fmtNum(ms, ms < 10 ? 2 : 0)} ms`; // kesirli değer ham yazılmaz (750.006 → 750 ms)
   const s = ms / 1000;
   if (s < 60) return `${fmtNum(s, 1)} sn`;
   return `${Math.floor(s / 60)} dk ${Math.round(s % 60)} sn`;
@@ -69,6 +69,29 @@ export function fmtRelative(iso: string | null | undefined, now: number = Date.n
 
 export function shortId(id: string | null | undefined): string {
   return id ? id.slice(0, 8) : NA;
+}
+
+/** Danışma ID: danışmanın (conversation) kimliğinden üretilen kısa, okunur ad. Aynı danışma her ekranda aynı ID'yi taşır. */
+export function danismaId(id: string | null | undefined): string {
+  return id ? `DNS-${id.replace(/-/g, "").slice(0, 8).toUpperCase()}` : NA;
+}
+
+/** İncelemeyi başlatan kaynağın adı (tek ad: her ekranda aynı). */
+export const KAYNAK_TR: Record<string, string> = {
+  chat: "Danışma",
+  manual: "Manuel inceleme",
+  scheduled: "Periyodik inceleme",
+  watch: "Sağlık kontrolü",
+  import: "İçe aktarım",
+};
+
+const INCELEME_ID_PREFIX: Record<string, string> = { manual: "MNL", scheduled: "PRD", watch: "SGK" };
+
+/** Danışma dışı incelemelerin ID'si: kaynağa göre önek + inceleme kimliğinin ilk 8 hex karakteri
+ *  (MNL- manuel inceleme, PRD- periyodik inceleme, SGK- sağlık kontrolü). Danışmadan başlayanlar Danışma ID taşır. */
+export function incelemeId(trigger: string | null | undefined, id: string | null | undefined): string | null {
+  const pre = trigger ? INCELEME_ID_PREFIX[trigger.toLowerCase()] : undefined;
+  return pre && id ? `${pre}-${id.replace(/-/g, "").slice(0, 8).toUpperCase()}` : null;
 }
 
 export function qs(params: Record<string, unknown>): string {

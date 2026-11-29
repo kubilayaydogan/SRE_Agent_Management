@@ -1,9 +1,10 @@
-/* Agent Trace: bir agent çalıştırmasının LangGraph node / state / stream, LLM ve Pydantic olayları.
-   Liste → /agent-trace ; detay → /agent-trace/:key (?ev=<event_id>&f=<kategori>). Payload'lar sunucuda maskelenmiştir. */
+/* Agent Trace: bir agent run'ının LangGraph node / state / stream, LLM ve Pydantic olayları.
+   Liste → /agent-trace ; detay → /agent-trace/:key (?ev=<event_id>&v=events&f=<kategori>). Payload'lar sunucuda maskelenmiştir.
+   Tek akış: danışma turunun başlattığı analiz ayrı bir run olarak değil, `investigate` adımının içinde gösterilir. */
 import { ConceptHelp } from "@/components/ConceptHelp";
-import { ArrowRight, ExternalLink, Radio } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { ArrowRight, CornerDownRight, ExternalLink, Radio, X } from "lucide-react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { JsonView } from "@/components/JsonView";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
@@ -11,10 +12,11 @@ import { Tabs, TabPanel } from "@/components/ui/overlay";
 import { Badge, buttonVariants, Card, Input, Mono, Segmented, Select, Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Notice, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import { useAgentTrace, useAgentTraces, useNodeExec, useTraceCall, useTraceEvent } from "@/hooks/queries";
-import { useAgents } from "@/features/agentbuilder/api";
+import { NODE_TR, useAgents } from "@/features/agentbuilder/api";
+import { NODE_GUIDE } from "@/features/agentbuilder/guide";
 import { streamRun } from "@/services/sse";
-import { cn, fmtDuration, fmtTime } from "@/lib/utils";
-import type { NodeExec, Snapshot, TraceCapture, TraceDetail, TraceEventFull, TraceEventMeta, TraceEventType, TraceRun } from "@/types/api";
+import { cn, danismaId, fmtDuration, fmtTime } from "@/lib/utils";
+import type { NodeExec, Snapshot, TraceCapture, TraceChildRun, TraceDetail, TraceEventFull, TraceEventMeta, TraceEventType, TraceSessionRun } from "@/types/api";
 
 // ---------------------------------------------------------------- sözlük
 export const EVENT_TR: Record<TraceEventType, string> = {
@@ -60,19 +62,175 @@ const STATUS_TR: Record<string, string> = {
   cancelled: "iptal edildi",
   queued: "kuyrukta",
 };
-const KIND_TR = { analysis: "Analiz", chat_turn: "Sohbet turu", custom_agent: "Özel agent" } as const;
-const NOT_RECORDED = "Bu çalıştırma için trace verisi kaydedilmemiş";
+const KIND_TR = { analysis: "Analiz", chat_turn: "Soru", custom_agent: "Özel agent" } as const;
+const TRIGGER_TR: Record<string, string> = { chat: "Danışma", manual: "Manuel inceleme", scheduled: "Periyodik inceleme", watch: "Sağlık kontrolü", incident: "Incident", test: "Test" };
+const triggerLabel = (t: string | null | undefined) => (t ? (TRIGGER_TR[t.toLowerCase()] ?? t) : "—");
+const NOT_RECORDED = "Bu run için trace verisi kaydedilmemiş";
 const UNOBSERVED = "Gözlemlenemedi";
 
-function StatusDot({ status }: { status: string }) {
+/** Gömülü graph'ların node'ları ne yapar (adım listesinde düz dille gösterilir). Özel agent node'larında açıklama yoktur. */
+export const NODE_INFO: Record<string, string> = {
+  route: "Soruyu yorumlar; ne istendiğini ve zaman aralığını belirler",
+  investigate: "Analizi başlatır ve sonucunu danışmaya taşır",
+  recall: "Geçmiş inceleme, incident, RCA ve runbook kayıtlarını getirir",
+  respond: "Yanıtı yazar ve kullanıcıya stream eder",
+  plan: "İncelenecek ve karşılaştırılacak zaman aralıklarını belirler",
+  collect: "Dynatrace MCP üzerinden signal'ları toplar",
+  analyze: "Risk score ve mechanism'leri hesaplar",
+  extra_evidence: "Bulunan mechanism için ek evidence toplar",
+  explain: "Bulguların açıklamasını yazar (LLM ya da deterministik)",
+  finalize: "Raporu oluşturur ve kaydeder",
+};
+
+/** Özel agent run'ında node kimliği → tasarımdaki etiket ve tür (adım listesinde kimlik yerine gösterilir). */
+type NodeMeta = Record<string, { label?: string | null; type?: string | null }>;
+const TraceCtx = createContext<{ nodes: NodeMeta; custom: boolean }>({ nodes: {}, custom: false });
+/** Adımın görünen adı, alt satırı (kimlik · tür) ve ne yaptığı. Gömülü agent'ta node adı ve sabit açıklama kullanılır. */
+function nodeText(c: { nodes: NodeMeta; custom: boolean }, node: string): { title: string; sub: string | null; info: string | undefined } {
+  if (!c.custom) return { title: node, sub: null, info: NODE_INFO[node] };
+  const m = c.nodes[node];
+  const title = m?.label || node;
+  const type = m?.type ?? null;
+  return { title, sub: [title !== node ? node : null, type ? (NODE_TR[type] ?? type) : null].filter(Boolean).join(" · ") || null, info: type ? NODE_GUIDE[type]?.what : undefined };
+}
+
+const fmtTok = (n: number) => n.toLocaleString("tr-TR");
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+/** Akıştaki LLM yanıtlarının token toplamı (üst + alt run). */
+export function tokenTotals(flow: TraceEventMeta[]): { input: number; output: number; calls: number } {
+  const t = { input: 0, output: 0, calls: 0 };
+  for (const e of flow)
+    if (e.event_type === "llm_response" && e.summary && (e.summary.input_tokens != null || e.summary.output_tokens != null)) {
+      t.input += num(e.summary.input_tokens);
+      t.output += num(e.summary.output_tokens);
+      t.calls += 1;
+    }
+  return t;
+}
+
+/** Bilinen koşullu kenarlar: kararın seçebileceği node'lar, akış sırasıyla. Karar sondakilerden birini seçtiyse öncekiler atlanmıştır. */
+const ROUTE_CHAIN: Record<string, string[]> = { after_route: ["investigate", "recall", "respond"], needs_extra: ["extra_evidence", "explain"] };
+
+function StatusDot({ status, label = true }: { status: string; label?: boolean }) {
   const tone =
-    status === "completed" ? "bg-st-good" : status === "running" ? "bg-st-warning animate-pulse" : status === "interrupted" || status === "partial" ? "bg-st-warning" : "bg-st-critical";
+    status === "completed" || status === "ok"
+      ? "bg-st-good"
+      : status === "running"
+        ? "bg-st-warning animate-pulse"
+        : status === "interrupted" || status === "partial"
+          ? "bg-st-warning"
+          : "bg-st-critical";
   return (
     <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap">
-      <span aria-hidden className={cn("size-1.5 rounded-full", tone)} />
-      {STATUS_TR[status] ?? status}
+      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", tone)} />
+      {label && (STATUS_TR[status] ?? status)}
     </span>
   );
+}
+
+// ---------------------------------------------------------------- tek akış (üst + alt run)
+/** Akıştaki olay: hangi run'a ait olduğu (`runKey`, detay sorguları bununla yapılır) ve akış içindeki sırası. */
+export interface FlowEvent extends TraceEventMeta {
+  runKey: string;
+  depth: number;
+  idx: number;
+  /** Alt run olayları için: üst akışta içinde çalıştığı node run'ı. */
+  parentExec?: string | null;
+}
+
+/** Üst run'ın olaylarına alt run'ların olaylarını yerleştirir. Alt run'ın bloğu, başladığı anda
+    üst akışta açık olan son `node_start`'ın (danışmada `investigate`) hemen arkasına, bölünmeden eklenir. */
+export function mergeFlow(runKey: string, events: TraceEventMeta[], children: TraceChildRun[] = []): FlowEvent[] {
+  const out: Omit<FlowEvent, "idx">[] = events.map((e) => ({ ...e, runKey, depth: 0 }));
+  const kids = [...children].filter((c) => c.events?.length).sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+  for (const c of kids) {
+    const t0 = Date.parse(c.events![0].ts);
+    let at = -1;
+    out.forEach((e, i) => {
+      if (e.depth === 0 && e.event_type === "node_start" && Date.parse(e.ts) <= t0) at = i;
+    });
+    const block = c.events!.map((e) => ({ ...e, runKey: c.run_id, depth: 1, parentExec: at >= 0 ? out[at].node_exec_id : null }));
+    if (at < 0) out.push(...block);
+    else out.splice(at + 1, 0, ...block);
+  }
+  return out.map((e, i) => ({ ...e, idx: i + 1 }));
+}
+
+/** Kök hatalar: aynı hatanın zincirleme tekrarları (node'un içindeki hata → Node Update → Run bitti) tek sayılır. */
+export function rootErrors(flow: FlowEvent[]): FlowEvent[] {
+  const errs = flow.filter(isError);
+  const k = (e: FlowEvent) => `${e.runKey}|${e.node_exec_id}`;
+  const inner = new Set(errs.filter((e) => e.node_exec_id && e.event_type !== "node_end").map(k));
+  const out = errs.filter((e) => !(e.event_type === "node_end" && inner.has(k(e))));
+  const rest = out.filter((e) => e.event_type !== "run_end");
+  return rest.length ? rest : out;
+}
+
+/** Bir node run'ı = akıştaki bir adım. */
+export interface Step {
+  exec: string;
+  node: string;
+  runKey: string;
+  depth: number;
+  first: FlowEvent;
+  status: "ok" | "error" | "running" | "unknown";
+  duration_ms: number | null;
+  llm: FlowEvent[];
+  errors: number;
+  fallback: boolean;
+  attempt: number | null;
+  sub: Step[];
+  subRun?: TraceChildRun;
+  /** LLM çağrısı başına token (call_id → girdi / çıktı). */
+  tok: Record<string, { input: number; output: number }>;
+  /** Bu adımdaki routing kararıyla atlanan node'lar. */
+  skipped?: { nodes: string[]; fn: string; to: string; reason?: string };
+}
+
+/** Olay akışından adım listesini çıkarır; alt run'ın adımları, içinde çalıştığı adımın `sub` alanına girer. */
+export function buildSteps(flow: FlowEvent[], children: TraceChildRun[] = [], running = false): Step[] {
+  const top: Step[] = [];
+  const by = new Map<string, Step>();
+  const roots = new Set(rootErrors(flow).map((e) => e.event_id));
+  for (const e of flow) {
+    if (!e.node_exec_id || !e.node) continue;
+    const k = `${e.runKey}|${e.node_exec_id}`;
+    let st = by.get(k);
+    if (!st) {
+      st = { exec: e.node_exec_id, node: e.node, runKey: e.runKey, depth: e.depth, first: e, status: running ? "running" : "unknown", duration_ms: null, llm: [], errors: 0, fallback: false, attempt: e.attempt, sub: [], tok: {} };
+      by.set(k, st);
+      const host = e.depth > 0 && e.parentExec ? [...by.values()].find((s) => s.depth === 0 && s.exec === e.parentExec) : undefined;
+      if (host) {
+        host.sub.push(st);
+        host.subRun ??= children.find((c) => c.run_id === e.runKey);
+      } else top.push(st);
+    }
+    if (e.event_type === "node_start") st.first = e;
+    if (e.event_type === "node_end") {
+      st.status = e.status === "error" ? "error" : "ok";
+      st.duration_ms = e.duration_ms;
+      if (st.skipped && typeof e.summary?.skip_reason === "string") st.skipped.reason = e.summary.skip_reason;
+    }
+    if (e.event_type === "llm_request") st.llm.push(e);
+    if (e.event_type === "llm_response" && e.call_id && (e.summary?.input_tokens != null || e.summary?.output_tokens != null))
+      st.tok[e.call_id] = { input: num(e.summary.input_tokens), output: num(e.summary.output_tokens) };
+    if (e.event_type === "routing") {
+      const fn = String(e.summary?.function ?? "");
+      const res = e.summary?.result;
+      const to = String(Array.isArray(res) ? (res[0] ?? "") : (res ?? ""));
+      const chain = ROUTE_CHAIN[fn];
+      const nodes = chain ? chain.slice(0, Math.max(0, chain.indexOf(to))).filter((x) => x !== st!.node) : [];
+      if (nodes.length) st.skipped = { nodes, fn, to };
+    }
+    if (e.event_type === "fallback") st.fallback = true;
+    if (roots.has(e.event_id)) st.errors += 1;
+  }
+  for (const st of by.values())
+    if (st.skipped && !st.skipped.reason) {
+      const end = flow.find((e) => e.runKey === st.runKey && e.node_exec_id === st.exec && e.event_type === "node_end");
+      if (typeof end?.summary?.skip_reason === "string") st.skipped.reason = end.summary.skip_reason;
+    }
+  return top;
 }
 
 // ---------------------------------------------------------------- liste
@@ -80,7 +238,8 @@ const FILTER_KEYS = ["kind", "status", "q", "recorded", "agent_id", "agent_versi
 
 export default function AgentTracePage() {
   const { key } = useParams();
-  return key ? <TraceDetailView traceKey={key} /> : <TraceList />;
+  // key: danışmadaki başka bir tura geçildiğinde canlı olay durumu sıfırlansın
+  return key ? <TraceDetailView key={key} traceKey={key} /> : <TraceList />;
 }
 
 function TraceList() {
@@ -102,14 +261,14 @@ function TraceList() {
   const active = FILTER_KEYS.filter((k) => g(k)).length;
   return (
     <Page>
-      <PageHeader title="Agent Trace" description="Her çalıştırmanın adım adım kaydı: hangi adım çalıştı, ne girdi, ne çıktı (hassas veri maskelenir)" meta={<ConceptHelp k="trace" />} />
+      <PageHeader title="Agent Trace" description="Her run'ın adım adım kaydı: hangi adım çalıştı, ne girdi, ne çıktı (hassas veri maskelenir)" meta={<ConceptHelp k="trace" />} />
       <Card>
-        <FilterBar active={active} onClear={() => clear(FILTER_KEYS)} right={data && <span className="text-xs text-muted tabular-nums">{data.total} çalıştırma</span>}>
-          <Input aria-label="run_id ara" placeholder="run_id" value={g("q")} onChange={(e) => set("q", e.target.value.trim())} className="w-56 font-mono" />
+        <FilterBar active={active} onClear={() => clear(FILTER_KEYS)} right={data && <span className="text-xs text-muted tabular-nums">{data.total} run</span>}>
+          <Input aria-label="soru, başlık ya da run_id ara" placeholder="soru, başlık ya da run_id" value={g("q")} onChange={(e) => set("q", e.target.value)} className="w-64" />
           <Select aria-label="tür" value={g("kind")} onChange={(e) => set("kind", e.target.value)} className="w-36">
             <option value="">Tüm türler</option>
             <option value="analysis">Analiz</option>
-            <option value="chat_turn">Sohbet turu</option>
+            <option value="chat_turn">Soru</option>
             <option value="custom_agent">Özel agent</option>
           </Select>
           <Select aria-label="agent" value={g("agent_id")} onChange={(e) => set("agent_id", e.target.value)} className="w-44">
@@ -143,19 +302,20 @@ function TraceList() {
           </Select>
         </FilterBar>
         {isLoading ? (
-          <TableSkeleton cols={6} />
+          <TableSkeleton cols={7} />
         ) : error ? (
           <ErrorState error={error} onRetry={() => refetch()} />
         ) : !data?.items.length ? (
-          <EmptyState title="Çalıştırma bulunamadı" description={active ? "Filtreleri değiştirmeyi ya da temizlemeyi deneyin." : "Henüz agent çalıştırması yok."} />
+          <EmptyState title="Run bulunamadı" description={active ? "Filtreleri değiştirmeyi ya da temizlemeyi deneyin." : "Henüz agent run'ı yok."} />
         ) : (
           <>
             <TableWrap fetching={isFetching}>
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Run ID</th>
-                    <th>Tetikleyici</th>
+                    <th>Run</th>
+                    <th>Tür</th>
+                    <th>Kaynak</th>
                     <th className="num">Başlangıç</th>
                     <th>Durum</th>
                     <th className="num">Süre</th>
@@ -163,37 +323,50 @@ function TraceList() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.items.map((r) => (
-                    <tr key={r.run_id}>
-                      <td>
-                        <Link to={`/agent-trace/${encodeURIComponent(r.run_id)}`} className="font-mono text-xs text-accent-text hover:underline">
-                          {r.run_id}
-                        </Link>
-                        <div className="text-2xs text-muted">
+                  {data.items.map((r) => {
+                    const to = `/agent-trace/${encodeURIComponent(r.run_id)}`;
+                    return (
+                      <tr key={r.run_id}>
+                        <td className="max-w-[28rem]">
+                          <Link to={to} className="block truncate text-sm text-accent-text hover:underline" title={r.title ?? r.run_id}>
+                            {r.title || <span className="font-mono text-xs">{r.run_id}</span>}
+                          </Link>
+                          {r.title && <div className="truncate font-mono text-2xs text-muted">{r.run_id}</div>}
+                          {(r.session_count ?? 1) > 1 && (
+                            <div className="mt-0.5 text-2xs text-ink-2" title="Aynı danışmadaki tüm sorular bu satırda toplanır; açınca sorular tek sayfada görünür">
+                              <Badge>{r.session_count} soru</Badge>
+                              {r.conversation_id && <span className="ml-1.5 font-mono text-muted">{danismaId(r.conversation_id)}</span>}
+                              {r.session_last_at && <span className="ml-1.5 text-muted">son soru {fmtTime(r.session_last_at)}</span>}
+                            </div>
+                          )}
+                        </td>
+                        <td className="text-xs whitespace-nowrap">
                           {KIND_TR[r.kind]}
-                          {r.parent_run_id && " · alt çalıştırma"}
-                          {r.agent_version && r.agent_version !== "builtin" && ` · ${r.agent_version}`}
-                        </div>
-                      </td>
-                      <td className="text-xs">{r.trigger ?? "—"}</td>
-                      <td className="num text-xs text-muted">{fmtTime(r.started_at)}</td>
-                      <td>
-                        <StatusDot status={r.status} />
-                      </td>
-                      <td className="num text-xs">{fmtDuration(r.duration_ms)}</td>
-                      <td className="text-xs">
-                        {r.recorded ? (
-                          <span className="tabular-nums">
-                            {r.event_count} olay
-                            {r.problems > 0 && <span className="ml-1.5 text-st-warning-ink">kısmi</span>}
-                            {r.truncated_count > 0 && <span className="ml-1.5 text-muted">kırpılmış {r.truncated_count}</span>}
-                          </span>
-                        ) : (
-                          <span className="text-muted">kaydedilmemiş</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                          {(r.child_count ?? 0) > 0 && <Badge className="ml-1.5" title="Bu soru bir analiz çalıştırdı; analiz aynı akışın içinde gösterilir">analiz içerir</Badge>}
+                          {r.parent_run_id && <span className="ml-1.5 text-2xs text-muted">danışmadan</span>}
+                          {r.kind === "custom_agent" && r.agent_name && <span className="ml-1.5 text-xs text-ink-2">{r.agent_name}</span>}
+                          {r.agent_version && r.agent_version !== "builtin" && <span className="ml-1.5 text-2xs text-muted">{r.agent_version}</span>}
+                        </td>
+                        <td className="text-xs">{triggerLabel(r.trigger)}</td>
+                        <td className="num text-xs text-muted">{fmtTime(r.started_at)}</td>
+                        <td>
+                          <StatusDot status={r.status} />
+                        </td>
+                        <td className="num text-xs">{fmtDuration(r.duration_ms)}</td>
+                        <td className="text-xs">
+                          {r.recorded ? (
+                            <span className="tabular-nums">
+                              {r.event_count} olay
+                              {r.problems > 0 && <span className="ml-1.5 text-st-warning-ink">kısmi</span>}
+                              {r.truncated_count > 0 && <span className="ml-1.5 text-muted">kırpılmış {r.truncated_count}</span>}
+                            </span>
+                          ) : (
+                            <span className="text-muted">kaydedilmemiş</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </TableWrap>
@@ -224,8 +397,8 @@ function useLiveEvents(key: string, d: TraceDetail | undefined) {
         if (ev.type === "trace_event") setLive((xs) => [...xs, ev]);
         if (ev.type === "done") {
           void qc.invalidateQueries({ queryKey: ["agent-trace", key] });
-          void qc.invalidateQueries({ queryKey: ["agent-trace-exec", key] });
-          void qc.invalidateQueries({ queryKey: ["agent-trace-call", key] });
+          void qc.invalidateQueries({ queryKey: ["agent-trace-exec"] });
+          void qc.invalidateQueries({ queryKey: ["agent-trace-call"] });
         }
       },
     }).catch(() => setState("closed"));
@@ -239,37 +412,62 @@ function useLiveEvents(key: string, d: TraceDetail | undefined) {
   return { events, liveState: running ? state : "idle" };
 }
 
+type View = "steps" | "events";
+
 function TraceDetailView({ traceKey }: { traceKey: string }) {
   const { data, isLoading, error, refetch } = useAgentTrace(traceKey);
   const { events, liveState } = useLiveEvents(traceKey, data);
   const [sp, setSp] = useSearchParams();
+  const loc = useLocation();
+  const flow = useMemo(() => mergeFlow(data?.run.run_id ?? traceKey, events, data?.children), [data?.run.run_id, data?.children, events, traceKey]);
+  const steps = useMemo(() => buildSteps(flow, data?.children, data?.run.status === "running"), [flow, data?.children, data?.run.status]);
   const cat = (sp.get("f") as Cat) || "all";
+  const view: View = sp.get("v") === "events" || sp.get("f") ? "events" : "steps";
   const sel = sp.get("ev");
-  const setParam = (k: string, v: string) => {
+  const setParams = (kv: Record<string, string>) => {
     const n = new URLSearchParams(sp);
-    if (v) n.set(k, v);
-    else n.delete(k);
+    for (const [k, v] of Object.entries(kv)) {
+      if (v) n.set(k, v);
+      else n.delete(k);
+    }
     setSp(n, { replace: true });
   };
   if (isLoading) return <Page><Skeleton className="h-64" /></Page>;
   if (error || !data) return <Page><ErrorState error={error} onRetry={() => refetch()} /></Page>;
+  // Alt run adresi (ör. investigation'dan gelen bağlantı): üst run'ın tek akışına yönlenir
+  if (data.parent) return <Navigate to={`/agent-trace/${encodeURIComponent(data.parent.run_id)}${loc.search}`} replace />;
   const run = data.run;
   // ?call=<call_id> (Context Windows bağlantısı): o LLM çağrısının istek olayı seçilir
   const callParam = sp.get("call");
   const selected =
-    events.find((e) => e.event_id === sel) ??
-    (callParam ? (events.find((e) => e.call_id === callParam && e.event_type === "llm_request") ?? null) : null);
+    flow.find((e) => e.event_id === sel) ?? (callParam ? (flow.find((e) => e.call_id === callParam && e.event_type === "llm_request") ?? null) : null);
+  const select = (id: string) => setParams({ ev: id, call: "" });
+  const clear = () => setParams({ ev: "", call: "" });
+  const inv = run.investigation_id ?? data.children.find((c) => c.investigation_id)?.investigation_id;
+  // ↑ / ↓: önceki / sonraki adım (adım listesi odaktayken); Esc: seçimi kaldır
+  const onStepKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && selected) return clear();
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const all = flatSteps(steps);
+    if (!all.length) return;
+    e.preventDefault();
+    const i = selected ? all.findIndex((x) => x.runKey === selected.runKey && x.exec === selected.node_exec_id) : -1;
+    const next = all[Math.max(0, Math.min(all.length - 1, i < 0 ? 0 : i + (e.key === "ArrowDown" ? 1 : -1)))];
+    select(next.first.event_id);
+  };
+  const ctx = { nodes: run.nodes ?? {}, custom: run.kind === "custom_agent" };
   return (
+    <TraceCtx.Provider value={ctx}>
     <Page wide>
       <PageHeader
         title="Agent Trace"
-        crumbs={[{ label: "Agent Trace", to: "/agent-trace" }, { label: run.run_id }]}
+        crumbs={[{ label: "Agent Trace", to: "/agent-trace" }, { label: run.title || run.run_id }]}
         description={<Mono>{run.run_id}</Mono>}
         actions={
           <div className="flex gap-2">
-            {run.investigation_id && (
-              <Link to={`/investigations/${run.investigation_id}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
-                Investigation
+            {inv && (
+              <Link to={`/investigations/${inv}`} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                İnceleme
               </Link>
             )}
             {data.langsmith_url && (
@@ -280,36 +478,105 @@ function TraceDetailView({ traceKey }: { traceKey: string }) {
           </div>
         }
       />
-      <RunHeader d={data} liveState={liveState} />
+      {(data.session?.length ?? 0) > 1 && <SessionBar runs={data.session!} current={run.run_id} conversationId={run.conversation_id} />}
+      <RunHeader d={data} liveState={liveState} steps={steps} flow={flow} />
       {!run.recorded ? (
         <Card className="mt-3">
-          <EmptyState title={NOT_RECORDED} description="Agent Trace kaydı bu çalıştırmadan sonra devreye girdi; node, state ve LLM olayları saklanmadı." />
+          <EmptyState title={NOT_RECORDED} description="Agent Trace kaydı bu run'dan sonra devreye girdi; node, state ve LLM olayları saklanmadı." />
         </Card>
       ) : (
         <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(20rem,26rem)_1fr]">
           <Card className="min-w-0">
-            <Timeline events={events} cat={cat} onCat={(c) => setParam("f", c === "all" ? "" : c)} selected={sel} onSelect={(id) => setParam("ev", id)} />
+            <div className="flex items-center justify-between gap-2 border-b border-line p-2">
+              <Segmented<View>
+                label="görünüm"
+                size="xs"
+                value={view}
+                onChange={(v) => setParams({ v: v === "events" ? "events" : "", f: "" })}
+                options={[
+                  { value: "steps", label: "Adımlar", title: "Her node run'ı tek satır; analiz kendi adımının içinde" },
+                  { value: "events", label: "Tüm olaylar", title: "Kaydedilen her olay, sırasıyla" },
+                ]}
+              />
+              <span className="text-2xs text-muted tabular-nums">{view === "steps" ? `${countSteps(steps)} adım` : `${flow.length} olay`}</span>
+            </div>
+            {view === "steps" ? (
+              <StepList steps={steps} total={run.duration_ms} selected={selected} onSelect={select} onKeyDown={onStepKey} />
+            ) : (
+              <Timeline events={flow} cat={cat} onCat={(c) => setParams({ f: c === "all" ? "" : c, v: "events" })} selected={sel} onSelect={select} />
+            )}
           </Card>
           <Card className="min-w-0 p-3">
             {selected ? (
-              <EventPanel key={selected.event_id} traceKey={traceKey} ev={selected} live={liveState !== "idle"} onSelect={(id) => setParam("ev", id)} events={events} />
+              <div className="relative" onKeyDown={(e) => e.key === "Escape" && clear()}>
+                <button type="button" onClick={clear} title="Seçimi kaldır ve özete dön (Esc)" className="absolute top-0 right-0 inline-flex items-center gap-1 rounded-md border border-line px-2 py-0.5 text-2xs text-ink-2 hover:bg-surface-2">
+                  <X className="size-3" /> Özete dön
+                </button>
+                <EventPanel key={selected.event_id} ev={selected} live={liveState !== "idle"} onSelect={select} events={flow} />
+              </div>
             ) : (
-              <EmptyState title="Bir olay seçin" description="Zaman çizelgesinden bir node, LLM çağrısı ya da Pydantic olayı seçin." />
+              <Overview steps={steps} flow={flow} total={run.duration_ms} onSelect={select} />
             )}
           </Card>
         </div>
       )}
     </Page>
+    </TraceCtx.Provider>
   );
 }
 
-function RunHeader({ d, liveState }: { d: TraceDetail; liveState: string }) {
+const flatSteps = (steps: Step[]): Step[] => steps.flatMap((s) => [s, ...s.sub]);
+const countSteps = (steps: Step[]) => flatSteps(steps).length;
+
+/** Aynı danışmadaki sorular: her soru bir sekme; seçilen sorunun trace'i aşağıda, aynı sayfada gösterilir. */
+function SessionBar({ runs, current, conversationId }: { runs: TraceSessionRun[]; current: string; conversationId?: string | null }) {
+  return (
+    <Card className="mb-3 p-2">
+      <div className="mb-1.5 px-1 text-2xs text-muted">Bu danışmadaki sorular ({runs.length}){conversationId && <span className="ml-2 font-mono">{danismaId(conversationId)}</span>}</div>
+      <nav aria-label="danışmadaki sorular" className="flex gap-1.5 overflow-x-auto pb-0.5">
+        {runs.map((r, i) => {
+          const on = r.run_id === current;
+          return (
+            <Link
+              key={r.run_id}
+              to={`/agent-trace/${encodeURIComponent(r.run_id)}`}
+              aria-current={on ? "page" : undefined}
+              title={r.title ?? r.run_id}
+              className={cn("max-w-[18rem] min-w-[11rem] shrink-0 rounded-md border px-2.5 py-1.5", on ? "border-accent/60 bg-surface-3" : "border-line hover:bg-surface-2")}
+            >
+              <div className="flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted">
+                <StatusDot status={r.status} label={false} />
+                {i + 1}. {r.kind === "chat_turn" ? "Soru" : KIND_TR[r.kind]} · {fmtTime(r.started_at)} · {fmtDuration(r.duration_ms)}
+              </div>
+              <div className={cn("truncate text-xs", on ? "font-medium text-ink" : "text-ink-2")}>{r.title || r.run_id}</div>
+            </Link>
+          );
+        })}
+      </nav>
+    </Card>
+  );
+}
+
+function RunHeader({ d, liveState, steps, flow }: { d: TraceDetail; liveState: string; steps: Step[]; flow: FlowEvent[] }) {
   const r = d.run;
+  const all = flatSteps(steps);
+  const llm = all.reduce((n, s) => n + s.llm.length, 0);
+  const errors = rootErrors(flow).length;
+  const tok = tokenTotals(flow);
   return (
     <Card className="p-3">
+      {r.title && (
+        <div className="mb-2 border-b border-line pb-2">
+          <div className="text-2xs text-muted">{r.kind === "chat_turn" ? "Soru" : r.kind === "custom_agent" ? "Girdi" : "Başlık"}</div>
+          <div className="text-sm text-ink">{r.title}</div>
+        </div>
+      )}
       <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs sm:grid-cols-4">
-        <Meta k="Tür">{KIND_TR[r.kind]}</Meta>
-        <Meta k="Tetikleyici">{r.trigger ?? "—"}</Meta>
+        <Meta k="Tür">
+          {KIND_TR[r.kind]}
+          {d.children.length > 0 && " + analiz"}
+        </Meta>
+        <Meta k="Kaynak">{triggerLabel(r.trigger)}</Meta>
         <Meta k="Durum">
           <StatusDot status={r.status} />
           {liveState !== "idle" && (
@@ -320,35 +587,58 @@ function RunHeader({ d, liveState }: { d: TraceDetail; liveState: string }) {
         </Meta>
         <Meta k="Süre">{fmtDuration(r.duration_ms)}</Meta>
         <Meta k="Başlangıç">{fmtTime(r.started_at)}</Meta>
-        <Meta k="thread_id">
-          <Mono>{r.thread_id ?? "—"}</Mono>
+        <Meta k="Adım / LLM çağrısı">
+          {all.length} / {llm}
         </Meta>
-        <Meta k="Girişim">{r.attempt ?? 1}</Meta>
+        <Meta k="Hata">{errors ? <span className="text-st-critical-ink" title="Aynı hatanın zincirleme tekrarları tek sayılır">{errors}</span> : "yok"}</Meta>
         <Meta k="Kayıt">{CAPTURE_TR[r.capture]}</Meta>
+        {r.kind === "custom_agent" && (
+          <Meta k="Agent">
+            {r.agent_id ? (
+              <Link to={`/agent-builder/${r.agent_id}`} className="text-accent-text hover:underline">
+                {r.agent_name || "Agent Builder'da aç"}
+              </Link>
+            ) : (
+              (r.agent_name ?? "—")
+            )}
+            {r.agent_version && <span className="ml-1.5 text-muted">{r.agent_version}</span>}
+          </Meta>
+        )}
+        <Meta k="Token (girdi / çıktı)">{tok.calls ? `${fmtTok(tok.input)} / ${fmtTok(tok.output)}` : "—"}</Meta>
       </dl>
-      {(d.parent || d.children.length > 0) && (
-        <div className="mt-2 flex flex-wrap gap-3 border-t border-line pt-2 text-xs">
-          {d.parent && (
-            <span>
-              Üst çalıştırma: <RunLink r={d.parent} />
-            </span>
-          )}
+      <details className="mt-2 border-t border-line pt-2 text-xs">
+        <summary className="cursor-pointer text-muted">Teknik kimlikler</summary>
+        <dl className="mt-1.5 grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-3">
+          <Meta k="run_id">
+            <Mono>{r.run_id}</Mono>
+          </Meta>
+          <Meta k="thread_id">
+            <Mono>{r.thread_id ?? "—"}</Mono>
+          </Meta>
+          <Meta k="Girişim">{r.attempt ?? 1}</Meta>
           {d.children.map((c) => (
-            <span key={c.run_id}>
-              Alt çalıştırma ({KIND_TR[c.kind]}): <RunLink r={c} />
-            </span>
+            <Meta key={c.run_id} k={`İçerdiği ${KIND_TR[c.kind].toLocaleLowerCase("tr")} (run_id)`}>
+              <Mono>{c.run_id}</Mono>
+            </Meta>
           ))}
-        </div>
-      )}
+        </dl>
+      </details>
       {r.recorded && r.capture !== "complete" && (
         <Notice tone={r.capture === "truncated" ? "info" : "warning"} className="mt-2">
           {r.capture === "truncated" && `${r.truncated_count} olayın payload'ı boyut sınırı nedeniyle kırpıldı (olayda işaretli).`}
           {r.capture === "partial" &&
-            `Kısmi kayıt: ${r.lost_events ?? 0} olay depoya yazılamadı, ${r.capture_errors ?? 0} yakalama hatası${r.status === "interrupted" ? "; çalıştırma yarıda kaldı" : ""}.`}
+            `Kısmi kayıt: ${r.lost_events ?? 0} olay depoya yazılamadı, ${r.capture_errors ?? 0} yakalama hatası${r.status === "interrupted" ? "; run yarıda kaldı" : ""}.`}
           {r.capture === "failed" && "Kayıt başarısız: olaylar depoya yazılamadı. Agent çalışması bundan etkilenmedi."}
         </Notice>
       )}
       {r.error && <div className="mt-2 font-mono text-2xs text-st-critical-ink">{r.error}</div>}
+      {d.children
+        .filter((c) => c.error)
+        .map((c) => (
+          <div key={c.run_id} className="mt-2 font-mono text-2xs text-st-critical-ink">
+            Analiz: {c.error}
+          </div>
+        ))}
     </Card>
   );
 }
@@ -359,13 +649,168 @@ const Meta = ({ k, children }: { k: string; children: ReactNode }) => (
     <dd className="truncate text-ink-2">{children}</dd>
   </div>
 );
-const RunLink = ({ r }: { r: TraceRun }) => (
-  <Link to={`/agent-trace/${encodeURIComponent(r.run_id)}`} className="font-mono text-accent-text hover:underline">
-    {r.run_id}
-  </Link>
-);
 
-// ---------------------------------------------------------------- zaman çizelgesi
+// ---------------------------------------------------------------- adım listesi
+const STEP_STATUS_TR = { ok: "tamamlandı", error: "hata", running: "çalışıyor", unknown: "bitişi kaydedilmedi" } as const;
+
+function DurationBar({ ms, total }: { ms: number | null; total: number | null | undefined }) {
+  if (!ms || !total) return null;
+  const pct = Math.max(2, Math.min(100, (ms / total) * 100));
+  return (
+    <span aria-hidden className="mt-1 block h-1 w-full rounded-full bg-surface-3">
+      <span className="block h-1 rounded-full bg-accent/60" style={{ width: `${pct}%` }} />
+    </span>
+  );
+}
+
+function StepRow({ s, n, total, selected, onSelect }: { s: Step; n: string; total: number | null | undefined; selected: FlowEvent | null; onSelect: (id: string) => void }) {
+  const current = !!selected && selected.runKey === s.runKey && selected.node_exec_id === s.exec;
+  const tc = useContext(TraceCtx);
+  const t = nodeText(tc, s.node);
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (current) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [current]);
+  return (
+    <li>
+      <button
+        ref={ref}
+        type="button"
+        onClick={() => onSelect(s.first.event_id)}
+        aria-current={current}
+        aria-label={`Adım ${n}: ${s.node}`}
+        className={cn("block w-full px-3 py-1.5 text-left hover:bg-surface-2", current && "bg-surface-3")}
+      >
+        <span className="flex items-baseline gap-2">
+          <span className="w-6 shrink-0 text-right font-mono text-2xs text-muted tabular-nums">{n}</span>
+          <StatusDot status={s.status === "unknown" ? "interrupted" : s.status} label={false} />
+          <span className={cn("text-xs font-medium", !tc.custom && "font-mono", s.status === "error" ? "text-st-critical-ink" : "text-ink")}>{t.title}</span>
+          {t.sub && <span className="truncate font-mono text-2xs text-muted">{t.sub}</span>}
+          {s.attempt && s.attempt > 1 ? <span className="text-2xs text-muted">deneme #{s.attempt}</span> : null}
+          <span className="ml-auto shrink-0 text-2xs text-ink-2 tabular-nums">{s.duration_ms !== null ? fmtDuration(s.duration_ms) : STEP_STATUS_TR[s.status]}</span>
+        </span>
+        <span className="block pl-8">
+          {t.info && <span className="line-clamp-2 block text-2xs text-muted">{t.info}</span>}
+          <DurationBar ms={s.duration_ms} total={total} />
+        </span>
+      </button>
+      {(s.llm.length > 0 || s.errors > 0 || s.fallback) && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pb-1 pl-11 text-2xs">
+          {s.llm.map((c) => (
+            <button key={c.event_id} type="button" className="text-accent-text hover:underline" onClick={() => onSelect(c.event_id)}>
+              LLM: {String(c.summary?.task ?? "çağrı")}
+              {c.attempt && c.attempt > 1 ? ` #${c.attempt}` : ""}
+              {c.call_id && s.tok[c.call_id] && (
+                <span className="ml-1 text-muted tabular-nums" title="girdi / çıktı token">
+                  {fmtTok(s.tok[c.call_id].input)} / {fmtTok(s.tok[c.call_id].output)} token
+                </span>
+              )}
+            </button>
+          ))}
+          {s.fallback && <span className="text-st-warning-ink">fallback</span>}
+          {s.errors > 0 && <span className="text-st-critical-ink">{s.errors} hata</span>}
+        </div>
+      )}
+      {s.sub.length > 0 && (
+        <div className="mb-1 ml-8 border-l-2 border-line-strong">
+          <div className="flex items-baseline gap-2 px-3 py-1 text-2xs text-muted">
+            <span className="font-medium text-ink-2">{s.subRun ? KIND_TR[s.subRun.kind] : "Alt akış"}</span>
+            {s.subRun && <StatusDot status={s.subRun.status} />}
+            {s.subRun && <span className="ml-auto tabular-nums">{fmtDuration(s.subRun.duration_ms)}</span>}
+          </div>
+          <ol aria-label={`${s.node} içindeki adımlar`}>
+            {s.sub.map((x, i) => (
+              <StepRow key={x.exec} s={x} n={`${n}.${i + 1}`} total={total} selected={selected} onSelect={onSelect} />
+            ))}
+          </ol>
+        </div>
+      )}
+      {s.skipped && (
+        <div className="flex items-start gap-1.5 pb-1.5 pl-11 text-2xs text-muted" role="note" aria-label={`${s.skipped.nodes.join(", ")} atlandı`}>
+          <CornerDownRight className="mt-0.5 size-3 shrink-0" />
+          <span>
+            <span className="font-mono">{s.skipped.nodes.join(", ")}</span> atlandı
+            <span className="ml-1">
+              — {s.skipped.reason ?? `${s.skipped.fn}() → ${s.skipped.to}`}
+            </span>
+          </span>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function StepList({ steps, total, selected, onSelect, onKeyDown }: { steps: Step[]; total: number | null | undefined; selected: FlowEvent | null; onSelect: (id: string) => void; onKeyDown?: (e: KeyboardEvent) => void }) {
+  if (!steps.length) return <div className="p-3 text-xs text-muted">Henüz çalışan adım yok.</div>;
+  return (
+    <ol className="max-h-[calc(100vh-18rem)] overflow-auto py-1" aria-label="adım akışı" onKeyDown={onKeyDown} title="↑ / ↓: önceki / sonraki adım · Esc: özete dön">
+      {steps.map((s, i) => (
+        <StepRow key={`${s.runKey}|${s.exec}`} s={s} n={String(i + 1)} total={total} selected={selected} onSelect={onSelect} />
+      ))}
+    </ol>
+  );
+}
+
+/** Hiçbir olay seçili değilken: run'ın özeti ve en uzun süren adımlar. */
+function Overview({ steps, flow, total, onSelect }: { steps: Step[]; flow: FlowEvent[]; total: number | null | undefined; onSelect: (id: string) => void }) {
+  const all = flatSteps(steps);
+  // İçinde alt akış çalışan adımın süresi alt adımların toplamını da kapsar; sıralamada alt adımlar ayrı ayrı görünür
+  const slow = all.filter((s) => s.duration_ms !== null && !s.sub.length).sort((a, b) => (b.duration_ms ?? 0) - (a.duration_ms ?? 0)).slice(0, 5);
+  const errs = rootErrors(flow);
+  const tc = useContext(TraceCtx);
+  return (
+    <div>
+      <PanelTitle>Özet</PanelTitle>
+      <p className="mb-3 text-xs text-muted">Soldaki akıştan bir adım seçerek o adıma giren ve çıkan state'i, LLM çağrılarını ve hataları görebilirsiniz.</p>
+      {errs.length > 0 && (
+        <div className="mb-3">
+          <div className="mb-1 text-xs font-medium text-st-critical-ink">Hatalar ({errs.length})</div>
+          <ul className="space-y-0.5 text-xs">
+            {errs.slice(0, 8).map((e) => (
+              <li key={e.event_id}>
+                <button type="button" className="text-accent-text hover:underline" onClick={() => onSelect(e.event_id)}>
+                  {EVENT_TR[e.event_type] ?? e.event_type}
+                  {e.node && <span className="ml-1.5 font-mono">{nodeText(tc, e.node).title}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {slow.length > 0 && (
+        <>
+          <div className="mb-1 text-xs font-medium text-ink-2">En uzun süren adımlar</div>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Adım</th>
+                <th>Ne yapar</th>
+                <th className="num">Süre</th>
+                <th className="num">Payı</th>
+              </tr>
+            </thead>
+            <tbody>
+              {slow.map((s) => (
+                <tr key={`${s.runKey}|${s.exec}`}>
+                  <td>
+                    <button type="button" className={cn("text-xs text-accent-text hover:underline", !tc.custom && "font-mono")} onClick={() => onSelect(s.first.event_id)}>
+                      {nodeText(tc, s.node).title}
+                    </button>
+                  </td>
+                  <td className="text-xs text-muted">{nodeText(tc, s.node).info ?? "—"}</td>
+                  <td className="num text-xs">{fmtDuration(s.duration_ms)}</td>
+                  <td className="num text-xs text-muted">{total && s.duration_ms ? `%${Math.round((s.duration_ms / total) * 100)}` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- zaman çizelgesi (tüm olaylar)
 function summaryText(e: TraceEventMeta): string {
   const s = (e.summary ?? {}) as Record<string, unknown>;
   const j = (v: unknown) => (Array.isArray(v) ? v.join(", ") : String(v ?? ""));
@@ -394,15 +839,21 @@ function summaryText(e: TraceEventMeta): string {
   }
 }
 
-function Timeline({ events, cat, onCat, selected, onSelect }: { events: TraceEventMeta[]; cat: Cat; onCat: (c: Cat) => void; selected: string | null; onSelect: (id: string) => void }) {
-  const shown = events.filter((e) => inCat(e, cat));
-  const groups: { step: number | null; items: TraceEventMeta[] }[] = [];
+function Timeline({ events, cat, onCat, selected, onSelect }: { events: FlowEvent[]; cat: Cat; onCat: (c: Cat) => void; selected: string | null; onSelect: (id: string) => void }) {
+  // "Tümü"nde stream olayları gizlenir (çoğu debug / checkpoint tekrarıdır); Stream filtresinde hepsi görünür
+  const nStream = events.filter((e) => e.event_type === "stream").length;
+  const shown = events.filter((e) => inCat(e, cat) && !(cat === "all" && e.event_type === "stream"));
+  // LangGraph'ın -1 (girdi) ve 0 (döngü başı) adımları tek "Graph başlangıcı" grubunda toplanır
+  const norm = (st: number | null) => (st !== null && st <= 0 ? 0 : st);
+  const groups: { step: number | null; runKey: string; depth: number; items: FlowEvent[] }[] = [];
   for (const e of shown) {
     const g = groups.at(-1);
-    if (g && g.step === e.step) g.items.push(e);
-    else groups.push({ step: e.step, items: [e] });
+    // adımı olmayan olay (ör. updates stream'i, Run bitti) bulunduğu grupta kalır; başlık yinelenmez
+    if (g && g.runKey === e.runKey && (e.step === null || g.step === norm(e.step))) g.items.push(e);
+    else groups.push({ step: norm(e.step), runKey: e.runKey, depth: e.depth, items: [e] });
   }
-  const parallel = (step: number | null) => (step === null ? [] : [...new Set(events.filter((e) => e.step === step && e.event_type === "node_start").map((e) => e.node))]);
+  const parallel = (runKey: string, step: number | null) =>
+    step === null ? [] : [...new Set(events.filter((e) => e.runKey === runKey && e.step === step && e.event_type === "node_start").map((e) => e.node))];
   return (
     <div>
       <div className="border-b border-line p-2">
@@ -420,16 +871,21 @@ function Timeline({ events, cat, onCat, selected, onSelect }: { events: TraceEve
             { value: "errors", label: `Hatalar (${events.filter(isError).length})` },
           ]}
         />
+        {cat === "all" && nStream > 0 && (
+          <button type="button" className="mt-1.5 block text-2xs text-muted hover:text-ink-2 hover:underline" onClick={() => onCat("stream")}>
+            {nStream} stream olayı gizli · göster
+          </button>
+        )}
       </div>
-      <ol className="max-h-[calc(100vh-18rem)] overflow-auto py-1" aria-label="olay zaman çizelgesi">
+      <ol className="max-h-[calc(100vh-21rem)] overflow-auto py-1" aria-label="olay zaman çizelgesi">
         {!shown.length && <li className="p-3 text-xs text-muted">Bu filtrede olay yok.</li>}
         {groups.map((g, gi) => {
-          const nodes = parallel(g.step);
+          const nodes = parallel(g.runKey, g.step);
           return (
-            <li key={gi}>
+            <li key={gi} className={cn(g.depth > 0 && "ml-4 border-l-2 border-line-strong")}>
               {g.step !== null && (
                 <div className="sticky top-0 z-[1] bg-surface-2 px-3 py-1 text-2xs font-medium text-muted">
-                  Graph adımı {g.step}
+                  {g.step === 0 ? (g.depth > 0 ? "Analiz · graph başlangıcı" : "Graph başlangıcı") : `${g.depth > 0 ? "Analiz · graph adımı" : "Graph adımı"} ${g.step}`}
                   {nodes.length > 1 && <span className="ml-1.5 text-st-warning-ink">paralel: {nodes.join(", ")}</span>}
                 </div>
               )}
@@ -442,7 +898,7 @@ function Timeline({ events, cat, onCat, selected, onSelect }: { events: TraceEve
                       aria-current={selected === e.event_id}
                       className={cn("flex w-full items-start gap-2 px-3 py-1 text-left text-xs hover:bg-surface-2", selected === e.event_id && "bg-surface-3")}
                     >
-                      <span className="w-7 shrink-0 text-right font-mono text-2xs text-muted tabular-nums">{e.sequence}</span>
+                      <span className="w-7 shrink-0 text-right font-mono text-2xs text-muted tabular-nums">{e.idx}</span>
                       <span className="min-w-0 flex-1">
                         <span className={cn("font-medium", isError(e) ? "text-st-critical-ink" : "text-ink")}>{EVENT_TR[e.event_type] ?? e.event_type}</span>
                         {e.node && <span className="ml-1.5 font-mono text-ink-2">{e.node}</span>}
@@ -467,7 +923,8 @@ function Timeline({ events, cat, onCat, selected, onSelect }: { events: TraceEve
 const NODE_TYPES: TraceEventType[] = ["node_start", "node_end"];
 const CALL_TYPES: TraceEventType[] = ["llm_request", "llm_provider_request", "llm_response", "parser_input", "parser_output", "validation_error"];
 
-function EventPanel({ traceKey, ev, live, onSelect, events }: { traceKey: string; ev: TraceEventMeta; live: boolean; onSelect: (id: string) => void; events: TraceEventMeta[] }) {
+function EventPanel({ ev, live, onSelect, events }: { ev: FlowEvent; live: boolean; onSelect: (id: string) => void; events: FlowEvent[] }) {
+  const traceKey = ev.runKey; // olayın ait olduğu run (alt run olayları kendi run'ından okunur)
   if (NODE_TYPES.includes(ev.event_type) && ev.node_exec_id) return <NodeExecPanel traceKey={traceKey} exec={ev.node_exec_id} live={live} onSelect={onSelect} events={events} />;
   if (CALL_TYPES.includes(ev.event_type) && (ev.related_call_id || ev.call_id))
     return <CallPanel traceKey={traceKey} call={ev.related_call_id ?? ev.call_id!} live={live} onSelect={onSelect} events={events} />;
@@ -476,7 +933,7 @@ function EventPanel({ traceKey, ev, live, onSelect, events }: { traceKey: string
 
 function PanelTitle({ children, meta }: { children: ReactNode; meta?: ReactNode }) {
   return (
-    <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+    <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 pr-24">
       <h2 className="text-sm font-semibold text-ink">{children}</h2>
       {meta && <span className="text-xs text-muted">{meta}</span>}
     </div>
@@ -534,6 +991,7 @@ export function DiffTable({ changes }: { changes: NodeExec["diff"]["changes"] })
 function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: string; exec: string; live: boolean; onSelect: (id: string) => void; events: TraceEventMeta[] }) {
   const { data: n, isLoading, error } = useNodeExec(traceKey, exec, live);
   const [tab, setTab] = useState("ba");
+  const tc = useContext(TraceCtx);
   if (isLoading) return <Skeleton className="h-64" />;
   if (error || !n) return <ErrorState error={error} />;
   const execStart = (id: string) => events.find((e) => e.node_exec_id === id && e.event_type === "node_start");
@@ -553,6 +1011,7 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
     <div>
       <PanelTitle meta={`graph adımı ${n.step} · deneme #${n.attempt} · ${fmtDuration(n.duration_ms)}`}>
         Node <Mono>{n.node}</Mono>
+        {tc.custom && nodeText(tc, n.node).title !== n.node && <span className="ml-2 font-normal text-ink-2">{nodeText(tc, n.node).title}</span>}
         {n.status === "error" && <span className="ml-2 text-st-critical-ink">hata</span>}
       </PanelTitle>
       <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-ink-2">
@@ -685,9 +1144,45 @@ function NotCaptured({ children }: { children: ReactNode }) {
   return <div className="rounded-md border border-dashed border-line p-3 text-xs text-muted">Kaydedilemedi — {children}</div>;
 }
 
+const ROLE_TR: Record<string, string> = { system: "System", human: "Kullanıcı", user: "Kullanıcı", ai: "Assistant", assistant: "Assistant", tool: "Tool" };
+/** Mesaj içeriğini düz metne çevirir (metin blokları birleştirilir; diğer bloklar JSON olarak eklenir). */
+export function msgText(content: unknown): string {
+  if (content == null) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content))
+    return content
+      .map((b) => (typeof b === "string" ? b : b && typeof b === "object" && (b as { type?: string }).type === "text" ? String((b as { text?: unknown }).text ?? "") : JSON.stringify(b, null, 2)))
+      .join("\n\n");
+  return JSON.stringify(content, null, 2);
+}
+
+/** Modele giden mesajlar: rol başlığıyla düz metin (prompt'u JSON ağacında aramadan okumak için). */
+function MessagesView({ messages }: { messages: unknown }) {
+  if (!Array.isArray(messages) || !messages.length) return <NotCaptured>mesaj listesi bu çağrıda kaydedilmedi.</NotCaptured>;
+  return (
+    <ol className="space-y-2" aria-label="mesajlar">
+      {messages.map((m, i) => {
+        const o = (m ?? {}) as Record<string, unknown>;
+        const role = String(o.role ?? o.type ?? "mesaj");
+        const text = msgText(o.content);
+        return (
+          <li key={i} className="rounded-md border border-line">
+            <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2 px-2 py-1 text-2xs">
+              <span className="font-medium text-ink-2">{ROLE_TR[role] ?? role}</span>
+              <span className="text-muted tabular-nums">{fmtTok(text.length)} karakter</span>
+            </div>
+            <pre className="max-h-96 overflow-auto p-2 font-mono text-2xs break-words whitespace-pre-wrap text-ink">{text}</pre>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: string; call: string; live: boolean; onSelect: (id: string) => void; events: TraceEventMeta[] }) {
   const { data, isLoading, error } = useTraceCall(traceKey, call, live);
   const [tab, setTab] = useState<string | null>(null);
+  const [reqView, setReqView] = useState<"messages" | "json">("messages");
   if (isLoading) return <Skeleton className="h-64" />;
   if (error || !data) return <ErrorState error={error} />;
   const by = (t: TraceEventType) => data.events.find((e) => e.event_type === t);
@@ -706,20 +1201,49 @@ function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: strin
   ].filter(Boolean) as { value: string; label: string }[];
   const active = tab ?? (tabs.find((t) => t.value === "parser" && verr) ?? tabs[0]).value;
   const head = req ?? resp ?? pin;
+  const usage = (rp.usage ?? null) as Record<string, unknown> | null;
+  const model = req?.payload.model ?? rp.model;
+  const answer = typeof rp.content === "string" ? rp.content : msgText((rp.message as Record<string, unknown> | undefined)?.content);
   return (
     <div>
       <PanelTitle meta={`${head?.node ? `node ${head.node} · ` : ""}deneme #${head?.attempt ?? 1}${resp?.duration_ms ? ` · ${fmtDuration(resp.duration_ms)}` : ""}`}>
         LLM çağrısı <Mono>{String(req?.payload.task ?? resp?.payload.task ?? "")}</Mono>
       </PanelTitle>
-      <div className="mb-2 font-mono text-2xs text-muted">call_id {data.call_id}</div>
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted" aria-label="çağrı özeti">
+        {model ? (
+          <span>
+            model <span className="font-mono text-ink-2">{String(model)}</span>
+          </span>
+        ) : null}
+        {usage && (usage.input_tokens != null || usage.output_tokens != null) && (
+          <span>
+            token <span className="text-ink-2 tabular-nums">{fmtTok(num(usage.input_tokens))} girdi / {fmtTok(num(usage.output_tokens))} çıktı</span>
+          </span>
+        )}
+        {rp.finish_reason ? (
+          <span>
+            finish_reason <span className="font-mono text-ink-2">{String(rp.finish_reason)}</span>
+          </span>
+        ) : null}
+        <span className="font-mono">call_id {data.call_id}</span>
+      </div>
       <Tabs value={active} onValueChange={setTab} tabs={tabs}>
         {req && (
           <TabPanel value="req">
-            <div className="mb-1.5 flex gap-2">
+            <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <SourceBadge source="framework" />
-              <span className="text-xs text-muted">model {String(req.payload.model ?? "—")}</span>
+              <Segmented<"messages" | "json">
+                label="istek görünümü"
+                size="xs"
+                value={reqView}
+                onChange={setReqView}
+                options={[
+                  { value: "messages", label: "Mesajlar", title: "Modele giden system / kullanıcı mesajları, düz metin" },
+                  { value: "json", label: "JSON", title: "İsteğin tamamı: parametreler, şema, mesajlar" },
+                ]}
+              />
             </div>
-            <JsonView title="LLM Request" value={req.payload} open={2} />
+            {reqView === "messages" ? <MessagesView messages={req.payload.messages} /> : <JsonView title="LLM Request" value={req.payload} open={2} />}
           </TabPanel>
         )}
         <TabPanel value="preq">
@@ -735,6 +1259,15 @@ function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: strin
               {rp.finish_reason ? <span>finish_reason {String(rp.finish_reason)}</span> : null}
               {resp.status === "error" && <span className="text-st-critical-ink">hata</span>}
             </div>
+            {answer && (
+              <div className="mb-3 rounded-md border border-line" aria-label="yanıt metni">
+                <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2 px-2 py-1 text-2xs">
+                  <span className="font-medium text-ink-2">Yanıt</span>
+                  <span className="text-muted tabular-nums">{fmtTok(answer.length)} karakter</span>
+                </div>
+                <pre className="max-h-96 overflow-auto p-2 font-mono text-2xs break-words whitespace-pre-wrap text-ink">{answer}</pre>
+              </div>
+            )}
             <JsonView title="LLM Response (framework)" value={{ message: rp.message, usage: rp.usage, error: rp.error, llm_output: rp.llm_output }} open={2} />
             <div className="mt-3 mb-1.5">
               <SourceBadge source="provider" />

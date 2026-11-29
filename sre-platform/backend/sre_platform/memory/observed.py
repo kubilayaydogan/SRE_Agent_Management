@@ -31,6 +31,7 @@ SCOPE_TYPE = {"investigations": "episodic", "incidents": "episodic", "rca": "epi
               "known_issues": "semantic", "conversations": "short_term"}
 
 
+# Çalıştırmaya bağlı ayar snapshot'ını, yoksa yayıncının son okuduğu ayarı döner.
 def effective_cfg() -> dict:
     """Koşu başında bağlanan snapshot (MemCtx.cfg) önceliklidir; yoksa publisher'ın son okuduğu ayar."""
     c = events.current()
@@ -38,12 +39,14 @@ def effective_cfg() -> dict:
     return dict(snap) if snap else dict(events.cfg())
 
 
+# Verilen memory özelliğinin (genel anahtarla birlikte) açık olup olmadığını döner.
 def flag(cfg: dict, name: str, default: bool = True) -> bool:
     return bool(cfg.get("memory_enabled", True)) and bool(cfg.get(name, default))
 
 
 class ObservedMemoryService(MemoryService):
     # ------------------------------------------------------------ yazma
+    # Ayar açıksa investigation özetini store'a yazar ve olay yayınlar.
     async def remember_investigation(self, inv, *, user_id, conversation_id) -> None:
         cfg = effective_cfg()
         if not flag(cfg, "long_term_enabled") or not flag(cfg, "episodic_enabled"):
@@ -69,6 +72,7 @@ class ObservedMemoryService(MemoryService):
                                 "value_kind": "investigation brief", "status": getattr(inv.status, "value", None)})
 
     # ------------------------------------------------------------ okuma
+    # Son investigation özetini okur ve MEMORY_READ olayı yayınlar.
     async def last_investigation(self, *, user_id, conversation_id):
         t0 = time.perf_counter()
         res = await super().last_investigation(user_id=user_id, conversation_id=conversation_id)
@@ -77,6 +81,7 @@ class ObservedMemoryService(MemoryService):
                        status="ok" if res else "empty", payload={"found": bool(res)})
         return res
 
+    # Uygulama bulgularını getirir ve MEMORY_SEARCH olayı yayınlar.
     async def app_findings(self, app: str, limit: int = 5) -> list[dict]:
         t0 = time.perf_counter()
         res = await super().app_findings(app, limit)
@@ -85,6 +90,7 @@ class ObservedMemoryService(MemoryService):
                        payload={"limit": limit, "returned": len(res), "refs": [r.get("ref") for r in res]})
         return res
 
+    # Aktif ve süresi dolmamış semantic kayıtları getirir; validation ile dışlananları ayırır.
     async def semantic_records(self, *, apps: list[str], terms: str | None, mechanism: str | None, limit: int,
                                cfg: dict, agent_id: str = EMBEDDED_AGENT,
                                tenant_id: str = DEFAULT_TENANT) -> tuple[list[dict], list[dict]]:
@@ -125,6 +131,7 @@ class ObservedMemoryService(MemoryService):
                     access_count=MemoryRecord.access_count + 1, last_accessed_at=now))
             return sel, exc
 
+    # Retrieval'ı pipeline aşamalarını ölçerek çalıştırır ve sonucu guardrail'den geçirir.
     async def recall(self, *, user_id, question: str, scope=None, apps=None, mechanism=None, terms=None,
                      since_days=None, exclude_investigation=None, conversation_id=None, limit: int = 5,
                      origin: str = "agent") -> dict[str, Any]:
@@ -216,6 +223,7 @@ class ObservedMemoryService(MemoryService):
         self._finish(rid, origin, cfg, stages, out, excluded, t0, top_k, eff_scope, user_id, question)
         return out
 
+    # Retrieval pipeline kaydını ve ilgili memory olaylarını yayınlar.
     def _finish(self, rid, origin, cfg, stages, out, excluded, t0, top_k, scope, user_id, question, error=None):
         pub = events.publisher()
         if pub is None:
@@ -246,10 +254,12 @@ class ObservedMemoryService(MemoryService):
 _PENDING: dict[str, uuid.UUID] = {}
 
 
+# Çalıştırmaya ait bekleyen retrieval kimliğini alır ve listeden çıkarır.
 def take_pending(run_id: str | None) -> uuid.UUID | None:
     return _PENDING.pop(run_id, None) if run_id else None
 
 
+# Graph node'u içindeyse LangSmith'e allowlist'li özet span'i gönderir.
 def _ls_span(name: str, inp: dict, out: dict) -> None:
     """Graph node'u içindeysek (callback'li config var) LangSmith'e allowlist'li özet span'i gönderir."""
     try:
@@ -273,6 +283,7 @@ def _ls_span(name: str, inp: dict, out: dict) -> None:
         log.debug("memory span gönderilemedi: %s", type(e).__name__)
 
 
+# Prompt'a eklenen memory bağlamını ve kırpılan kayıtları kaydeder, olay yayınlar.
 def record_injection(*, section: str, before: Any, after: Any, formatted: str | None, dropped: list[dict],
                      budget: dict, injected: bool, reason: str | None = None, llm_task: str | None = None,
                      model: str | None = None) -> None:
@@ -307,12 +318,14 @@ def record_injection(*, section: str, before: Any, after: Any, formatted: str | 
 
 
 # ------------------------------------------------------------------ checkpointer gözlemi
+# Config'ten thread, namespace ve checkpoint kimliklerini çıkarır.
 def _ckpt_ids(config: dict | None, out: dict | None = None) -> dict:
     c = (out or config or {}).get("configurable", {}) if isinstance(out or config, dict) else {}
     return {"thread_id": c.get("thread_id"), "checkpoint_ns": c.get("checkpoint_ns") or "",
             "checkpoint_id": c.get("checkpoint_id")}
 
 
+# Checkpoint yazıldığında MEMORY_CHECKPOINT_CREATED olayı yayınlar.
 def _on_put(config, metadata, out, ms):
     ids = _ckpt_ids(config, out)
     md = metadata or {}
@@ -322,6 +335,7 @@ def _on_put(config, metadata, out, ms):
                             "parent_checkpoint_id": (config or {}).get("configurable", {}).get("checkpoint_id")})
 
 
+# Checkpoint okunduğunda ilgili memory olayını yayınlar.
 def _on_get(config, tup, ms):
     if tup is None:
         return
@@ -332,6 +346,7 @@ def _on_get(config, tup, ms):
                             "pending_writes": len(getattr(tup, "pending_writes", None) or [])})
 
 
+# Checkpoint backend hatasında MEMORY_BACKEND_ERROR olayı yayınlar.
 def _on_err(op: str, config, e):
     ids = _ckpt_ids(config)
     events.publish("MEMORY_BACKEND_ERROR", memory_type="checkpoint", namespace=ids["checkpoint_ns"] or "root",
@@ -342,6 +357,7 @@ _RECALL_KEYS = ("episodes", "investigations", "runbooks", "known_issues", "incid
 _TRUSTED = ("manual", "import", "platform")
 
 
+# Agent bağlamına girecek memory kayıtlarını guardrail'lerden geçirir.
 def _guard_recall(out: dict) -> dict:
     """Agent bağlamına girecek memory kayıtları guardrail'lerden geçer. Platformun kendi ürettiği kayıtlar (episode,
     investigation, runbook…) 'platform' kaynaklıdır; semantic kayıtlar kendi source / verification bilgisini taşır.
@@ -379,6 +395,7 @@ def _guard_recall(out: dict) -> dict:
     return out
 
 
+# Checkpoint'i yazılmadan önce guardrail'den (secret ve PII redaction) geçirir.
 def _guard_checkpoint(checkpoint):
     """Before checkpoint persistence: checkpoint'e secret / PII yazılmaz (zorunlu redaction)."""
     try:
@@ -392,11 +409,13 @@ def _guard_checkpoint(checkpoint):
         raise
 
 
+# Checkpoint yazma ve okumayı gözlemleyen sync ve async saver sınıflarını üretir.
 def observed_savers():
     from langgraph.checkpoint.postgres import PostgresSaver
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
     class ObservedPostgresSaver(PostgresSaver):
+        # Checkpoint'i guardrail'den geçirip yazar ve olay yayınlar.
         def put(self, config, checkpoint, metadata, new_versions):
             checkpoint = _guard_checkpoint(checkpoint)
             t0 = time.perf_counter()
@@ -408,6 +427,7 @@ def observed_savers():
             _on_put(config, metadata, out, (time.perf_counter() - t0) * 1000)
             return out
 
+        # Checkpoint'i okur ve olay yayınlar.
         def get_tuple(self, config):
             t0 = time.perf_counter()
             try:
@@ -419,6 +439,7 @@ def observed_savers():
             return tup
 
     class ObservedAsyncPostgresSaver(AsyncPostgresSaver):
+        # Checkpoint'i guardrail'den geçirip async yazar ve olay yayınlar.
         async def aput(self, config, checkpoint, metadata, new_versions):
             checkpoint = _guard_checkpoint(checkpoint)
             t0 = time.perf_counter()
@@ -430,6 +451,7 @@ def observed_savers():
             _on_put(config, metadata, out, (time.perf_counter() - t0) * 1000)
             return out
 
+        # Checkpoint'i async okur ve olay yayınlar.
         async def aget_tuple(self, config):
             t0 = time.perf_counter()
             try:

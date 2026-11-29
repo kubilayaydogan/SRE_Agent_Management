@@ -1,7 +1,7 @@
 /** Permission kodlarının arayüz etiketleri (backend: sre_platform/security/permissions.py). */
 export const PERM_LABEL: Record<string, string> = {
-  "record:read": "Kayıtları görüntüleme (investigation, incident, RCA, bilgi tabanı)",
-  "agent:run": "Agent çalıştırma (sohbet, manuel investigation, resume)",
+  "record:read": "Kayıtları görüntüleme (inceleme, incident, RCA, bilgi tabanı)",
+  "agent:run": "Agent run (danışma, manuel inceleme, resume)",
   "incident:write": "Incident, not, known issue, RCA üretimi",
   "approval:request": "Onay isteme / iptal",
   "approval:decide": "Onay kararı verme",

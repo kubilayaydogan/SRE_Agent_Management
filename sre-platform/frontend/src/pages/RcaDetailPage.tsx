@@ -77,7 +77,7 @@ export default function RcaDetailPage() {
               <span className="tabular-nums">{fmtTime(r.generated_at)}</span>
               <span>üreten: {r.generated_by}</span>
               <Link to={`/investigations/${r.investigation_id}`} className="hover:text-ink">
-                investigation →
+                inceleme →
               </Link>
               {r.incident_id && (
                 <Link to={`/incidents/${r.incident_id}`} className="hover:text-ink">

@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 describe("InvestigatePage", () => {
-  it("yeni konuşmada sorulan sorunun bekleyen hali ve canlı yanıtı listedeki diğer konuşmaya taşınmaz", async () => {
+  it("yeni danışmada sorulan sorunun bekleyen hali ve canlı yanıtı listedeki diğer danışmaya taşınmaz", async () => {
     tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
     const OLD = conv("c-old", "Son 5 dk nasıl");
     const NEW = conv("c-new", QUESTION, "run-new");
@@ -64,14 +64,14 @@ describe("InvestigatePage", () => {
     await waitFor(() => expect(streamRun).toHaveBeenCalledWith("/api/agent/stream/run-new", expect.anything()));
     expect(screen.getAllByText(QUESTION).length).toBeGreaterThan(0);
 
-    // listedeki alttaki (eski) konuşmaya geç: yeni sorunun izi orada görünmemeli
+    // listedeki alttaki (eski) danışmaya geç: yeni sorunun izi orada görünmemeli
     await u.click(await screen.findByRole("link", { name: /Son 5 dk nasıl/ }));
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Son 5 dk nasıl"));
     expect(screen.queryByText("çalışıyor")).toBeNull();
     expect(screen.getAllByText(QUESTION)).toHaveLength(1);                                     // yalnız sidebar başlığı
     expect(streamRun.mock.calls[0][1].signal.aborted).toBe(true);                              // bağlantı kapandı, run backend'de sürer
 
-    // yeni konuşmaya dönünce süren run'a active_run_id üzerinden yeniden bağlanılır
+    // yeni danışmaya dönünce süren run'a active_run_id üzerinden yeniden bağlanılır
     await u.click(screen.getByRole("link", { name: new RegExp(QUESTION.slice(0, 20)) }));
     await waitFor(() => expect(streamRun).toHaveBeenCalledTimes(2));
     expect(streamRun.mock.calls[1][0]).toBe("/api/agent/stream/run-new");

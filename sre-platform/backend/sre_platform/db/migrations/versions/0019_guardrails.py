@@ -22,19 +22,23 @@ depends_on = None
 S = 'sre'
 
 
+# UUID primary key kolonu üretir.
 def _uuid_pk():
     return sa.Column('id', pg.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()'))
 
 
+# Timezone'lu zaman kolonu üretir.
 def _ts(name, nullable=False):
     return sa.Column(name, sa.DateTime(timezone=True), nullable=nullable,
                      server_default=sa.func.now() if not nullable else None)
 
 
+# Varsayılan değerli JSONB kolonu üretir.
 def _jsonb(name, default="'{}'::jsonb", nullable=False):
     return sa.Column(name, pg.JSONB, nullable=nullable, server_default=sa.text(default) if not nullable else None)
 
 
+# Guardrails tablolarını (policy, sürüm, değerlendirme, approval) oluşturur.
 def upgrade() -> None:
     op.create_table(
         'guardrail_policies', _uuid_pk(),
@@ -206,6 +210,7 @@ def upgrade() -> None:
                   FOR EACH STATEMENT EXECUTE FUNCTION sre.guardrail_audit_append_only()""")
 
 
+# Guardrails tablolarını kaldırır.
 def downgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS guardrail_audit_no_truncate ON sre.guardrail_audit_events")
     op.execute("DROP TRIGGER IF EXISTS guardrail_audit_no_update ON sre.guardrail_audit_events")

@@ -17,6 +17,7 @@ from . import definition as D
 from . import engine, service
 
 
+# Agent ve sürümden (ya da taslaktan) çalıştırma tanımını oluşturur.
 def _spec_from(a, ver, *, mode: str, semantics: str, **kw) -> engine.RunSpec:
     if ver is None:                                       # taslak testi
         defn, version, label = D.parse(a.draft), None, "draft"
@@ -27,6 +28,7 @@ def _spec_from(a, ver, *, mode: str, semantics: str, **kw) -> engine.RunSpec:
                           definition=defn, mode=mode, semantics=semantics, **kw)
 
 
+# Workflow çıktısını kullanıcıya gösterilecek metne çevirir.
 def _answer_text(out: Any) -> str:
     if out is None:
         return ""
@@ -35,6 +37,7 @@ def _answer_text(out: Any) -> str:
     return "```json\n" + json.dumps(out, ensure_ascii=False, indent=2, default=str) + "\n```"
 
 
+# Custom agent ile bir sohbet turunu çalıştırır ve yanıtı mesaj olarak kaydeder.
 async def chat_turn(rt, *, agent, ver, conversation_id: uuid.UUID, thread_id: str, user_id: uuid.UUID,
                     question: str, emit, cancel) -> dict:
     question = question.strip()
@@ -64,16 +67,19 @@ async def chat_turn(rt, *, agent, ver, conversation_id: uuid.UUID, thread_id: st
     return res
 
 
+# Çalıştırma hatasını kullanıcıya gösterilecek metne çevirir.
 def _err_text(e: dict, name: str) -> str:
     where = f" (node: {e['node_id']})" if e.get("node_id") else ""
     return f"{name}: {e.get('message', 'çalıştırma başarısız')}{where}"
 
 
+# Çalıştırma sonucundan istemciye dönülecek alanları seçer.
 def _public(res: dict) -> dict:
     return {k: res.get(k) for k in ("run_id", "status", "error", "duration_ms", "nodes", "models", "usage",
                                     "version_label", "mode", "output")}
 
 
+# Agent taslağını test olarak çalıştırır ve sonucu yayınlar.
 async def test_run(rt, *, agent, input_: str, variables: dict, semantics: str, user_id, emit, cancel) -> dict:
     spec = _spec_from(agent, None, mode="test", semantics=semantics, input=input_, variables=variables or {},
                       trigger="test", user_id=user_id, emit=emit, cancel=cancel)
@@ -85,6 +91,7 @@ async def test_run(rt, *, agent, input_: str, variables: dict, semantics: str, u
     return res
 
 
+# Agent'ı zamanlanmış olarak çalıştırır; çalıştırılamazsa rejected kaydı yazar.
 async def scheduled_run(rt, *, agent_id, schedule_name: str, input_: str, variables: dict | None = None,
                         created_by: str | None = None, pinned_version: int | None = None,
                         retry_of: str | None = None, user_id=None) -> dict:
@@ -122,6 +129,7 @@ async def scheduled_run(rt, *, agent_id, schedule_name: str, input_: str, variab
     return await engine.execute(rt, spec)
 
 
+# Zamanlanmış çalıştırmayı aynı sürüm ve girdiyle yeniden çalıştırır.
 async def retry(rt, run_row: AgentRun, *, user) -> dict:
     """Zamanlanmış koşuyu aynı sürüm ve girdiyle tekrar çalıştırır."""
     from airlab_agent.errors import UserError

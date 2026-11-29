@@ -20,10 +20,12 @@ depends_on = None
 JSONB_EMPTY = sa.text("'{}'::jsonb")
 
 
+# Varsayılanı now() olan timezone'lu zaman kolonu üretir.
 def _ts(name: str, default: str = 'now()') -> sa.Column:
     return sa.Column(name, sa.DateTime(timezone=True), server_default=sa.text(default), nullable=False)
 
 
+# Settings modülünün tablolarını (ayarlar, sürümler, connector'lar, secret'lar) oluşturur.
 def upgrade() -> None:
     op.add_column('investigations', sa.Column('config_snapshot', pg.JSONB(), nullable=True), schema='sre')
     op.create_table('settings_sections',
@@ -114,6 +116,7 @@ def upgrade() -> None:
     op.create_index('ix_audit_section', 'audit_events', ['section'], schema='sre')
 
 
+# Settings modülünün tablolarını kaldırır.
 def downgrade() -> None:
     op.drop_index('ix_audit_section', table_name='audit_events', schema='sre')
     op.drop_index('ix_audit_ts', table_name='audit_events', schema='sre')

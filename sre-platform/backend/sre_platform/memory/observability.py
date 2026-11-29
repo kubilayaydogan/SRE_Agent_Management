@@ -28,14 +28,17 @@ from .registry import EMBEDDED_AGENT
 RANGES = {"1h": timedelta(hours=1), "24h": timedelta(hours=24), "7d": timedelta(days=7), "30d": timedelta(days=30)}
 
 
+# Aralık anahtarını başlangıç zamanına çevirir.
 def since_of(rng: str) -> datetime:
     return datetime.now(timezone.utc) - RANGES.get(rng, RANGES["24h"])
 
 
+# Zamanı UTC ISO metnine çevirir.
 def _iso(d) -> str | None:
     return d.astimezone(timezone.utc).isoformat() if d else None
 
 
+# Değer listesinden verilen yüzdelik değeri hesaplar.
 def _pct(vals: list[float], p: float) -> float | None:
     if not vals:
         return None
@@ -70,10 +73,12 @@ METRIC_DEFS = {
 }
 
 
+# SQL sayım sorgusunu çalıştırıp sonucu tam sayı olarak döner.
 async def _count(s, sql: str, **p) -> int:
     return int(await s.scalar(text(sql), p) or 0)
 
 
+# Checkpointer, store ve event yayıncısının sağlık durumunu kontrol eder.
 async def health(rt, s: AsyncSession) -> dict:
     out: dict[str, Any] = {}
     for name, sql in (("checkpointer", "SELECT 1 FROM langgraph.checkpoints LIMIT 1"),
@@ -97,6 +102,7 @@ async def health(rt, s: AsyncSession) -> dict:
     return out
 
 
+# Agent Memory genel bakış metriklerini (kayıt, olay, süre, retrieval) hesaplar.
 async def overview(rt, s: AsyncSession, *, agent_id: str, rng: str) -> dict:
     since = since_of(rng)
     emb = agent_id == EMBEDDED_AGENT
@@ -121,6 +127,7 @@ async def overview(rt, s: AsyncSession, *, agent_id: str, rng: str) -> dict:
     ev = dict((await s.execute(select(MemoryEvent.event_type, func.count()).where(
         MemoryEvent.ts >= since, MemoryEvent.agent_id == agent_id).group_by(MemoryEvent.event_type))).all())
 
+    # Verilen olay türlerinin sürelerini listeler.
     async def durs(types: tuple[str, ...]) -> list[float]:
         return [float(x) for x in (await s.execute(select(MemoryEvent.duration_ms).where(
             MemoryEvent.ts >= since, MemoryEvent.agent_id == agent_id, MemoryEvent.event_type.in_(types),
@@ -175,6 +182,7 @@ async def overview(rt, s: AsyncSession, *, agent_id: str, rng: str) -> dict:
     }
 
 
+# Zaman serisi ve dağılım grafiklerinin verisini üretir.
 async def charts(s: AsyncSession, *, agent_id: str, since: datetime, rng: str, dist: dict) -> dict:
     bucket = "hour" if rng in ("1h", "24h") else "day"
     rw = (await s.execute(text(
@@ -223,6 +231,7 @@ async def charts(s: AsyncSession, *, agent_id: str, since: datetime, rng: str, d
 
 
 # ------------------------------------------------------------------------------------------------ threads
+# Checkpoint'i olan thread'leri arama ve sayfalama ile listeler.
 async def threads(s: AsyncSession, *, user, admin: bool, q: str | None, kind: str | None, page: int, size: int
                   ) -> dict:
     """Checkpoint'i olan thread'ler (sohbet = konuşma thread'i; analysis = investigation run_id)."""
@@ -272,6 +281,7 @@ async def threads(s: AsyncSession, *, user, admin: bool, q: str | None, kind: st
     return {"items": items, "total": total, "page": page, "size": size, "pages": max(1, -(-total // size))}
 
 
+# Thread'in konuşmasını ya da investigation'ını bulur ve kullanıcının erişimini doğrular.
 async def _owner_check(s: AsyncSession, thread_id: str, user, admin: bool):
     conv = (await s.execute(select(Conversation).where(Conversation.thread_id == thread_id))).scalar_one_or_none()
     inv = (await s.execute(select(Investigation).where(Investigation.run_id == thread_id))).scalar_one_or_none()
@@ -280,6 +290,7 @@ async def _owner_check(s: AsyncSession, thread_id: str, user, admin: bool):
     return conv, inv, True
 
 
+# Thread'in state'ini, mesaj penceresini ve prompt'a giren bağlamı ayrıntılı döner.
 async def thread_detail(rt, s: AsyncSession, thread_id: str, *, user, admin: bool, runs=None) -> dict | None:
     from ..agent.chat import MAX_STATE_MESSAGES
     from ..agent import prompts
@@ -365,11 +376,13 @@ async def thread_detail(rt, s: AsyncSession, thread_id: str, *, user, admin: boo
 
 
 # ------------------------------------------------------------------------------------------------ checkpoints
+# Thread'in türüne göre (sohbet ya da analiz) state okumak için graph'ı kurar.
 async def _graph_for(rt, s: AsyncSession, thread_id: str):
     conv = (await s.execute(select(Conversation.id).where(Conversation.thread_id == thread_id))).scalar_one_or_none()
     if conv is not None:
         from ..agent.chat import ChatOrchestrator, TurnContext
 
+        # Hiçbir şey yapmayan olay yayıcı.
         async def _noop(*a, **k):
             return None
         g = ChatOrchestrator(rt)._graph(TurnContext(user_id=uuid.uuid4(), conversation_id=uuid.uuid4(),
@@ -383,6 +396,7 @@ async def _graph_for(rt, s: AsyncSession, thread_id: str):
     return None, None, False
 
 
+# Checkpoint snapshot'ını liste satırına çevirir.
 def _snap_row(sn) -> dict:
     cfgc = (sn.config or {}).get("configurable", {})
     par = (sn.parent_config or {}).get("configurable", {}) if sn.parent_config else {}
@@ -396,6 +410,7 @@ def _snap_row(sn) -> dict:
             "writes": sorted((md.get("writes") or {}).keys()) if isinstance(md.get("writes"), dict) else None}
 
 
+# Thread'in checkpoint geçmişini listeler.
 async def checkpoints(rt, s: AsyncSession, thread_id: str, *, user, admin: bool, limit: int = 100) -> dict | None:
     conv, inv, ok = await _owner_check(s, thread_id, user, admin)
     if not ok:
@@ -414,6 +429,7 @@ async def checkpoints(rt, s: AsyncSession, thread_id: str, *, user, admin: bool,
                              "next": None, "tasks": [], "metadata": safe_copy(t.metadata or {})[0],
                              "writes": None})
         elif sync:
+            # Graph state geçmişini satırlara çevirir.
             def _hist():
                 return [_snap_row(sn) for sn in g.get_state_history(cfg, limit=limit)]
             token = events.SUPPRESS.set(True)
@@ -433,6 +449,7 @@ async def checkpoints(rt, s: AsyncSession, thread_id: str, *, user, admin: bool,
             "replay": "sunulmuyor — replay / fork / resume dış sistemlerde (MCP, Slack) yan etki oluşturabilir"}
 
 
+# Belirli bir checkpoint'teki state değerlerini okur.
 async def _values_at(rt, thread_id: str, checkpoint_id: str, ns: str = "") -> tuple[Any, Any]:
     cfg = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ns, "checkpoint_id": checkpoint_id}}
     with events.suppressed():
@@ -440,6 +457,7 @@ async def _values_at(rt, thread_id: str, checkpoint_id: str, ns: str = "") -> tu
     return tup, cfg
 
 
+# Tek bir checkpoint'in maskeli state içeriğini döner.
 async def checkpoint_detail(rt, s: AsyncSession, thread_id: str, checkpoint_id: str, *, user, admin: bool,
                             ns: str = "") -> dict | None:
     conv, inv, ok = await _owner_check(s, thread_id, user, admin)
@@ -495,6 +513,7 @@ async def checkpoint_detail(rt, s: AsyncSession, thread_id: str, checkpoint_id: 
             "storage_backend": type(rt.saver if sync else rt.asaver).__mro__[1].__name__, "read_only": True}
 
 
+# İki checkpoint'in state farkını döner.
 async def checkpoint_compare(rt, s: AsyncSession, thread_id: str, a: str, b: str, *, user, admin: bool) -> dict | None:
     conv, inv, ok = await _owner_check(s, thread_id, user, admin)
     if not ok:
@@ -509,6 +528,7 @@ async def checkpoint_compare(rt, s: AsyncSession, thread_id: str, a: str, b: str
 
 
 # ------------------------------------------------------------------------------------------------ working memory
+# Working memory'si görüntülenebilen son trace run'larını listeler.
 async def working_runs(s: AsyncSession, *, user, admin: bool, limit: int = 30) -> list[dict]:
     from ..services.agent_trace import effective_status
     q = select(AgentTraceRun).order_by(AgentTraceRun.started_at.desc()).limit(limit)
@@ -526,6 +546,7 @@ SRE_FIELDS = {"analysis_time_window": ("windows",), "collected_evidence": ("evid
               "tool_results": ("results",)}
 
 
+# Bir çalıştırmanın node bazında working memory (state) görünümünü döner.
 async def working_memory(s: AsyncSession, run_id: str, *, user, admin: bool) -> dict | None:
     from ..services.agent_trace import effective_status
     run = (await s.execute(select(AgentTraceRun).where(AgentTraceRun.run_id == run_id))).scalar_one_or_none()
@@ -566,6 +587,7 @@ async def working_memory(s: AsyncSession, run_id: str, *, user, admin: bool) -> 
 
 
 # ------------------------------------------------------------------------------------------------ olaylar / retrieval
+# Memory olay kaydını API sözlüğüne çevirir.
 def event_out(e: MemoryEvent, full: bool = False) -> dict:
     d = {"event_id": str(e.id), "event_type": e.event_type, "ts": _iso(e.ts), "agent_id": e.agent_id,
          "tenant_id": e.tenant_id, "run_id": e.run_id, "thread_id": e.thread_id, "trace_id": e.trace_id,
@@ -577,6 +599,7 @@ def event_out(e: MemoryEvent, full: bool = False) -> dict:
     return d
 
 
+# Sohbet thread'lerine ait kayıtları sahibine sınırlayan SQL koşulunu üretir.
 def _visible_threads_cond(user, admin: bool):
     """Sohbet thread'lerine ait olaylar yalnız sahibine / admin'e."""
     if admin:
@@ -585,6 +608,7 @@ def _visible_threads_cond(user, admin: bool):
                 "WHERE user_id <> :vuid))").bindparams(vuid=getattr(user, "id", None))
 
 
+# Memory olaylarını filtre ve sayfalama ile listeler.
 async def list_events(s: AsyncSession, *, agent_id: str, user, admin: bool, types: list[str] | None,
                       run_id: str | None, thread_id: str | None, memory_id: str | None, status: str | None,
                       since: datetime | None, after_ts: datetime | None, page: int, size: int) -> dict:
@@ -610,6 +634,7 @@ async def list_events(s: AsyncSession, *, agent_id: str, user, admin: bool, type
             "not_emitted": events.NOT_EMITTED}
 
 
+# Tek bir memory olayını erişim kontrolüyle döner.
 async def get_event(s: AsyncSession, eid: str, *, user, admin: bool) -> dict | None:
     try:
         e = await s.get(MemoryEvent, uuid.UUID(eid))
@@ -624,6 +649,7 @@ async def get_event(s: AsyncSession, eid: str, *, user, admin: bool) -> dict | N
     return event_out(e, full=True)
 
 
+# Retrieval kaydını API sözlüğüne çevirir.
 def retrieval_out(r: MemoryRetrieval, full: bool = False) -> dict:
     inj = r.injection or {}
     d = {"retrieval_id": str(r.id), "ts": _iso(r.ts), "agent_id": r.agent_id, "origin": r.origin,
@@ -639,6 +665,7 @@ def retrieval_out(r: MemoryRetrieval, full: bool = False) -> dict:
     return d
 
 
+# Retrieval kayıtlarını filtreleyerek listeler.
 async def list_retrievals(s: AsyncSession, *, agent_id: str, user, admin: bool, run_id: str | None,
                           origin: str | None, since: datetime | None, page: int, size: int) -> dict:
     q = select(MemoryRetrieval).where(MemoryRetrieval.agent_id == agent_id)
@@ -656,6 +683,7 @@ async def list_retrievals(s: AsyncSession, *, agent_id: str, user, admin: bool, 
             "pages": max(1, -(-total // size))}
 
 
+# Tek bir retrieval kaydını pipeline ayrıntısıyla döner.
 async def get_retrieval(s: AsyncSession, rid: str, *, user, admin: bool) -> dict | None:
     try:
         r = await s.get(MemoryRetrieval, uuid.UUID(rid))
@@ -674,5 +702,6 @@ async def get_retrieval(s: AsyncSession, rid: str, *, user, admin: bool) -> dict
     return out
 
 
+# Kullanıcının admin olup olmadığını döner.
 def is_admin(user) -> bool:
     return getattr(user, "role", None) == Role.ADMIN

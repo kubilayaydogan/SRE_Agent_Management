@@ -19,6 +19,7 @@ branch_labels = None
 depends_on = None
 
 
+# Agent Trace run ve olay tablolarını oluşturur.
 def upgrade() -> None:
     op.create_table(
         'agent_trace_runs',
@@ -78,6 +79,7 @@ def upgrade() -> None:
     op.create_index('ix_agent_trace_events_call', 'agent_trace_events', ['trace_run_id', 'call_id'], schema='sre')
 
 
+# Agent Trace tablolarını kaldırır.
 def downgrade() -> None:
     op.drop_table('agent_trace_events', schema='sre')
     op.drop_table('agent_trace_runs', schema='sre')

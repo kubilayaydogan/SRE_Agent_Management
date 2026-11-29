@@ -84,6 +84,6 @@ describe("FocusBar (working memory)", () => {
   it("odak boşsa görünmez", async () => {
     const calls = mount({}, null);
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
-    expect(screen.queryByText(/Konuşma odağı/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Danışma odağı/)).not.toBeInTheDocument();
   });
 });

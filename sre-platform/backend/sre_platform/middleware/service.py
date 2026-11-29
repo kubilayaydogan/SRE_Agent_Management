@@ -26,17 +26,20 @@ SECTION = "middleware"
 
 
 class MiddlewareError(Exception):
+    # HTTP durumunu, mesajı ve ayrıntıyı saklar.
     def __init__(self, status: int, message: str, detail=None):
         super().__init__(message)
         self.status, self.message, self.detail = status, message, detail
 
 
+# Yapılandırma satırını sözlüğe çevirir.
 def _row_cfg(r: MiddlewareConfig) -> dict:
     return {"enabled": r.enabled, "order": r.order, "params": dict(r.params or {}), "scope": dict(r.scope or {}),
             "version": r.version, "updated_at": r.updated_at.isoformat() if r.updated_at else None,
             "updated_by": r.updated_by}
 
 
+# Kayıtlı her middleware için etkili yapılandırmayı (satır yoksa kod varsayılanını) döner.
 async def load(s: AsyncSession) -> dict[str, dict]:
     """Kayıtlı her middleware için etkili yapılandırma (satır yoksa kod varsayılanı, version 0)."""
     rows = {r.name: r for r in (await s.execute(select(MiddlewareConfig))).scalars()}
@@ -57,16 +60,19 @@ async def load(s: AsyncSession) -> dict[str, dict]:
     return out
 
 
+# Çalıştırma başında kullanılacak değişmez yapılandırma kopyasını üretir.
 async def snapshot(s: AsyncSession) -> dict[str, dict]:
     """Run başı değişmez kopya (yalnız çalışma için gerekli alanlar)."""
     return {n: {k: copy.deepcopy(c[k]) for k in ("enabled", "order", "params", "scope", "version")}
             for n, c in (await load(s)).items()}
 
 
+# Yapılandırmanın audit için maskelenmiş kopyasını döner.
 def masked(cfg: dict) -> dict:
     return redact(copy.deepcopy(cfg), "audit")
 
 
+# Yapılandırma değişikliğini audit log'a yazar; reddedilenleri ayrı transaction'da.
 async def _audit(s: AsyncSession, *, actor: str, action: str, target: str, before=None, after=None,
                  result: str = "ok", detail: str | None = None, revision: int | None = None) -> None:
     from ..security import audit as sec_audit
@@ -79,11 +85,13 @@ async def _audit(s: AsyncSession, *, actor: str, action: str, target: str, befor
                            after=after, result=result, detail=detail, revision=revision)
 
 
+# Reddedilen değişikliği audit'e yazar ve hata yükseltir.
 async def _reject(s, *, actor: str, name: str, status: int, message: str, action: str = "middleware_update"):
     await _audit(s, actor=actor, action=action, target=name, result="rejected", detail=message)
     raise MiddlewareError(status, message)
 
 
+# Tek bir middleware'e doğrulanmış değişikliği uygular ve yeni sürüm yazar.
 async def _apply(s: AsyncSession, current: dict, name: str, values: dict, *, actor: str, note: str | None,
                  now: datetime) -> tuple[dict, dict]:
     """Tek middleware'e değişiklik (doğrulanmış). Döner: (önce, sonra)."""
@@ -109,6 +117,7 @@ async def _apply(s: AsyncSession, current: dict, name: str, values: dict, *, act
     return ({k: before[k] for k in ("enabled", "order", "params", "scope", "version")}, after)
 
 
+# Middleware yapılandırmasını sürüm kontrolüyle günceller.
 async def update(s: AsyncSession, name: str, *, version: int, values: dict, actor: str,
                  note: str | None = None) -> dict:
     if name not in mw.REGISTRY:
@@ -138,6 +147,7 @@ async def update(s: AsyncSession, name: str, *, version: int, values: dict, acto
     return (await load(s))[name]
 
 
+# Birden çok middleware'in sırasını tek transaction'da değiştirir.
 async def reorder(s: AsyncSession, items: list[dict], *, actor: str, note: str | None = None) -> dict[str, dict]:
     """Birden çok middleware'in order'ı tek transaction'da; her öğe kendi `version`'ını taşır."""
     current = await load(s)
@@ -175,6 +185,7 @@ async def reorder(s: AsyncSession, items: list[dict], *, actor: str, note: str |
     return await load(s)
 
 
+# Middleware yapılandırmasının sürüm geçmişini döner.
 async def versions(s: AsyncSession, name: str, limit: int = 50) -> list[dict]:
     rows = (await s.execute(select(MiddlewareConfigVersion).where(MiddlewareConfigVersion.name == name)
                             .order_by(MiddlewareConfigVersion.version.desc()).limit(limit))).scalars()

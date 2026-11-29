@@ -17,7 +17,20 @@ FORMAT = 1
 IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,39}$")
 NODE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MODES = ("chat", "scheduled")
-NODE_TYPES = ("start", "llm", "mcp_tool", "condition", "memory_retrieval", "structured_output", "result")
+CORE_TYPES = ("start", "llm", "mcp_tool", "condition", "memory_retrieval", "structured_output", "result")
+# Gömülü SRE Agent'ın graph node'ları (aynı kod): Analyze graph adımları ortak bir "analiz state" değişkenini
+# okuyup günceller; Chat graph node'ları route / recall / respond işlerini yapar.
+SRE_STATE_TYPES = ("sre_collect", "sre_analyze", "sre_extra_evidence", "sre_explain", "sre_finalize")
+SRE_TYPES = ("sre_plan", *SRE_STATE_TYPES, "sre_investigate", "sre_route", "sre_recall", "sre_respond")
+NODE_TYPES = (*CORE_TYPES, *SRE_TYPES)
+LLM_NODE_TYPES = ("llm", "structured_output", "sre_respond")            # agent'ın LLM profilini kullanan node'lar
+MCP_NODE_TYPES = ("mcp_tool", "sre_collect", "sre_extra_evidence", "sre_investigate")   # MCP connector gerektirir
+PLATFORM_LLM_TYPES = ("sre_explain", "sre_route", "sre_investigate")    # platform modelini (Settings › LLM) kullanır
+# Analyze adımının çalışabilmesi için aynı analiz değişkenine daha önce yazmış olması gereken adım
+SRE_PREREQ = {"sre_collect": "sre_plan", "sre_analyze": "sre_collect", "sre_extra_evidence": "sre_analyze",
+              "sre_explain": "sre_analyze", "sre_finalize": "sre_analyze"}
+# Başka bir değişkene adıyla (şablonsuz) başvuran ayar alanları
+VAR_FIELDS = ("input_var", "route_var", "analysis_var", "memory_var")
 OPERATORS = ("eq", "neq", "contains", "not_contains", "gt", "gte", "lt", "lte", "exists", "not_exists", "empty",
              "not_empty")
 EFFORTS = ("low", "medium", "high")
@@ -26,6 +39,7 @@ EFFORTS = ("low", "medium", "high")
 NO_SAMPLING_PREFIXES = ("claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable-5", "claude-mythos-5")
 
 
+# Modelin temperature parametresini destekleyip desteklemediğini döner.
 def supports_temperature(model: str | None) -> bool:
     return bool(model) and not any(str(model).startswith(p) for p in NO_SAMPLING_PREFIXES)
 
@@ -114,6 +128,7 @@ class Node(_M):
     config: dict[str, Any] = Field(default_factory=dict)
     position: Position = Field(default_factory=Position)
 
+    # Node kimliğinin izinli karakter ve uzunlukta olduğunu doğrular.
     @field_validator("id")
     @classmethod
     def _id(cls, v):
@@ -168,6 +183,28 @@ CATALOG: list[dict[str, Any]] = [
      "model çıktısı (json_schema structured outputs).", "status": "available"},
     {"type": "result", "label": "Sonuç", "description": "Agent çıktısı (soru-cevap yanıtı / zamanlanmış çıktı).",
      "status": "available"},
+    # ---- Analyze graph (gömülü SRE Agent'ın analiz adımları)
+    {"type": "sre_plan", "label": "Plan", "group": "analyze", "status": "available",
+     "description": "Analiz ve baseline zaman pencerelerini belirler; analiz state'ini başlatır."},
+    {"type": "sre_collect", "label": "Collect", "group": "analyze", "status": "available",
+     "description": "Signal kataloğundaki DQL query'lerini Dynatrace MCP üzerinden çalıştırır; evidence üretir."},
+    {"type": "sre_analyze", "label": "Analyze", "group": "analyze", "status": "available",
+     "description": "Feature çıkarır, veri kalitesini ölçer; deterministik risk score ve mechanism'leri hesaplar."},
+    {"type": "sre_extra_evidence", "label": "Extra Evidence", "group": "analyze", "status": "available",
+     "description": "Bulunan mechanism'e göre ek evidence query'lerini (lock edge ayrıntısı, top statements) çalıştırır."},
+    {"type": "sre_explain", "label": "Explain", "group": "analyze", "status": "available",
+     "description": "Bulguların açıklamasını üretir (platform RCA modeli; kapalıysa deterministik)."},
+    {"type": "sre_finalize", "label": "Finalize", "group": "analyze", "status": "available",
+     "description": "Nihai raporu oluşturur (risk, mechanism'ler, evidence, açıklama)."},
+    # ---- Chat graph (gömülü SRE Agent'ın sohbet adımları)
+    {"type": "sre_route", "label": "Route", "group": "chat", "status": "available",
+     "description": "Soruyu yapılandırılmış niyete çevirir: intent, zaman penceresi, uygulama, mechanism."},
+    {"type": "sre_investigate", "label": "Investigate", "group": "chat", "status": "available",
+     "description": "Analyze graph'ın tamamını tek adımda çalıştırır (Plan → … → Finalize)."},
+    {"type": "sre_recall", "label": "Recall", "group": "chat", "status": "available",
+     "description": "Route ve analiz sonucuna göre geçmiş investigation, incident, RCA ve runbook kayıtlarını getirir."},
+    {"type": "sre_respond", "label": "Respond", "group": "chat", "status": "available",
+     "description": "Analiz raporunu ve geçmiş kayıtları SRE Agent'ın RCA prompt'uyla yanıta çevirir."},
 ]
 UNAVAILABLE: list[dict[str, Any]] = [
     {"type": "human_approval", "label": "İnsan onayı", "status": "unavailable",
@@ -178,6 +215,7 @@ UNAVAILABLE: list[dict[str, Any]] = [
 ]
 
 
+# Yeni agent için Başlangıç, LLM ve Sonuç node'larından oluşan başlangıç workflow'unu üretir.
 def default_definition(name: str = "") -> dict[str, Any]:
     """Yeni agent için çalışır başlangıç workflow'u: Başlangıç → LLM → Sonuç."""
     d = Definition(
@@ -194,6 +232,7 @@ def default_definition(name: str = "") -> dict[str, Any]:
     return d.model_dump(mode="json")
 
 
+# Ham sözlüğü agent tanım şemasına göre doğrulayıp Definition nesnesine çevirir.
 def parse(raw: dict[str, Any]) -> Definition:
     """Şema doğrulaması (yapısal). Anlamsal kontroller validate.py'dedir."""
     return Definition.model_validate(raw or {})
@@ -202,25 +241,38 @@ def parse(raw: dict[str, Any]) -> Definition:
 TEMPLATE_VAR = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\s*\}\}")
 
 
+# Metindeki şablon değişkenlerinin adlarını listeler.
 def template_vars(text: str | None) -> list[str]:
     return [m.group(1) for m in TEMPLATE_VAR.finditer(text or "")]
 
 
+# Node'un çıktısını yazdığı değişkenin adını döner.
 def output_var(node: Node) -> str | None:
-    if node.type in ("llm", "mcp_tool", "memory_retrieval", "structured_output"):
+    if node.type in ("llm", "mcp_tool", "memory_retrieval", "structured_output", *SRE_TYPES):
         v = node.config.get("output_var")
         return v if isinstance(v, str) and v else None
     return None
 
 
+# Node'un serbest metin alanlarını (prompt, şablon, sorgu gibi) döner.
 def text_fields(node: Node) -> dict[str, str]:
     """Serbest metin alanları (şablon değişkeni ve hassas bilgi taraması için)."""
     c = node.config
     keys = {"llm": ("prompt", "instructions"), "structured_output": ("prompt",), "result": ("template",),
-            "memory_retrieval": ("query",), "condition": ("value",), "mcp_tool": ()}.get(node.type, ())
+            "memory_retrieval": ("query",), "condition": ("value",), "mcp_tool": (),
+            "sre_plan": ("minutes", "start", "end"), "sre_investigate": ("minutes", "start", "end", "question"),
+            "sre_explain": ("question",), "sre_route": ("question",), "sre_recall": ("question",),
+            "sre_respond": ("question", "instructions")}.get(node.type, ())
     out = {k: c[k] for k in keys if isinstance(c.get(k), str)}
     if node.type == "mcp_tool":
         for k, v in (c.get("args") or {}).items():
             if isinstance(v, str):
                 out[f"args.{k}"] = v
     return out
+
+
+# Node'un başka değişkenlere adıyla başvurduğu alanları (alan → değişken adı) döner.
+def var_refs(node: Node) -> dict[str, str]:
+    if node.type not in SRE_TYPES:
+        return {}
+    return {k: v for k in VAR_FIELDS if isinstance(v := node.config.get(k), str) and v}

@@ -21,7 +21,7 @@ const TRANSITION_VERB: Record<IncidentStatus, string> = {
   RESOLVED: "Çözüldü",
 };
 const ACTIONS = ["RESTART", "ROLLBACK", "DB_CONFIG", "SQL_WRITE", "INFRA", "CONTAINER_STOP"];
-const KIND_TR: Record<string, string> = { status: "durum", note: "not", investigation: "investigation bağlandı", update: "güncelleme", rca: "RCA" };
+const KIND_TR: Record<string, string> = { status: "durum", note: "not", investigation: "inceleme bağlandı", update: "güncelleme", rca: "RCA" };
 
 function Timeline({ inc }: { inc: IncidentDetail }) {
   return (
@@ -236,7 +236,7 @@ export default function IncidentDetailPage() {
           <section className="px-4 py-3.5">
             <SectionTitle>Özet</SectionTitle>
             {inc.description ? <Markdown>{inc.description}</Markdown> : <p className="text-[13px] text-muted">Açıklama yok.</p>}
-            {inc.conditions.length > 0 && <p className="mt-2 text-xs text-muted">Watch koşulları: {inc.conditions.join(", ")}</p>}
+            {inc.conditions.length > 0 && <p className="mt-2 text-xs text-muted">Sağlık kontrolü koşulları: {inc.conditions.join(", ")}</p>}
           </section>
           <section className="px-4 py-3.5">
             <SectionTitle>Root Cause</SectionTitle>
@@ -270,7 +270,7 @@ export default function IncidentDetailPage() {
                       if (v) link.mutate({ investigation_id: v, relation: "related" }, { onSuccess: () => setLinkId("") });
                     }}
                   >
-                    <Input aria-label="investigation ID" value={linkId} onChange={(e) => setLinkId(e.target.value)} placeholder="investigation ID / bağlantı" className="h-7 w-56 text-xs" />
+                    <Input aria-label="inceleme ID" value={linkId} onChange={(e) => setLinkId(e.target.value)} placeholder="inceleme ID / bağlantı" className="h-7 w-56 text-xs" />
                     <Button size="sm" variant="outline" type="submit" loading={link.isPending}>
                       <Link2 /> Bağla
                     </Button>
@@ -278,13 +278,13 @@ export default function IncidentDetailPage() {
                 )
               }
             >
-              İlgili investigation'lar
+              İlgili incelemeler
             </SectionTitle>
             {inc.investigations.length ? (
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Investigation</th>
+                    <th>İnceleme</th>
                     <th>İlişki</th>
                     <th>Problem</th>
                     <th className="num">Risk</th>
@@ -313,7 +313,7 @@ export default function IncidentDetailPage() {
                 </tbody>
               </table>
             ) : (
-              <p className="px-4 text-[13px] text-muted">Bağlı investigation yok.</p>
+              <p className="px-4 text-[13px] text-muted">Bağlı inceleme yok.</p>
             )}
           </section>
           <section className="py-3.5">

@@ -323,12 +323,12 @@ const ACTION_LABEL: Record<string, string> = {
   "user.update": "Kullanıcı güncelleme",
   "user.role_change": "Rol değişikliği",
   "user.disable": "Kullanıcı devre dışı",
-  "run.start": "Koşu başlatma",
-  "run.denied": "Koşu reddi (policy)",
-  "run.cancel": "Koşu iptali",
+  "run.start": "Run başlatma",
+  "run.denied": "Run reddi (policy)",
+  "run.cancel": "Run iptali",
   "tool.denied": "Tool reddi (policy)",
   "egress.denied": "Dış bağlantı engeli (SSRF)",
-  "llm.budget_exceeded": "LLM koşu bütçesi aşıldı",
+  "llm.budget_exceeded": "LLM run bütçesi aşıldı",
   "llm.model_denied": "Model allowlist reddi",
   "connector.tool_changed": "Tool tanımı değişti",
   "approval.request": "Onay isteği",
@@ -553,7 +553,7 @@ function DataProtectionCard({ d }: { d: SecurityInfo }) {
             </div>
           </div>
           <p>Listede olmayan model LLM profilinde kaydedilemez; çalışma anında da kullanılmaz ("Model allowlist reddi").</p>
-          <p>Koşu başına LLM çağrı ve token sınırları Settings → Agent bölümündedir; sınır dolunca cevap deterministik üretilir ve "LLM koşu bütçesi aşıldı" olayı yazılır.</p>
+          <p>Run başına LLM çağrı ve token sınırları Settings → Agent bölümündedir; sınır dolunca cevap deterministik üretilir ve "LLM run bütçesi aşıldı" olayı yazılır.</p>
           <p>MCP tool tanımı onaydan sonra değişirse tool kullanılmaz ("Tool tanımı değişti"); MCP Servers bölümünden yeniden onaylanır.</p>
         </div>
       </CardBody>

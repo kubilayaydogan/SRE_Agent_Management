@@ -18,6 +18,7 @@ branch_labels = None
 depends_on = None
 
 
+# Context Windows için llm_context_calls tablosunu oluşturur.
 def upgrade() -> None:
     op.create_table(
         'llm_context_calls',
@@ -77,5 +78,6 @@ def upgrade() -> None:
     op.create_index('ix_llm_ctx_fill', 'llm_context_calls', [sa.text('actual_fill DESC NULLS LAST')], schema='sre')
 
 
+# llm_context_calls tablosunu kaldırır.
 def downgrade() -> None:
     op.drop_table('llm_context_calls', schema='sre')

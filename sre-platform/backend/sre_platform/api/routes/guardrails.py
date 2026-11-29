@@ -30,6 +30,7 @@ router = APIRouter(prefix="/guardrails", tags=["guardrails"])
 Range = Literal["1h", "24h", "7d", "30d"]
 
 
+# Kullanıcının rolünü küçük harfli string olarak döner.
 def _role(u: User) -> str:
     r = getattr(u, "role", None)
     return str(getattr(r, "value", r) or "viewer").lower()
@@ -119,17 +120,20 @@ class KillIn(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
 
 
+# Audit için kullanıcının adını döner.
 def _actor(u: User) -> str:
     return u.username
 
 
 # ------------------------------------------------------------------------------------------------ overview / analytics
+# Guardrails genel bakış KPI'larını döner.
 @router.get("/overview")
 async def overview(range: Range = "24h", _: User = Depends(perm(P.OBSERVABILITY_READ)),
                    s: AsyncSession = Depends(db)) -> dict:
     return await q.overview(s, range)
 
 
+# Guardrail değerlendirme ve ihlal analitiğini döner.
 @router.get("/analytics")
 async def analytics(range: Range = "7d", _: User = Depends(perm(P.OBSERVABILITY_READ)),
                     s: AsyncSession = Depends(db)) -> dict:
@@ -137,6 +141,7 @@ async def analytics(range: Range = "7d", _: User = Depends(perm(P.OBSERVABILITY_
 
 
 # ------------------------------------------------------------------------------------------------ policy
+# Evaluator kataloğunu ve seçilebilir aşama, kategori, eylem değerlerini döner.
 @router.get("/evaluators")
 async def evaluator_types(_: User = Depends(perm(P.OBSERVABILITY_READ))) -> dict:
     from airlab_agent.guardrails.model import ACTIONS, CATEGORIES, MODES, SCOPES, SEVERITIES, STAGE_TR, STAGES
@@ -145,6 +150,7 @@ async def evaluator_types(_: User = Depends(perm(P.OBSERVABILITY_READ))) -> dict
             "severities": list(SEVERITIES), "scopes": list(SCOPES)}
 
 
+# Guardrail policy'lerini filtreleyerek listeler.
 @router.get("/policies")
 async def policies(category: str | None = Query(None, max_length=32), q_: str | None = Query(None, alias="q",
                                                                                               max_length=100),
@@ -153,11 +159,13 @@ async def policies(category: str | None = Query(None, max_length=32), q_: str | 
     return {"items": await svc.list_policies(s, category=category, q=q_, status=status)}
 
 
+# Tek bir policy'nin ayrıntısını döner.
 @router.get("/policies/{pid}")
 async def policy(pid: str, _: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
     return await svc.policy_detail(s, pid)
 
 
+# Policy istek gövdesini servis katmanının beklediği sözlüğe çevirir.
 def _data(body: PolicyIn) -> dict:
     d = body.model_dump(exclude_none=True, exclude={"note", "version"})
     if body.assignments is not None:
@@ -165,29 +173,34 @@ def _data(body: PolicyIn) -> dict:
     return d
 
 
+# Yeni bir guardrail policy'si oluşturur.
 @router.post("/policies", status_code=201)
 async def create(body: PolicyIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE)), s: AsyncSession = Depends(db)) -> dict:
     return await svc.create_policy(s, actor=_actor(u), data={**_data(body), "note": body.note})
 
 
+# Policy'yi sürüm kontrolüyle günceller.
 @router.patch("/policies/{pid}")
 async def update(pid: str, body: PolicyPatch, u: User = Depends(perm(P.GUARDRAIL_MANAGE)),
                  s: AsyncSession = Depends(db)) -> dict:
     return await svc.update_policy(s, pid, actor=_actor(u), version=body.version, data=_data(body), note=body.note)
 
 
+# Policy'nin kopyasını yeni anahtar ve adla oluşturur.
 @router.post("/policies/{pid}/clone", status_code=201)
 async def clone(pid: str, body: CloneIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE)),
                 s: AsyncSession = Depends(db)) -> dict:
     return await svc.clone_policy(s, pid, actor=_actor(u), key=body.key, name=body.name)
 
 
+# Policy'yi önceki bir sürüme geri alır.
 @router.post("/policies/{pid}/versions/{version}/rollback")
 async def rollback(pid: str, version: int, body: ActivateIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE)),
                    s: AsyncSession = Depends(db)) -> dict:
     return await svc.activate_version(s, pid, version, actor=_actor(u), rollback=True, note=body.note)
 
 
+# Policy'nin atamalarını (agent, ortam, tool gibi) günceller.
 @router.put("/policies/{pid}/assignments")
 async def assignments(pid: str, body: AssignIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE)),
                       s: AsyncSession = Depends(db)) -> dict:
@@ -195,6 +208,7 @@ async def assignments(pid: str, body: AssignIn, u: User = Depends(perm(P.GUARDRA
                             assignments=[a.model_dump() for a in body.assignments])
 
 
+# Verilen bağlam için geçerli olan policy'leri aşamalarına göre döner.
 @router.get("/effective")
 async def effective(request: Request, agent_id: str | None = Query(None, max_length=64),
                     environment: str | None = Query(None, max_length=64),
@@ -208,6 +222,7 @@ async def effective(request: Request, agent_id: str | None = Query(None, max_len
 
 
 # ------------------------------------------------------------------------------------------------ logs
+# Guardrail değerlendirme kayıtlarını filtreleyerek listeler.
 @router.get("/evaluations")
 async def evaluations(range: Range = "24h", decision: str | None = Query(None, max_length=24),
                       policy: str | None = Query(None, max_length=80), category: str | None = Query(None, max_length=32),
@@ -220,6 +235,7 @@ async def evaluations(range: Range = "24h", decision: str | None = Query(None, m
                         run_id=run_id, q=q_, enforced=enforced, limit=limit, offset=offset)
 
 
+# Tek bir guardrail değerlendirmesinin ayrıntısını döner.
 @router.get("/evaluations/{eid}")
 async def evaluation(eid: str, _: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
     d = await q.log_detail(s, eid)
@@ -229,6 +245,7 @@ async def evaluation(eid: str, _: User = Depends(perm(P.OBSERVABILITY_READ)), s:
 
 
 # ------------------------------------------------------------------------------------------------ ihlaller
+# İhlalleri filtreleyerek listeler.
 @router.get("/violations")
 async def violations(status: str | None = Query(None, max_length=24), severity: str | None = Query(None, max_length=16),
                      category: str | None = Query(None, max_length=32), agent: str | None = Query(None, max_length=64),
@@ -239,6 +256,7 @@ async def violations(status: str | None = Query(None, max_length=24), severity: 
                                      since=q.since(range) if range else None, limit=limit, offset=offset)
 
 
+# İhlalin durumunu, atanan kişisini ya da notunu günceller.
 @router.patch("/violations/{vid}")
 async def triage(vid: str, body: ViolationPatch, u: User = Depends(perm(P.GUARDRAIL_TRIAGE)),
                  s: AsyncSession = Depends(db)) -> dict:
@@ -247,6 +265,7 @@ async def triage(vid: str, body: ViolationPatch, u: User = Depends(perm(P.GUARDR
 
 
 # ------------------------------------------------------------------------------------------------ onaylar
+# Approval isteklerini listeler.
 @router.get("/approvals")
 async def approvals(status: str | None = Query(None, max_length=16), limit: int = Query(50, ge=1, le=200),
                     offset: int = Query(0, ge=0), _: User = Depends(perm(P.OBSERVABILITY_READ)),
@@ -254,12 +273,14 @@ async def approvals(status: str | None = Query(None, max_length=16), limit: int 
     return await svc.list_approvals(s, status=status, limit=limit, offset=offset)
 
 
+# Bekleyen approval isteğini onaylar.
 @router.post("/approvals/{aid}/approve")
 async def approve(aid: str, body: DecisionIn, u: User = Depends(perm(P.APPROVAL_DECIDE)),
                   s: AsyncSession = Depends(db)) -> dict:
     return await svc.decide_approval(s, aid, actor_id=str(u.id), actor_role=_role(u), approve=True, reason=body.reason)
 
 
+# Bekleyen approval isteğini reddeder.
 @router.post("/approvals/{aid}/reject")
 async def reject(aid: str, body: DecisionIn, u: User = Depends(perm(P.APPROVAL_DECIDE)),
                  s: AsyncSession = Depends(db)) -> dict:
@@ -267,17 +288,20 @@ async def reject(aid: str, body: DecisionIn, u: User = Depends(perm(P.APPROVAL_D
                                      reason=body.reason)
 
 
+# Approval isteğini iptal eder.
 @router.post("/approvals/{aid}/cancel")
 async def cancel(aid: str, u: User = Depends(perm(P.APPROVAL_DECIDE)), s: AsyncSession = Depends(db)) -> dict:
     return await svc.cancel_approval(s, aid, actor_id=str(u.id))
 
 
 # ------------------------------------------------------------------------------------------------ tester
+# Policy Tester için hazır örnek girdileri döner.
 @router.get("/test/samples")
 async def samples(_: User = Depends(perm(P.GUARDRAIL_TRIAGE))) -> dict:
     return {"items": [{"key": k, **v} for k, v in tester.SAMPLES.items()]}
 
 
+# Policy Tester ile verilen girdiyi dry-run olarak değerlendirir.
 @router.post("/test")
 async def test(request: Request, body: TestIn, u: User = Depends(perm(P.GUARDRAIL_TRIAGE)),
                s: AsyncSession = Depends(db)) -> dict:
@@ -287,6 +311,7 @@ async def test(request: Request, body: TestIn, u: User = Depends(perm(P.GUARDRAI
                             save=body.save)
 
 
+# Policy Tester'ın geçmiş sonuçlarını listeler.
 @router.get("/test/history")
 async def test_history(limit: int = Query(50, ge=1, le=200), _: User = Depends(perm(P.GUARDRAIL_TRIAGE)),
                        s: AsyncSession = Depends(db)) -> dict:
@@ -294,11 +319,13 @@ async def test_history(limit: int = Query(50, ge=1, le=200), _: User = Depends(p
 
 
 # ------------------------------------------------------------------------------------------------ yapılandırma
+# Guardrail genel yapılandırmasını döner.
 @router.get("/config")
 async def config(_: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
     return await svc.get_config(s)
 
 
+# Guardrail genel yapılandırmasını günceller.
 @router.put("/config")
 async def put_config(body: ConfigIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE)), s: AsyncSession = Depends(db)) -> dict:
     out = await svc.update_config(s, actor=_actor(u), revision=body.revision, data=body.data)
@@ -306,6 +333,7 @@ async def put_config(body: ConfigIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE))
     return out
 
 
+# Kill switch'i global ya da agent bazında açar ya da kapatır.
 @router.post("/kill-switch")
 async def kill_switch(body: KillIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE)), s: AsyncSession = Depends(db)) -> dict:
     cur = await svc.get_config(s)
@@ -318,12 +346,14 @@ async def kill_switch(body: KillIn, u: User = Depends(perm(P.GUARDRAIL_MANAGE)),
     return out
 
 
+# Guardrail yönetim audit olaylarını listeler.
 @router.get("/audit")
 async def audit(limit: int = Query(100, ge=1, le=500), _: User = Depends(perm(P.AUDIT_READ)),
                 s: AsyncSession = Depends(db)) -> dict:
     return {"items": await svc.list_audit(s, limit)}
 
 
+# Audit hash zincirinin bütünlüğünü doğrular.
 @router.get("/audit/verify")
 async def audit_verify(_: User = Depends(perm(P.AUDIT_READ)), s: AsyncSession = Depends(db)) -> dict:
     return await svc.verify_audit(s)

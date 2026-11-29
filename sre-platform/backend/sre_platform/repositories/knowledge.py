@@ -14,6 +14,7 @@ from ..db.models import KnownIssue, RiskLevel, Runbook
 from .base import NotFound, Page, order_by, paginate, ts_match, ts_rank
 
 
+# Sözlükten izinli alanları seçer ve metinleri maskeler.
 def _clean(d: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     return {k: (redact_text(v) if isinstance(v, str) else v) for k, v in d.items() if k in keys}
 
@@ -24,6 +25,7 @@ RB_FIELDS = ("application_id", "mechanism", "title", "description", "procedure",
              "tags", "origin")
 
 
+# Yeni known issue kaydı oluşturur.
 async def create_known_issue(s: AsyncSession, data: dict[str, Any]) -> KnownIssue:
     k = KnownIssue(**_clean(data, KI_FIELDS))
     s.add(k)
@@ -31,6 +33,7 @@ async def create_known_issue(s: AsyncSession, data: dict[str, Any]) -> KnownIssu
     return k
 
 
+# Yeni runbook kaydı oluşturur.
 async def create_runbook(s: AsyncSession, data: dict[str, Any]) -> Runbook:
     d = _clean(data, RB_FIELDS)
     if isinstance(d.get("risk_level"), str):
@@ -43,6 +46,7 @@ async def create_runbook(s: AsyncSession, data: dict[str, Any]) -> Runbook:
     return r
 
 
+# Seed kayıtlarını origin ve başlığa göre idempotent olarak ekler.
 async def seed(s: AsyncSession, items: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
     """Tohum kayıtlar: `origin` + başlık ile idempotent (var olan kayda dokunulmaz)."""
     out = {"known_issues": 0, "runbooks": 0}
@@ -60,6 +64,7 @@ async def seed(s: AsyncSession, items: dict[str, list[dict[str, Any]]]) -> dict[
     return out
 
 
+# Known issue'yu kimliğine göre getirir; yoksa NotFound yükseltir.
 async def get_known_issue(s: AsyncSession, kid: uuid.UUID) -> KnownIssue:
     k = await s.get(KnownIssue, kid)
     if k is None:
@@ -67,6 +72,7 @@ async def get_known_issue(s: AsyncSession, kid: uuid.UUID) -> KnownIssue:
     return k
 
 
+# Runbook'u kimliğine göre getirir; yoksa NotFound yükseltir.
 async def get_runbook(s: AsyncSession, rid: uuid.UUID) -> Runbook:
     r = await s.get(Runbook, rid)
     if r is None:
@@ -74,6 +80,7 @@ async def get_runbook(s: AsyncSession, rid: uuid.UUID) -> Runbook:
     return r
 
 
+# Verilen model için ortak filtre, arama ve sayfalama sorgusunu çalıştırır.
 async def _list(s, model, *, application_id, mechanism, q, page, size, sort, sorts) -> Page:
     stmt = select(model)
     if application_id:
@@ -89,6 +96,7 @@ async def _list(s, model, *, application_id, mechanism, q, page, size, sort, sor
     return await paginate(s, stmt, page, size)
 
 
+# Known issue'ları filtre ve sayfalama ile listeler.
 async def list_known_issues(s: AsyncSession, *, application_id: str | None = None, mechanism: str | None = None,
                             q: str | None = None, page: int = 1, size: int = 25, sort: str | None = None) -> Page:
     return await _list(s, KnownIssue, application_id=application_id, mechanism=mechanism, q=q, page=page, size=size,
@@ -96,6 +104,7 @@ async def list_known_issues(s: AsyncSession, *, application_id: str | None = Non
                                          "created_at": KnownIssue.created_at})
 
 
+# Runbook'ları filtre ve sayfalama ile listeler.
 async def list_runbooks(s: AsyncSession, *, application_id: str | None = None, mechanism: str | None = None,
                         q: str | None = None, page: int = 1, size: int = 25, sort: str | None = None) -> Page:
     return await _list(s, Runbook, application_id=application_id, mechanism=mechanism, q=q, page=page, size=size,
@@ -103,6 +112,7 @@ async def list_runbooks(s: AsyncSession, *, application_id: str | None = None, m
                                          "risk_level": Runbook.risk_level})
 
 
+# Mechanism, uygulama ve metne göre ilgili known issue ve runbook'ları önerir.
 async def recommend(s: AsyncSession, *, mechanisms: list[str], apps: list[str], q: str | None = None,
                     limit: int = 3) -> dict[str, list]:
     """Araştırma sonucuna göre ilgili bilinen sorun + runbook (mekanizma eşleşmesi önce, sonra metin)."""

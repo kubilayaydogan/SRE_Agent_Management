@@ -28,24 +28,29 @@ class Base(DeclarativeBase):
     type_annotation_map = {dict[str, Any]: JSONB, list[str]: ARRAY(Text)}
 
 
+# UUID primary key kolonu üretir.
 def _pk() -> Mapped[uuid.UUID]:
     return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
                          server_default=text("gen_random_uuid()"))
 
 
+# Oluşturulma zamanı kolonu üretir.
 def _created() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+# Aynı transaction içinde sırayı koruyan (clock_timestamp) oluşturulma zamanı kolonu üretir.
 def _created_clock() -> Mapped[datetime]:
     """Aynı transaction içindeki sıralı kayıtlar için (now() transaction başı sabittir → sıra kaybolur)."""
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp())
 
 
+# Güncellenme zamanı kolonu üretir.
 def _updated() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+# Verilen kolonlardan Türkçe ve simple birleşik full-text arama vektörü kolonu üretir.
 def _tsv(*cols: str) -> Mapped[Any]:
     """Türkçe kök + `simple` (teknik terimler, kimlikler) birleşik arama vektörü."""
     doc = " || ' ' || ".join(f"coalesce({c}, '')" for c in cols)
@@ -53,6 +58,7 @@ def _tsv(*cols: str) -> Mapped[Any]:
                                             persisted=True), nullable=True)
 
 
+# Python enum'undan şemaya bağlı PostgreSQL enum tipi üretir.
 def _enum(e: type[enum.Enum], name: str) -> Enum:
     return Enum(e, name=name, schema=SCHEMA, values_callable=lambda x: [m.value for m in x])
 

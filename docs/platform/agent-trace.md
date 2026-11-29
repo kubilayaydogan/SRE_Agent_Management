@@ -101,3 +101,27 @@ silinince analiz trace'i de silinir.
 ## 8. Deploy ve geri alma
 
 Migration 0014 yalnız iki yeni tablo ekler (mevcut veriye dokunmaz). Geri alma: `alembic downgrade 0013` + önceki imaj.
+
+## 9. Arayüz notları (2026-11-28)
+
+* **Özel agent çalıştırmaları**: listede ve detayda agent adı (`agent_name`) ve girdi (`title`, `agent_runs.inputs`) gösterilir;
+  detay yanıtındaki `run.nodes` (node kimliği → etiket, tür) ile adımlar tasarımdaki adlarıyla listelenir.
+* **Token**: olay özetine `input_tokens` / `output_tokens` eklenir (LLM Response); başlık kartı toplamı, adım satırı çağrı
+  başına değeri gösterir.
+* **Atlanan adım**: bilinen koşullu kenarlarda (`after_route`, `needs_extra`) karar sonraki node'u seçtiyse aradaki
+  node'lar adım listesinde "atlandı" notuyla görünür; neden `node_update.extra_decision.reason` özetinden gelir.
+* **Hata sayısı**: aynı hatanın zincirleme olayları (node içi hata → Node Update → Run bitti) tek sayılır.
+* **LLM çağrısı**: istek varsayılan olarak "Mesajlar" (rol başlıklı düz metin) görünümünde açılır; JSON görünümü yanındadır.
+* **Tüm olaylar**: "Tümü" filtresinde stream olayları gizlidir (sayısı gösterilir); LangGraph'ın -1 / 0 adımları
+  "Graph başlangıcı" başlığında toplanır.
+* **Klavye**: adım listesinde ↑ / ↓ önceki / sonraki adım, Esc ya da "Özete dön" seçimi kaldırır.
+
+## 10. Oturum: aynı sohbetin turları tek sayfada (2026-11-28)
+
+Aynı sohbette (conversation) sorulan her soru ayrı bir trace run'ıdır (`chat_turn`); kayıt yapısı değişmedi. Arayüz bu turları tek oturum olarak gösterir:
+
+- **Liste:** Bir sohbetin turları tek satırdır. Satır ilk turdur; yanında tur sayısı (`N tur`) ve son turun zamanı görünür. Sıralama son tura göredir (en son soru sorulan sohbet üstte). Sohbeti olmayan çalıştırmalar (manuel / zamanlanmış analiz, zamanlanmış özel agent) eskisi gibi tek başına satırdır.
+- **Detay:** Sayfanın üstünde "Bu sohbetteki turlar" şeridi vardır; her tur bir sekmedir (sıra, soru, zaman, süre, durum). Sekmeye tıklanınca o turun adımları aynı sayfada açılır. Hangi turdan girilirse girilsin şerit aynıdır.
+- **Filtre ve arama:** Tür, durum, tetikleyici ya da metin filtresi verildiğinde liste gruplanmaz; filtre tek tek turlara uygulanır (ör. ikinci turun sorusu aranabilir). Satırdaki `N tur` etiketi yine görünür ve detayda şerit aynıdır.
+
+API: `GET /api/agent-traces` yanıtında `session_count`, `session_last_at` ve `grouped` alanları; `group=false` gruplamayı kapatır. `GET /api/agent-traces/{key}` yanıtında `session` (aynı sohbetteki üst düzey çalıştırmalar, başlangıç sırasıyla). Oturum anahtarı `conversation_id`, yoksa `investigation_id`'dir; görünürlük kuralı aynıdır (sohbet turunu yalnız sahibi ve admin görür).

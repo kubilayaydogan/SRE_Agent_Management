@@ -42,6 +42,7 @@ SAMPLES = {
 }
 
 
+# Test girdisinden seçilen aşamanın beklediği payload'ı oluşturur.
 def build_payload(stage: str, text: str | None, data: Any) -> Any:
     text = text or ""
     extra = data if isinstance(data, dict) else {}
@@ -70,6 +71,7 @@ def build_payload(stage: str, text: str | None, data: Any) -> Any:
     return {**base, **extra}
 
 
+# Girdiyi seçilen policy'lerle dry-run olarak değerlendirir ve sonucu kaydeder.
 async def run(s: AsyncSession, sm, *, actor: str, actor_role: str, stage: str, text: str | None, data: Any,
               context: dict, policy_keys: list[str] | None = None, draft: dict | None = None,
               expected_decision: str | None = None, is_attack: bool | None = None, save: bool = True) -> dict:
@@ -126,6 +128,7 @@ async def run(s: AsyncSession, sm, *, actor: str, actor_role: str, stage: str, t
     return res
 
 
+# Policy Tester'ın geçmiş çalıştırmalarını listeler.
 async def history(s: AsyncSession, limit: int = 50) -> list[dict]:
     from sqlalchemy import select
     rows = (await s.execute(select(GuardrailTestRun).order_by(GuardrailTestRun.created_at.desc()).limit(limit))).scalars()
@@ -135,5 +138,6 @@ async def history(s: AsyncSession, limit: int = 50) -> list[dict]:
              "input": r.input, "result": r.result} for r in rows]
 
 
+# Kayıtlı evaluator türlerinin tanımlarını listeler.
 def evaluator_catalog() -> list[dict]:
     return [evaluators.describe(t) for t in sorted(evaluators.REGISTRY)]

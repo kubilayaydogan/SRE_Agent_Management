@@ -35,6 +35,7 @@ log = logging.getLogger("sre.chat")
 MAX_STATE_MESSAGES = 20
 
 
+# Mesaj listelerini birleştirir ve yalnız son N mesajı state'te tutar.
 def _keep_last(a: list, b: list) -> list:
     return (operator.add(a or [], b or []))[-MAX_STATE_MESSAGES:]
 
@@ -68,6 +69,7 @@ class TurnContext:
     rc: Any = None                                 # tur başında kurulan değişmez Settings yapılandırması (RunConfig)
 
 
+# Yanıtın sonunda gösterilecek takip sorusu önerilerini üretir.
 def suggestions_for(route: dict, inv: dict | None, memory: dict | None) -> list[str]:
     out: list[str] = []
     mech = (inv or {}).get("mechanism") or route.get("mechanism")
@@ -78,9 +80,9 @@ def suggestions_for(route: dict, inv: dict | None, memory: dict | None) -> list[
                    "Bu sorun daha önce yaşandı mı?")
         if mech:
             out.append("Bu sorun için kayıtlı bir runbook var mı?")
-        out.append("Önceki araştırmalarla karşılaştır.")
+        out.append("Önceki incelemelerle karşılaştır.")
         if inv and inv.get("status") in ("COMPLETED", "PARTIAL"):
-            out.append("Bu araştırma için RCA raporu oluştur.")
+            out.append("Bu inceleme için RCA raporu oluştur.")
     else:
         out.append("Son 30 dakikayı analiz et.")
         out.append("Son 24 saatin error rate'lerini analiz et.")
@@ -89,6 +91,7 @@ def suggestions_for(route: dict, inv: dict | None, memory: dict | None) -> list[
     return out[:4]
 
 
+# Memory sonucundan prompt'a girecek dolu bölümleri seçer.
 def _hist_block(memory: dict | None) -> dict | None:
     if not memory:
         return None
@@ -97,15 +100,18 @@ def _hist_block(memory: dict | None) -> dict | None:
     return keep or {"note": "benzer kayıt bulunamadı"}
 
 
+# Çalıştırma yapılandırmasından agent_memory ayarlarını döner.
 def _mem_cfg(rc) -> dict:
     return ((getattr(rc, "effective", None) or {}).get("agent_memory") or {}) if rc is not None else {}
 
 
+# Verilen memory özelliğinin (genel anahtarla birlikte) açık olup olmadığını döner.
 def _mem_flag(rc, name: str) -> bool:
     c = _mem_cfg(rc)
     return bool(c.get("memory_enabled", True)) and bool(c.get(name, True))
 
 
+# Memory bloğunu bütçe ve Context Injection ayarına göre prompt'a hazırlar ve ne eklendiğini kaydeder.
 def _inject(rc, section: str, block: dict | None, task: str, *, llm_=None, observe_only: bool = False):
     """Memory Context Builder: bütçe + Context Injection anahtarı. Varsayılan ayarlarda blok DEĞİŞMEZ.
     Ne eklendiği Context Injection Inspector için kaydedilir (gözlem hatası yanıtı etkilemez)."""
@@ -147,12 +153,14 @@ OUTCOME_TR = {"confirmed": "feedback ile doğrulandı", "partially_confirmed": "
               "rejected": "hipotez yanlış çıktı (feedback)", "unverified": "sonuç doğrulanmadı"}
 
 
+# Zamanı deterministik metin için TSİ biçimine çevirir.
 def _when(v) -> str:
     """Deterministik metinde zaman: TSİ; ayrıştırılamayan değer olduğu gibi kalır."""
     from airlab_agent.timefmt import tsi
     return tsi(v, missing=str(v or ""))
 
 
+# Benzer geçmiş investigation'ları deterministik Markdown satırlarına çevirir.
 def _det_episodes(items: list[dict]) -> list[str]:
     out = ["### Benzer geçmiş investigation'lar"]
     for e in items:
@@ -166,6 +174,7 @@ def _det_episodes(items: list[dict]) -> list[str]:
     return out
 
 
+# LLM olmadan, memory sonuçlarından geçmiş kayıt yanıtını üretir.
 def _det_history(memory: dict) -> str:
     lines, any_ = [], False
     if memory.get("episodes"):
@@ -185,12 +194,13 @@ def _det_history(memory: dict) -> str:
             lines.append(f"- `{i.get('ref', '')}` {i.get('title') or i.get('excerpt', '')} {when} {extra}".rstrip())
     if memory.get("last_investigation"):
         li = memory["last_investigation"]
-        lines.append(f"\nSon araştırma: `{li['ref']}` {li['title']} — {li.get('mechanism') or 'problem tespit edilmedi'}")
+        lines.append(f"\nSon inceleme: `{li['ref']}` {li['title']} — {li.get('mechanism') or 'problem tespit edilmedi'}")
         any_ = True
     return "\n".join(lines) if any_ else ("Bu soruya uyan kayıt bulunamadı. Güncel durum için örneğin "
                                           "\"Son 30 dakikayı analiz et\" diye sorabilirsiniz.")
 
 
+# Rapordaki kısmi ya da eksik veri için deterministik uyarı metni üretir.
 def data_banner(report: dict | None) -> str:
     """Kısmi/eksik veri uyarısı — deterministik; LLM'e bırakılmaz (sahte kesinlik olmasın)."""
     if not report:
@@ -213,17 +223,20 @@ def data_banner(report: dict | None) -> str:
     return ("> **Uyarı:** " + " ".join(parts) + "\n\n") if parts else ""
 
 
+# Hatayı middleware çalıştırma durumuna (cancelled ya da failed) çevirir.
 def _mw_status(e: BaseException) -> str:
     import asyncio
     return "cancelled" if isinstance(e, asyncio.CancelledError) else "failed"
 
 
 class ChatOrchestrator:
+    # Runtime'ı ve investigation yürütücüsünü bağlar.
     def __init__(self, rt):
         self.rt = rt
         self.runner = InvestigationRunner(rt)
 
     # ------------------------------------------------------------ grafik
+    # Sohbet graph'ını kurar: route, investigate, recall ve respond node'ları.
     def _graph(self, ctx: TurnContext):
         rt = self.rt
         rc = ctx.rc
@@ -232,6 +245,7 @@ class ChatOrchestrator:
         chat_llm = rt.llm if (rc is None or rc.llm_chat) else None      # Settings: LLM kapalı / profil devre dışı
         rca_llm = rt.llm if (rc is None or rc.llm_rca) else None
 
+        # Soruyu LLM ile (yoksa kural tabanlı) yorumlar; intent'i ve konuşma odağını belirler.
         async def route(state: ChatState) -> dict:
             q = state["question"]
             short_term = _mem_flag(rc, "short_term_enabled")
@@ -271,11 +285,13 @@ class ChatOrchestrator:
             return {"route": d, "investigation": None, "memory": None,
                     "focus": wm.focus_from_route(focus, d, turn)}
 
+        # Intent'e göre sonraki node'u (investigate, recall ya da respond) seçer.
         def after_route(state: ChatState) -> str:
             i = state["route"]["intent"]
             return "investigate" if i in ("analyze", "compare") else "recall" if i in ("history", "followup") \
                 else "respond"
 
+        # Zaman penceresini çözer ve analiz graph'ını alt çalıştırma olarak koşturur.
         async def investigate(state: ChatState) -> dict:
             r = state["route"]
             req = AnalysisRequest(intent="analyze", minutes=r.get("minutes"), start_utc=r.get("start_utc"),
@@ -303,9 +319,10 @@ class ChatOrchestrator:
             return {"investigation": summ, "last_investigation_id": str(inv.id),
                     "focus": wm.focus_from_investigation(state.get("focus"), summ)}
 
+        # Geçmiş investigation, incident, RCA, runbook ve known issue kayıtlarını memory'den getirir.
         async def recall(state: ChatState) -> dict:
             r, inv = state["route"], state.get("investigation") or {}
-            await ctx.emit("agent_thinking", {"step": "memory", "message": "Geçmiş araştırma, incident, RCA ve runbook "
+            await ctx.emit("agent_thinking", {"step": "memory", "message": "Geçmiş inceleme, incident, RCA ve runbook "
                                                                             "kayıtları aranıyor."})
             apps_ = list(dict.fromkeys((inv.get("source_apps") or []) + (inv.get("affected_apps") or [])
                                        + (r.get("focus_apps") or [])))
@@ -328,6 +345,7 @@ class ChatOrchestrator:
             await ctx.emit("memory_recalled", {"counts": mem["counts"]})
             return {"memory": mem}
 
+        # Intent'e göre prompt'u kurar, yanıtı stream eder ve guardrail'den geçirir.
         async def respond(state: ChatState) -> dict:
             r, inv, mem = state["route"], state.get("investigation"), state.get("memory")
             q = state["question"]
@@ -449,6 +467,7 @@ class ChatOrchestrator:
         g.add_edge("respond", END)
         return g.compile(checkpointer=rt.asaver, name="airlab-sre-chat")
 
+    # Tur için LangGraph config'ini (thread, callback, metadata) üretir.
     def _config(self, ctx: TurnContext, run_id: uuid.UUID | None = None, *, attempt: int = 1,
                 resumed: bool = False) -> dict:
         # Tur = tek LangSmith trace (sınıflandırma, analiz grafı, DQL'ler, hatırlama, cevap, Slack altında).
@@ -469,6 +488,7 @@ class ChatOrchestrator:
             cfg["run_id"] = run_id
         return cfg
 
+    # Turun platform run kimliği ile LangSmith trace eşlemesini kaydeder.
     async def _link(self, ctx: TurnContext, run_id: uuid.UUID, *, resumed: bool = False) -> None:
         """Turun LangSmith eşlemesi (platform run_id = kullanıcı mesajı kimliği). Trace gönderilmediyse yazılmaz."""
         if not ctx.result.get("user_message_id") or not (ctx.rc is None or ctx.rc.trace):
@@ -479,6 +499,7 @@ class ChatOrchestrator:
                           resumed=resumed)
 
     # ------------------------------------------------------------ dış arayüz
+    # Tur için memory event korelasyon bağlamını (run, thread, trace) bağlar.
     def _mem_bind(self, ctx: TurnContext, tsess, rid):
         from ..memory import events as mem_events
         return mem_events.bind(run_id=tsess.run_id if tsess is not None else f"chat-{ctx.result.get('user_message_id')}",
@@ -486,6 +507,7 @@ class ChatOrchestrator:
                                correlation_id=ctx.result.get("user_message_id"), user_id=str(ctx.user_id),
                                cfg=_mem_cfg(ctx.rc))
 
+    # Bir sohbet turunu çalıştırır: mesajı kaydeder, graph'ı koşturur, yanıtı döner.
     async def turn(self, ctx: TurnContext, question: str) -> dict:
         question = question.strip()
         if not question:
@@ -529,6 +551,7 @@ class ChatOrchestrator:
                 await msess.finish(status, err)
         return await self._finish(ctx, state)
 
+    # Tur için Agent Middleware çalıştırma bağlamını başlatır.
     async def _mw_start(self, ctx: TurnContext, tsess, rid):
         """Agent Middleware run bağlamı (snapshot + before_agent). Başlatılamazsa tur kod varsayılanıyla sürer."""
         from ..middleware import runtime as mw_rt
@@ -541,6 +564,7 @@ class ChatOrchestrator:
             log.exception("middleware run bağlamı başlatılamadı")
             return None
 
+    # Tur için guardrail bağlamını başlatır ve girdiyi değerlendirir.
     async def _gr_start(self, ctx: TurnContext, tsess, rid, question: str):
         """Guardrail run bağlamı + before_agent (girdi). Engellenirse (None, kullanıcıya gösterilecek mesaj)."""
         from airlab_agent.guardrails.model import GuardrailBlocked
@@ -558,6 +582,7 @@ class ChatOrchestrator:
             log.exception("guardrail run bağlamı başlatılamadı")
             return None, None
 
+    # Tur için Agent Trace run'ını başlatır.
     async def _trace_start(self, ctx: TurnContext, *, attempt: int):
         """Agent Trace run'ı: platform run_id = turun kullanıcı mesajı; sürdürülen tur yeni girişim."""
         from ..services import agent_trace as atrace
@@ -571,12 +596,14 @@ class ChatOrchestrator:
                                   graph="chat-turn", trigger="chat", conversation_id=ctx.conversation_id,
                                   user_id=ctx.user_id, thread_id=ctx.thread_id, platform_run_id=mid, attempt=attempt)
 
+    # Tur başında etkili ayarları yükler ve LLM profillerini uygular.
     async def _prepare(self, ctx: TurnContext) -> None:
         """Tur başı: etkili ayarlardan değişmez yapılandırma; LLM profilleri ve arayüzde seçilen model uygulanır."""
         from ..settings import runtime as srt
         ctx.rc = await srt.run_config(self.rt, trigger="chat")
         srt.apply_llm(self.rt, ctx.rc)
 
+    # Graph'ı çalıştırır; sampling dışı turda tracing'i kapatır.
     @staticmethod
     async def _invoke(ctx: TurnContext, graph, inp, config, tsess=None):
         if ctx.rc is None or ctx.rc.trace:
@@ -588,6 +615,7 @@ class ChatOrchestrator:
         finally:
             tracing._TRACING_OFF.reset(token)
 
+    # Graph'ı çalıştırır; Agent Trace varsa stream olaylarını kaydeder.
     @staticmethod
     async def _run_graph(graph, inp, config, tsess):
         """Agent Trace yoksa mevcut ainvoke; varsa updates + debug stream'i kaydedilir, son state checkpoint'ten."""
@@ -604,6 +632,7 @@ class ChatOrchestrator:
             ACTIVE.reset(token)
         return (await graph.aget_state(config)).values
 
+    # Yarıda kalmış turu son checkpoint'ten sürdürür.
     async def resume(self, ctx: TurnContext) -> dict | None:
         """Yarıda kalmış (ör. süreç yeniden başlatıldı) turu son checkpoint'ten sürdürür."""
         await self._prepare(ctx)
@@ -641,16 +670,19 @@ class ChatOrchestrator:
                 await msess.finish(status, err)
         return await self._finish(ctx, state)
 
+    # Thread'de bekleyen (tamamlanmamış) node'ları döner.
     async def pending(self, thread_id: str) -> list[str]:
         ctx = TurnContext(user_id=uuid.uuid4(), conversation_id=uuid.uuid4(), thread_id=thread_id, emit=_noop)
         snap = await self._graph(ctx).aget_state(self._config(ctx))
         return list(snap.next or [])
 
+    # Thread'in working memory görünümünü (mesajlar, odak, özetler) döner.
     async def working_memory(self, thread_id: str) -> dict:
         ctx = TurnContext(user_id=uuid.uuid4(), conversation_id=uuid.uuid4(), thread_id=thread_id, emit=_noop)
         snap = await self._graph(ctx).aget_state(self._config(ctx))
         return {**wm.public_view(snap.values or {}, MAX_STATE_MESSAGES), "pending": list(snap.next or [])}
 
+    # Konuşma odağını checkpoint'ten siler.
     async def clear_focus(self, thread_id: str) -> bool:
         """Konuşma odağını siler (sonraki tur odak devralmaz). Yarım kalan tur varsa dokunulmaz → False."""
         ctx = TurnContext(user_id=uuid.uuid4(), conversation_id=uuid.uuid4(), thread_id=thread_id, emit=_noop)
@@ -662,6 +694,7 @@ class ChatOrchestrator:
             await graph.aupdate_state(self._config(ctx), {"focus": None}, as_node="respond")
         return True
 
+    # Agent yanıtını mesaj olarak kaydeder ve tur sonucunu hazırlar.
     async def _finish(self, ctx: TurnContext, state: dict) -> dict:
         inv = state.get("investigation")
         meta = {"intent": state["route"]["intent"], "route": state["route"], "answer_source": state.get("answer_source"),
@@ -693,6 +726,7 @@ class ChatOrchestrator:
         return ctx.result
 
 
+# Son yanıtı final_output guardrail'inden geçirir; engellenirse deterministik metne düşer.
 async def _guard_answer(ctx, answer: str, source: str, report: dict | None, fallback: str,
                         banner: str) -> tuple[str, str]:
     """Before final output: LLM yanıtı guardrail'lerden geçer (evidence / risk tutarlılığı, hassas veri, schema).
@@ -715,14 +749,17 @@ async def _guard_answer(ctx, answer: str, source: str, report: dict | None, fall
     return text, source
 
 
+# Hiçbir şey yapmayan olay yayıcı.
 async def _noop(*_a, **_k):
     return None
 
 
+# Şu anki UTC zamanını döner.
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Şu andan geriye verilen dakika kadar zaman penceresi döner.
 def minutes_window(minutes: int) -> tuple[datetime, datetime]:
     end = utcnow()
     return end - timedelta(minutes=minutes), end

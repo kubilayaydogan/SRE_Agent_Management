@@ -22,7 +22,7 @@ const TOOL_TEXT: Record<ToolItem["state"], [string, string]> = {
   skipped: ["bütçe doldu", "text-muted"],
 };
 
-/** Kaydedilmiş araç çalıştırmalarını (DB) canlı akıştakiyle aynı biçime çevirir. */
+/** Kaydedilmiş araç run'larını (DB) canlı akıştakiyle aynı biçime çevirir. */
 export function toolsFromRecords(rows: ToolExecution[]): { tools: ToolItem[]; steps: Record<string, StepState> } {
   const tools: ToolItem[] = rows.map((r) => ({
     id: r.id,

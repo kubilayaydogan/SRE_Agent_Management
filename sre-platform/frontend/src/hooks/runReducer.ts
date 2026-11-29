@@ -1,4 +1,4 @@
-/** Ajan çalıştırma akışının (SSE) durum makinesi — saf fonksiyon, React'ten bağımsız test edilir. */
+/** Ajan run akışının (SSE) durum makinesi — saf fonksiyon, React'ten bağımsız test edilir. */
 import type { AgentEvent, InvestigationSummary } from "@/types/api";
 
 export type ToolState = "running" | "ok" | "empty" | "failed" | "skipped";

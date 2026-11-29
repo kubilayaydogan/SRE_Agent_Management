@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityTimeline, toolsFromRecords } from "@/components/ActivityTimeline";
 import { AppLayout } from "@/layouts/AppLayout";
 import DashboardPage from "@/pages/DashboardPage";
+import HistoryPage from "@/pages/HistoryPage";
 import InvestigationDetailPage from "@/pages/InvestigationDetailPage";
 import LlmObservabilityPage, { fillSeries } from "@/pages/LlmObservabilityPage";
 import LoginPage from "@/pages/LoginPage";
@@ -90,7 +91,7 @@ describe("DashboardPage", () => {
     expect(screen.getAllByText(/Dynatrace verisi alınamadı/).length).toBeGreaterThan(1); // grafik boş durumu da
     // risk geçmişi yoksa skor uydurulmaz
     const risk = screen.getByRole("group", { name: "Overall risk score" });
-    expect(await within(risk).findByText("Health check ölçümü yok")).toBeInTheDocument();
+    expect(await within(risk).findByText("Periyodik inceleme ölçümü yok")).toBeInTheDocument();
     expect(within(risk).getByText("—")).toBeInTheDocument();
   });
 
@@ -165,7 +166,7 @@ describe("LoginPage", () => {
 });
 
 describe("ActivityTimeline", () => {
-  it("kayıtlı araç çalıştırmalarından adım durumlarını türetir ve hatayı gösterir", async () => {
+  it("kayıtlı araç run'larından adım durumlarını türetir ve hatayı gösterir", async () => {
     const rows: ToolExecution[] = [
       { id: "1", step: "app_metrics", tool_name: "execute-dql", signal: "http", tool_arguments: {}, execution_status: "SUCCEEDED", result_status: "OK", record_count: 5, dynatrace_query_id: "q1", evidence_key: "E1", started_at: null, duration_ms: 200, error_message: null, created_at: "" },
       { id: "2", step: "db_metrics", tool_name: "execute-dql", signal: "db_conn", tool_arguments: {}, execution_status: "FAILED", result_status: "ERROR", record_count: null, dynatrace_query_id: null, evidence_key: null, started_at: null, duration_ms: 50, error_message: "MCP timeout", created_at: "" },
@@ -345,9 +346,9 @@ describe("LlmObservabilityPage", () => {
     expect(await within(await screen.findByRole("group", { name: "Error rate" })).findByText("%33,3")).toBeInTheDocument();
     expect(within(screen.getByRole("group", { name: "Maliyet" })).getByText("$0.1300")).toBeInTheDocument();
     expect(screen.getByText("RCA açıklaması")).toBeInTheDocument();
-    expect(screen.getByText("Periyodik kontrol")).toBeInTheDocument();
+    expect(screen.getByText("Periyodik inceleme")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "LangSmith'te aç" })).toHaveAttribute("href", "https://smith.test/r/t1");
-    expect(screen.getByRole("link", { name: /konuşma/ })).toHaveAttribute("href", "/investigate/c1");
+    expect(screen.getByRole("link", { name: /danışma/ })).toHaveAttribute("href", "/investigate/c1");
   });
 
   it("senkron hatası açıkça gösterilir", async () => {
@@ -365,5 +366,55 @@ describe("LlmObservabilityPage", () => {
     const pts = fillSeries({ start: "2026-11-25T08:00:00Z", end: "2026-11-25T11:00:00Z", bucket: "1 hour", series: [{ ...agg, t: "2026-11-25T10:00:00+00:00" }] });
     expect(pts.map((p) => p.calls)).toEqual([0, 0, 3, 0]);
     expect(pts.map((p) => p.p95)).toEqual([null, null, 23300, null]);
+  });
+});
+
+describe("İncelemeler (investigation listesi)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    tokenStore.clear();
+  });
+
+  it("etki eden ve etkilenen uygulamalar ayrı sütunlarda; kaynak, Danışma ID ve Root Cause satırda görünür", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    const base = {
+      run_id: "r", description: null, status: "COMPLETED", severity: "high", risk_score: "62", data_coverage: "1", confidence: null,
+      primary_mechanism: "row_lock", application_id: null, user_id: null, window_start: "2026-11-25T10:00:00Z", window_end: "2026-11-25T10:15:00Z",
+      baseline_start: null, baseline_end: null, started_at: null, completed_at: null, duration_ms: 1000, error: null, created_at: "2026-11-25T10:16:00Z",
+    };
+    const f = mockFetch({
+      "/api/auth/me": USER,
+      "/api/applications": [],
+      "/api/investigations": {
+        items: [
+          { ...base, id: "i1", trigger: "chat", title: "Checkin neden yavaşladı?", source_apps: ["flightops-service"], affected_apps: ["checkin-service"],
+            conversation_id: "3c3c34c8-da8d-40b3-8764-884f97997514", root_cause_hypothesis: "Uzun transaction row lock tutuyor" },
+          { ...base, id: "i2", trigger: "scheduled", title: "Health check", source_apps: [], affected_apps: [], conversation_id: null, root_cause_hypothesis: null },
+        ],
+        total: 2, page: 1, size: 50, pages: 1,
+      },
+    });
+    wrap(<HistoryPage />);
+    expect(await screen.findByRole("heading", { name: "İncelemeler" })).toBeInTheDocument();
+    const heads = (await screen.findAllByRole("columnheader")).map((h) => h.textContent);
+    expect(heads).toEqual(expect.arrayContaining(["Kaynak", "Etki eden", "Etkilenen"]));
+    expect(heads).not.toContain("Servisler");
+    const iSrc = heads.indexOf("Etki eden");
+    const iAff = heads.indexOf("Etkilenen");
+    const row = (await screen.findByRole("link", { name: "Checkin neden yavaşladı?" })).closest("tr")!;
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[iSrc]).toHaveTextContent(/flightops/i);
+    expect(cells[iSrc]).not.toHaveTextContent(/checkin/i);
+    expect(cells[iAff]).toHaveTextContent(/checkin/i);
+    expect(within(row).getByRole("link", { name: "DNS-3C3C34C8" })).toHaveAttribute("href", "/investigate/3c3c34c8-da8d-40b3-8764-884f97997514");
+    expect(within(row).getByText("Uzun transaction row lock tutuyor")).toBeInTheDocument();
+    const hc = screen.getByRole("link", { name: "Health check" }).closest("tr")!;
+    expect(within(hc).getAllByRole("cell")[iSrc]).toHaveTextContent("—");
+    // danışma dışı incelemenin de ID'si var: önek kaynağı söyler
+    expect(hc).toHaveTextContent("Periyodik inceleme");
+    expect(hc).toHaveTextContent("PRD-I2");
+    // kaynak filtresi üst barda: seçim sunucuya trigger olarak gider
+    await userEvent.setup().click(within(screen.getByRole("radiogroup", { name: "kaynak" })).getByRole("radio", { name: "Danışma" }));
+    await vi.waitFor(() => expect(f.mock.calls.some((c) => String(c[0]).includes("trigger=chat"))).toBe(true));
   });
 });

@@ -39,24 +39,29 @@ ALLOWED_SCOPES: tuple[P, ...] = (P.RECORD_READ, P.AGENT_RUN, P.INCIDENT_WRITE, P
                                  P.AUDIT_READ, P.OBSERVABILITY_READ, P.KNOWLEDGE_MANAGE)
 
 
+# Şu anki UTC zamanını döner.
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# API key secret'ının pepper ile HMAC-SHA256 özetini hesaplar.
 def _digest(pepper: str, secret: str) -> str:
     return hmac.new(pepper.encode(), secret.encode(), hashlib.sha256).hexdigest()
 
 
+# Token'ın API key öneki taşıyıp taşımadığını döner.
 def looks_like_key(token: str) -> bool:
     return token.startswith(TOKEN_PREFIX)
 
 
+# Key'in scope'larını sahibinin rol permission'larıyla kesiştirir.
 def effective_scopes(key: ApiKey, owner: User) -> frozenset[str]:
     role_perms = {p.value for p in ROLE_PERMISSIONS.get(owner.role, ())}
     allowed = {p.value for p in ALLOWED_SCOPES}
     return frozenset(set(key.scopes) & role_perms & allowed)
 
 
+# API key'in durumunu (aktif, süresi dolmuş, iptal) döner.
 def status_of(k: ApiKey, now: datetime | None = None) -> str:
     now = now or _now()
     if k.revoked_at is not None:
@@ -66,6 +71,7 @@ def status_of(k: ApiKey, now: datetime | None = None) -> str:
     return "active"
 
 
+# Yeni API key üretir; düz anahtar yalnız burada döner, veritabanına özeti yazılır.
 async def create(s: AsyncSession, *, pepper: str, owner: User, name: str, scopes: list[str], days: int,
                  actor: str) -> tuple[ApiKey, str]:
     """(satır, düz anahtar). Düz anahtar yalnız burada döner; çağıran bir kez gösterir."""
@@ -95,6 +101,7 @@ async def create(s: AsyncSession, *, pepper: str, owner: User, name: str, scopes
     return row, f"{TOKEN_PREFIX}{prefix}_{secret}"
 
 
+# API key token'ını sabit zamanlı karşılaştırmayla doğrular; key, sahip ve nedeni döner.
 async def authenticate(s: AsyncSession, token: str, *, pepper: str,
                        ip: str | None) -> tuple[ApiKey | None, User | None, str]:
     """(anahtar, sahip, sebep). sebep 'ok' değilse istek reddedilir. Sabit zamanlı karşılaştırma."""
@@ -121,6 +128,7 @@ async def authenticate(s: AsyncSession, token: str, *, pepper: str,
     return k, owner, "ok"
 
 
+# API key'i iptal eder.
 async def revoke(s: AsyncSession, key_id: uuid.UUID, reason: str) -> ApiKey | None:
     k = await s.get(ApiKey, key_id)
     if k is None:
@@ -131,6 +139,7 @@ async def revoke(s: AsyncSession, key_id: uuid.UUID, reason: str) -> ApiKey | No
     return k
 
 
+# API key kaydını secret içermeyen API sözlüğüne çevirir.
 def out(k: ApiKey, owner_name: str | None = None) -> dict:
     return {"id": str(k.id), "name": k.name, "prefix": k.prefix, "scopes": list(k.scopes),
             "owner": owner_name, "created_by": k.created_by, "created_at": k.created_at.isoformat(),
@@ -140,6 +149,7 @@ def out(k: ApiKey, owner_name: str | None = None) -> dict:
             "status": status_of(k)}
 
 
+# Bir kullanıcının tüm aktif API key'lerini iptal eder.
 async def revoke_owner(s: AsyncSession, owner_id: uuid.UUID, reason: str) -> int:
     """Sahibin tüm etkin anahtarlarını iptal et (sahip devre dışı bırakıldığında; yeniden etkinleştirme canlandırmaz)."""
     rows = (await s.execute(select(ApiKey).where(ApiKey.owner_id == owner_id, ApiKey.revoked_at.is_(None)))).scalars()

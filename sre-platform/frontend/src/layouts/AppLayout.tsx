@@ -33,10 +33,10 @@ import { Select } from "@/components/ui/primitives";
 import { useLlmModel, useSetLlmModel, useSystemInfo } from "@/hooks/queries";
 import { useAuth } from "@/services/auth";
 import { useTheme, type ThemePref } from "@/lib/theme";
-import { cn, setDisplayPrefs } from "@/lib/utils";
+import { cn, fmtTime, setDisplayPrefs } from "@/lib/utils";
 import { MODEL_SOURCE_LABEL } from "@/lib/runconfig";
 import { usePublicPrefs } from "@/features/settings/api";
-import type { Role } from "@/types/api";
+import type { Role, SystemInfo } from "@/types/api";
 
 interface NavItem {
   to: string;
@@ -56,10 +56,10 @@ const NAV: { group: string | null; items: NavItem[] }[] = [
     ],
   },
   {
-    group: "Investigation",
+    group: "İnceleme",
     items: [
-      { to: "/investigate", label: "AI Investigation", icon: Bot },
-      { to: "/investigations", label: "Investigation geçmişi", icon: History },
+      { to: "/investigate", label: "AI Danışma", icon: Bot },
+      { to: "/investigations", label: "İncelemeler", icon: History },
       { to: "/activity", label: "Agent Activity", icon: Activity },
       { to: "/rca", label: "RCA raporları", icon: FileText },
     ],
@@ -98,6 +98,29 @@ function useCrumbs(): string[] {
 const ROLE_LABEL = { admin: "Yönetici", sre: "SRE", viewer: "İzleyici" } as const;
 const SIDEBAR_KEY = "sre.sidebar";
 
+type LlmHealth = NonNullable<SystemInfo["llm_health"]>;
+
+/** Sağlayıcı hatasının kısa, okunur nedeni. Bilinen durumlar adlandırılır; diğerlerinde hata kodu yazılır. */
+export function llmFailureReason(h: LlmHealth): string {
+  const m = (h.message ?? "").toLowerCase();
+  if (m.includes("credit balance")) return "API kredi bakiyesi yetersiz";
+  if (h.http_status === 401 || h.http_status === 403) return "API key geçersiz ya da yetkisiz";
+  if (h.http_status === 429 || h.error_code === "rate_limited") return "rate limit";
+  if (h.http_status === 529 || h.error_code === "overloaded") return "sağlayıcı aşırı yüklü";
+  if (h.error_code === "connection_or_timeout") return "bağlantı / timeout";
+  return h.http_status ? `HTTP ${h.http_status}` : (h.error_code ?? "bilinmeyen hata");
+}
+
+function llmFailureTitle(h: LlmHealth): string {
+  const n = h.failed_calls ?? 1;
+  return [
+    `Son ${n} LLM çağrısı hata ile bitti${h.since ? ` (${fmtTime(h.since)} itibarıyla)` : ""}.`,
+    h.model ? `Model: ${h.model}` : "",
+    h.message ? `Sağlayıcı yanıtı: ${h.message}` : h.error_code ? `Hata kodu: ${h.error_code}` : "",
+    "Agent yanıtları ve RCA açıklamaları üretilemeyebilir. Ayrıntı: Context Windows.",
+  ].filter(Boolean).join("\n");
+}
+
 function SystemStatus() {
   const { data, isError } = useSystemInfo();
   if (isError)
@@ -113,6 +136,15 @@ function SystemStatus() {
         <span aria-hidden className={cn("size-1.5 rounded-full", data.mcp_configured ? "bg-st-good" : "bg-st-warning")} />
         Dynatrace MCP {data.mcp_configured ? "" : "yapılandırılmadı"}
       </span>
+      {data.llm_enabled && data.llm_health && !data.llm_health.ok && (
+        <Link
+          to="/context-windows"
+          className="inline-flex items-center gap-1.5 text-st-critical-ink hover:underline"
+          title={llmFailureTitle(data.llm_health)}
+        >
+          <span aria-hidden className="size-1.5 rounded-full bg-st-critical" /> LLM hata veriyor: {llmFailureReason(data.llm_health)}
+        </Link>
+      )}
       {data.llm_enabled ? (
         <ModelSwitch fallback={data.llm_model} />
       ) : (
@@ -135,7 +167,7 @@ function ModelSwitch({ fallback }: { fallback: string | null }) {
   // Seçim yoksa görev LLM profili ya da ortam modeli geçerlidir; seçici bunu ayrı bir seçenek olarak gösterir.
   const auto = `Otomatik: ${label || "—"}${eff && eff.source !== "override" ? ` (${MODEL_SOURCE_LABEL[eff.source] ?? eff.source})` : ""}`;
   const who =
-    "Gömülü SRE Agent'ın modeli. Özel agent'lar Agent Builder'daki kendi model ayarını kullanır. Değişiklik bir sonraki çalıştırmadan itibaren geçerlidir." +
+    "Gömülü SRE Agent'ın modeli. Özel agent'lar Agent Builder'daki kendi model ayarını kullanır. Değişiklik bir sonraki run'dan itibaren geçerlidir." +
     (data?.changed_by ? ` Son değiştiren: ${data.changed_by}${data.changed_at ? " · " + new Date(data.changed_at).toLocaleString("tr-TR") : ""}` : "");
   if (user?.role !== "admin" || !data)
     return (
@@ -192,7 +224,7 @@ export function AppLayout() {
   if (prefs.data) setDisplayPrefs(prefs.data);          // render öncesi: alt sayfalar zamanı tercih edilen timezone'da gösterir
   const brand = prefs.data?.display_name ?? "airlab SRE";
   useEffect(() => {
-    document.title = `${brand} Agent Management`;
+    document.title = /agent management/i.test(brand) ? brand : `${brand} Agent Management`;   // ad zaten içeriyorsa yinelenmez
   }, [brand]);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const crumbs = useCrumbs();

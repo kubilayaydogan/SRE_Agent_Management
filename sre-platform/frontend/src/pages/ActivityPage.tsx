@@ -40,13 +40,13 @@ function ManualInvestigation() {
       });
       void run.attach(r.run_id, r.stream_url);
     } catch (e) {
-      errorToast(e, "Investigation başlatılamadı");
+      errorToast(e, "İnceleme başlatılamadı");
     }
   }
 
   return (
     <Card>
-      <CardHeader title="Manuel investigation" description="Sohbet olmadan tam telemetri analizi · adımlar canlı izlenir" />
+      <CardHeader title="Manuel inceleme" description="Danışma olmadan tam telemetri analizi · adımlar canlı izlenir" />
       <CardBody className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
@@ -113,7 +113,7 @@ function ManualInvestigation() {
  *  kayıtlarından üretilir; kaydı olmayan adım listede yer almaz. */
 function StepSummary({ rows, onEvidence }: { rows: ToolExecution[]; onEvidence: (key: string) => void }) {
   const groups = STEPS.map((st) => ({ st, items: rows.filter((r) => r.step === st.id) })).filter((g) => g.items.length);
-  if (!groups.length) return <EmptyState title="Bu çalıştırmada adım kaydı yok" description="Çalıştırma veri toplama adımına ulaşmadan bitmiş olabilir." />;
+  if (!groups.length) return <EmptyState title="Bu run'da adım kaydı yok" description="Run veri toplama adımına ulaşmadan bitmiş olabilir." />;
   return (
     <div className="overflow-x-auto">
       <table className="data-table">
@@ -229,7 +229,7 @@ function InvestigationActivity({ id }: { id: string }) {
             {inv.data?.error && (
               <details className="text-xs">
                 <summary className={cn("cursor-pointer", inv.data.status === "COMPLETED" || inv.data.status === "PARTIAL" ? "text-ink-2" : "text-st-critical-ink")}>
-                  {inv.data.status === "COMPLETED" || inv.data.status === "PARTIAL" ? "Bir adım beklendiği gibi çalışmadı; sonuç eldeki veriyle üretildi." : "Çalıştırma tamamlanamadı."} Teknik ayrıntı
+                  {inv.data.status === "COMPLETED" || inv.data.status === "PARTIAL" ? "Bir adım beklendiği gibi çalışmadı; sonuç eldeki veriyle üretildi." : "Run tamamlanamadı."} Teknik ayrıntı
                 </summary>
                 <p className="mt-1 font-mono break-words text-ink-2">{inv.data.error}</p>
               </details>
@@ -240,7 +240,7 @@ function InvestigationActivity({ id }: { id: string }) {
       <Card>
         <CardHeader
           title="Adım adım: agent ne yaptı?"
-          description="Her satır bu çalıştırmanın kayıtlarından üretilir. Evidence kimliğine tıklayınca rapordaki evidence açılır."
+          description="Her satır bu run'ın kayıtlarından üretilir. Evidence kimliğine tıklayınca rapordaki evidence açılır."
           actions={
             can("sre") && inv.data ? (
               <Link to={`/agent-trace/${encodeURIComponent(inv.data.run_id)}`} className="text-xs text-accent-text hover:underline" title="Her node'un girdi / çıktı state'i ve değişen alanlar">
@@ -269,7 +269,7 @@ export default function ActivityPage() {
       <div className="grid items-start gap-3 xl:grid-cols-[20rem_1fr]">
         <div className="space-y-3">
           <Card>
-            <CardHeader title="Son investigation'lar" />
+            <CardHeader title="Son incelemeler" />
             <ul className="max-h-[480px] divide-y divide-line overflow-y-auto">
               {recent.data?.items.map((i) => (
                 <li key={i.id}>
@@ -285,7 +285,7 @@ export default function ActivityPage() {
                   </Link>
                 </li>
               ))}
-              {recent.data && !recent.data.items.length && <EmptyState title="Henüz investigation yok" />}
+              {recent.data && !recent.data.items.length && <EmptyState title="Henüz inceleme yok" />}
             </ul>
           </Card>
           {can("sre") && <ManualInvestigation />}
@@ -296,7 +296,7 @@ export default function ActivityPage() {
             <InvestigationActivity id={investigationId} />
           ) : (
             <Card>
-              <EmptyState title="Bir investigation seçin" description="Soldan bir investigation seçin veya manuel investigation başlatın. Sohbetteki canlı adımlar AI Investigation ekranında da görünür." />
+              <EmptyState title="Bir inceleme seçin" description="Soldan bir inceleme seçin veya manuel inceleme başlatın. Danışmadaki canlı adımlar AI Danışma ekranında da görünür." />
             </Card>
           )}
         </div>

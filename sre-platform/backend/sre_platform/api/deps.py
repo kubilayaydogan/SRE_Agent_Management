@@ -16,20 +16,24 @@ bearer = HTTPBearer(auto_error=False)
 RANK = {Role.VIEWER: 0, Role.SRE: 1, Role.ADMIN: 2}
 
 
+# İstekten uygulamanın runtime'ını döner.
 def rt(request: Request):
     return request.app.state.rt
 
 
+# İstek başına transaction içinde veritabanı oturumu açar.
 async def db(request: Request) -> AsyncIterator[AsyncSession]:
     async with request.app.state.rt.sm() as s:
         async with s.begin():
             yield s
 
 
+# 401 kimlik doğrulama hatası üretir.
 def _unauth(msg: str = "kimlik doğrulama gerekli") -> HTTPException:
     return HTTPException(status.HTTP_401_UNAUTHORIZED, msg, headers={"WWW-Authenticate": "Bearer"})
 
 
+# Reddedilen erişimi audit log'a yazar.
 async def _audit_denied(request: Request, *, actor: str, action: str, reason: str, detail: str | None = None) -> None:
     from ..security import audit
     await audit.record_separate(request.app.state.rt.sm, actor=actor, action=action, section="auth",
@@ -37,6 +41,7 @@ async def _audit_denied(request: Request, *, actor: str, action: str, reason: st
                                 reason_code=reason, detail=detail)
 
 
+# Bearer token'ı oturum ya da API key olarak doğrular ve kullanıcıyı döner.
 async def authenticate(request: Request, cred: HTTPAuthorizationCredentials | None = Depends(bearer),
                        s: AsyncSession = Depends(db)) -> User:
     """Kimlik doğrulayıcı (oturum VEYA API anahtarı). Doğrudan rotada kullanılmaz: `current_user` (yalnız oturum),
@@ -82,10 +87,12 @@ async def authenticate(request: Request, cred: HTTPAuthorizationCredentials | No
     return u
 
 
+# İsteğin API key ile yapılıp yapılmadığını döner.
 def is_api_key(request: Request) -> bool:
     return getattr(request.state, "api_scopes", None) is not None
 
 
+# Yalnız etkileşimli oturumu kabul eder; API key'i reddeder.
 async def current_user(request: Request, u: User = Depends(authenticate)) -> User:
     """Yalnız etkileşimli oturum (deny-by-default): API anahtarı kimlik, oturum, parola, sohbet gibi uçlara giremez."""
     if is_api_key(request):
@@ -94,21 +101,26 @@ async def current_user(request: Request, u: User = Depends(authenticate)) -> Use
     return u
 
 
+# API key'de gerekli scope'un bulunduğunu doğrular.
 async def _check_scope(request: Request, u: User, perm) -> None:
     if is_api_key(request) and perm.value not in request.state.api_scopes:
         await _audit_denied(request, actor=u.username, action="authz.denied", reason=f"scope_missing_{perm.value}"[:48])
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"API anahtarında '{perm.value}' scope'u yok")
 
 
+# Oturuma açık, API key için verilen scope'u isteyen bağımlılık üretir.
 def keyed(perm):
     """Oturumdaki her kullanıcıya açık (sahiplik kontrolü rotada) uç; API anahtarı ise `perm` scope'u ister."""
+    # Scope'u kontrol edip kullanıcıyı döner.
     async def dep(request: Request, u: User = Depends(authenticate)) -> User:
         await _check_scope(request, u, perm)
         return u
     return dep
 
 
+# En az verilen role sahip oturum isteyen bağımlılık üretir.
 def require(role: Role):
+    # Kullanıcının rolünü kontrol eder; yetersizse 403 döner.
     async def dep(request: Request, u: User = Depends(current_user)) -> User:
         if RANK[u.role] < RANK[role]:
             await _audit_denied(request, actor=u.username, action="authz.denied", reason=f"requires_{role.value}")
@@ -117,11 +129,13 @@ def require(role: Role):
     return dep
 
 
+# Verilen permission'ı (ve API key scope'unu) isteyen bağımlılık üretir.
 def require_perm(perm):
     """Permission kontrolü (security/permissions.py). Ret 403 + audit `authz.denied` (reason: missing_<perm>).
     API anahtarıyla gelen istekte ayrıca anahtarın etkin scope'u gerekir (reason: scope_missing_<perm>)."""
     from ..security.permissions import has
 
+    # Permission ve scope'u kontrol edip kullanıcıyı döner.
     async def dep(request: Request, u: User = Depends(authenticate)) -> User:
         if not has(u.role, perm):
             await _audit_denied(request, actor=u.username, action="authz.denied",

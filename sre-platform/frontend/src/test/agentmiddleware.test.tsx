@@ -88,10 +88,10 @@ describe("AgentMiddlewarePage", () => {
     mockFetch([["/api/auth/me", SRE], ["/api/middleware/overview", OVERVIEW], ["/api/middleware/hooks", HOOKS]]);
     wrap(<AgentMiddlewarePage />);
     await waitFor(() => expect(screen.getByRole("group", { name: "Executions" })).toHaveTextContent("120"));
-    expect(screen.getByRole("group", { name: "Pending Policy Decisions" })).toHaveTextContent("desteklenmiyor");
+    expect(screen.queryByRole("group", { name: "Pending Policy Decisions" })).toBeNull();     // boş KPI kutusu yok
     expect(screen.getAllByText("yakalanmadı").length).toBeGreaterThan(0);                // wrapped p50/p95 ölçülmedi
-    expect(await screen.findByText("hayır (adapter)")).toBeInTheDocument();
-    expect(screen.getByText(/desteklenmiyor — Agent Trace'te/)).toBeInTheDocument();
+    expect(await screen.findByText(/hepsi adapter ile/)).toBeInTheDocument();
+    expect(screen.getByText(/Desteklenmeyen özellikler/)).toBeInTheDocument();
     for (const t of ["Overview", "Catalog", "Execution Explorer", "Run Timeline", "Dry-run", "Settings"]) expect(screen.getByRole("tab", { name: t })).toBeInTheDocument();
   });
 
@@ -160,10 +160,16 @@ describe("AgentMiddlewarePage", () => {
     ]);
     wrap(<AgentMiddlewarePage />, "/?tab=timeline&run=run-a");
     const list = await screen.findByRole("list", { name: "Yürütme sırası" });
-    const items = within(list).getAllByRole("button");
+    // block kararı içeren çağrı açık gelir; aç / kapat düğmesi ayrı
+    const items = within(list).getAllByRole("button").filter((b) => /#\d+/.test(b.textContent ?? ""));
     expect(items.map((b) => b.textContent?.match(/#\d+/)?.[0])).toEqual(["#0", "#1", "#3"]);
+    const toggle = within(list).getByRole("button", { name: /middleware adımlarını kapat/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     const u = userEvent.setup();
-    await u.click(items[2]);
+    await u.click(toggle);
+    expect(within(list).getByText(/1 middleware/)).toBeInTheDocument();                    // kapalıyken özet
+    await u.click(within(list).getByRole("button", { name: /middleware adımlarını aç/ }));
+    await u.click(within(list).getAllByRole("button").filter((b) => /#\d+/.test(b.textContent ?? ""))[2]);
     expect(await screen.findByText(/Payload yakalanmadı/)).toBeInTheDocument();
     expect(screen.getByText("desteklenmiyor (cache yok)")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /MCP Çağrısı/ })).toHaveAttribute("href", "/mcp-calls?call=tc-1");

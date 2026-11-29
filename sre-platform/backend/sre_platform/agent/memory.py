@@ -31,16 +31,19 @@ from ..repositories import conversations, episodes, incidents, investigations, k
 MAX_TXT = 400
 
 
+# Metni azami uzunluğa kırpar ve sonuna üç nokta ekler.
 def _t(s: str | None, n: int = MAX_TXT) -> str | None:
     if not s:
         return s
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+# Zamanı UTC ISO-8601 metnine çevirir.
 def _iso(d: datetime | None) -> str | None:
     return d.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z") if d else None
 
 
+# Investigation kaydından memory için kısa özet sözlüğü üretir.
 def inv_brief(i: Investigation) -> dict[str, Any]:
     return {"ref": f"inv:{i.id}", "title": i.title, "created_at": _iso(i.created_at), "status": i.status.value,
             "severity": i.severity.value, "risk_score": float(i.risk_score) if i.risk_score is not None else None,
@@ -52,11 +55,13 @@ def inv_brief(i: Investigation) -> dict[str, Any]:
 
 
 class MemoryService:
+    # Sessionmaker'ı ve LangGraph store'unu bağlar.
     def __init__(self, sessionmaker, store=None):
         self.sm = sessionmaker
         self.store = store
 
     # ------------------------------------------------------------ yazma
+    # Tamamlanan investigation'ın özetini store'a (uygulama, kullanıcı, konuşma) yazar.
     async def remember_investigation(self, inv: Investigation, *, user_id: uuid.UUID | None,
                                      conversation_id: uuid.UUID | None) -> None:
         if self.store is None or inv.status not in (InvestigationStatus.COMPLETED, InvestigationStatus.PARTIAL):
@@ -70,6 +75,7 @@ class MemoryService:
             await self.store.aput(("conversation", str(conversation_id)), "last_investigation", b, index=False)
 
     # ------------------------------------------------------------ okuma
+    # Konuşmanın ya da kullanıcının en son investigation özetini store'dan okur.
     async def last_investigation(self, *, user_id: uuid.UUID | None, conversation_id: uuid.UUID | None
                                  ) -> dict | None:
         if self.store is None:
@@ -81,12 +87,14 @@ class MemoryService:
                 return item.value
         return None
 
+    # Bir uygulama için store'daki en yeni bulguları döner.
     async def app_findings(self, app: str, limit: int = 5) -> list[dict]:
         if self.store is None:
             return []
         items = await self.store.asearch(("app", app), limit=50)
         return [i.value for i in sorted(items, key=lambda x: x.value.get("created_at") or "", reverse=True)[:limit]]
 
+    # Soruyla ilgili geçmiş investigation, incident, RCA, runbook ve known issue kayıtlarını getirir.
     async def recall(self, *, user_id: uuid.UUID, question: str, scope: list[str] | None = None,
                      apps: list[str] | None = None, mechanism: str | None = None, terms: str | None = None,
                      since_days: int | None = None, exclude_investigation: uuid.UUID | None = None,

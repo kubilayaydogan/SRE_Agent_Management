@@ -38,6 +38,7 @@ _last_test: dict[tuple[str, str], float] = {}
 TEST_INTERVAL_S = 5.0
 
 
+# Aynı kullanıcı ve hedef için bağlantı testlerini 5 saniyede bire sınırlar.
 def _rate_limit(user: User, target: str) -> None:
     """Bağlantı testleri sınırlı: aynı kullanıcı + hedef için 5 sn'de bir."""
     k = (str(user.id), target)
@@ -47,6 +48,7 @@ def _rate_limit(user: User, target: str) -> None:
     _last_test[k] = now
 
 
+# Audit kaydını isteğin transaction'ından bağımsız olarak yazar.
 async def _audit_separate(request: Request, **kw) -> None:
     """İsteğin transaction'ı geri alınsa da kalıcı olması gereken audit (reddedilen değişiklikler)."""
     try:
@@ -56,6 +58,7 @@ async def _audit_separate(request: Request, **kw) -> None:
         pass
 
 
+# İstekten uygulamanın runtime'ını döner.
 def _rt(request: Request):
     return request.app.state.rt
 
@@ -81,6 +84,7 @@ class SecretMetaIn(BaseModel):
     rotation_days: int | None = Field(None, ge=1, le=3650)
     description: str | None = Field(None, max_length=256)
 
+    # İstekte gönderilen yaşam döngüsü alanlarını sözlük olarak döner.
     def meta(self) -> dict:
         return {k: getattr(self, k) for k in ("expires_at", "rotation_days", "description") if k in self.model_fields_set}
 
@@ -95,6 +99,7 @@ class ConfirmIn(BaseModel):
 
 
 # ------------------------------------------------------------------------------------------------ bölüm denetimleri
+# Şemanın ötesinde referans bütünlüğünü ve çalışma zamanı uygunluğunu doğrular.
 async def _check(rt, s: AsyncSession, section: str, model) -> None:
     """Şemanın ötesindeki doğrulama: referans bütünlüğü ve çalışma zamanı uygunluğu."""
     if section == "llm":
@@ -134,11 +139,13 @@ async def _check(rt, s: AsyncSession, section: str, model) -> None:
             raise service.SettingsInvalid(f"SIEM adresi reddedildi: {e}") from None
 
 
+# Kaydedilen bölüme göre çalışma zamanını günceller (zamanlanmış işleri eşitler).
 async def _after_save(rt, s: AsyncSession, section: str) -> None:
     if section in ("scheduling",):
         await runtime.sync_jobs(rt, s, await service.effective(rt, s))
 
 
+# Ayar bölümüne özgü çalışma zamanı durumunu döner.
 def _status(rt, section: str, values: dict) -> dict:
     """Bölüme özgü çalışma zamanı durumu (sahte başarı yok: yalnız gerçekten bilinenler)."""
     if section == "agent":
@@ -173,6 +180,7 @@ def _status(rt, section: str, values: dict) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ genel bakış
+# Tüm ayar bölümlerinin özetini (revizyon, kaynak, durum) döner.
 @router.get("")
 async def overview(request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     rt = _rt(request)
@@ -191,6 +199,7 @@ async def overview(request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s
             "secret_store": secrets.store_available(), "environment": rt.ps.environment}
 
 
+# Tüm oturumlara açık görüntü tercihlerini döner.
 @router.get("/public")
 async def public(request: Request, _: User = Depends(current_user), s: AsyncSession = Depends(db)):
     """Tüm oturumlar: görüntü tercihleri (global). Kullanıcı tema tercihi tarayıcıda ayrı tutulur."""
@@ -199,6 +208,7 @@ async def public(request: Request, _: User = Depends(current_user), s: AsyncSess
 
 
 # ------------------------------------------------------------------------------------------------ audit / güvenlik
+# Audit olaylarını filtre ve sayfalama ile listeler.
 @router.get("/audit")
 async def audit_log(section: str | None = None, action: str | None = Query(None, max_length=48),
                     result: str | None = Query(None, max_length=16), page: int = Query(1, ge=1),
@@ -219,6 +229,7 @@ async def audit_log(section: str | None = None, action: str | None = Query(None,
     return {"items": items, "total": total or 0, "page": page, "size": size, "pages": -(-(total or 0) // size)}
 
 
+# Son N saatteki reddedilen ve başarısız güvenlik olaylarının özetini döner.
 @router.get("/audit/summary")
 async def audit_summary(hours: int = Query(24, ge=1, le=720), _: User = Depends(perm(P.AUDIT_READ)),
                         s: AsyncSession = Depends(db)):
@@ -234,6 +245,7 @@ async def audit_summary(hours: int = Query(24, ge=1, le=720), _: User = Depends(
     return {"hours": hours, "total": sum(i["count"] for i in items), "items": items}
 
 
+# Güvenlik durumunun özetini (SIEM, alarm, oturum politikası) döner.
 @router.get("/security")
 async def security(request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     from ...services import security_ops
@@ -261,6 +273,7 @@ async def security(request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s
 
 
 # ------------------------------------------------------------------------------------------------ secret'lar
+# Her secret referansını kullanan connector, profil ve ayar alanlarını listeler.
 async def secret_usage(s: AsyncSession) -> dict[str, list[str]]:
     """Referans → kullananlar. Connector'lar, LLM profilleri ve TÜM settings bölümlerindeki `*_ref` alanları."""
     used: dict[str, list[str]] = {}
@@ -277,6 +290,7 @@ async def secret_usage(s: AsyncSession) -> dict[str, list[str]]:
     return used
 
 
+# Secret'ları değerleri olmadan, kullanım ve yaşam döngüsü bilgisiyle listeler.
 @router.get("/secrets")
 async def list_secrets(_: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     used = await secret_usage(s)
@@ -289,6 +303,7 @@ async def list_secrets(_: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession
     return {"store_available": secrets.store_available(), "stored": stored, "env": env}
 
 
+# Secret değerini oluşturur ya da değiştirir ve audit'e yazar.
 @router.put("/secrets/{name}")
 async def put_secret(name: str, body: SecretIn, request: Request, u: User = Depends(perm(P.SECRET_MANAGE)),
                      s: AsyncSession = Depends(db)):
@@ -300,6 +315,7 @@ async def put_secret(name: str, body: SecretIn, request: Request, u: User = Depe
     return {"ref": f"secret:{name}", "name": name, "hint": row.hint, "created": created, **lc}
 
 
+# Secret'ın yalnız metadata'sını (süre sonu, rotation, açıklama) günceller.
 @router.patch("/secrets/{name}")
 async def patch_secret_meta(name: str, body: SecretMetaIn, u: User = Depends(perm(P.SECRET_MANAGE)),
                             s: AsyncSession = Depends(db)):
@@ -309,6 +325,7 @@ async def patch_secret_meta(name: str, body: SecretMetaIn, u: User = Depends(per
         raise HTTPException(404, "secret bulunamadı")
     changed = secrets.set_meta(row, **body.meta())
     if changed:
+        # datetime değerini ISO metnine çevirir.
         def iso(v):
             return v.isoformat() if isinstance(v, datetime) else v
         await service.audit(s, actor=u.username, action="secret_metadata", section="security",
@@ -317,6 +334,7 @@ async def patch_secret_meta(name: str, body: SecretMetaIn, u: User = Depends(per
     return {"ref": f"secret:{name}", "name": name, **secrets.lifecycle(row)}
 
 
+# Kullanımda olmayan secret'ı siler.
 @router.delete("/secrets/{name}", status_code=204)
 async def delete_secret(name: str, u: User = Depends(perm(P.SECRET_MANAGE)), s: AsyncSession = Depends(db)):
     row = await s.get(StoredSecret, name)
@@ -331,6 +349,7 @@ async def delete_secret(name: str, u: User = Depends(perm(P.SECRET_MANAGE)), s: 
 
 
 # ------------------------------------------------------------------------------------------------ connector'lar
+# Connector'ları ve desteklenen provider'ları listeler.
 @router.get("/connectors")
 async def list_connectors(_: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     rows = (await s.execute(select(Connector).order_by(Connector.name))).scalars()
@@ -343,6 +362,7 @@ async def list_connectors(_: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSess
             "outbound_allowlist": netguard.allowlist_view()}
 
 
+# Connector kaydını getirir; istenirse satırı kilitler.
 async def _connector(s: AsyncSession, cid: uuid.UUID, *, lock: bool = False) -> Connector:
     q = select(Connector).where(Connector.id == cid)
     c = (await s.execute(q.with_for_update() if lock else q)).scalar_one_or_none()
@@ -351,11 +371,13 @@ async def _connector(s: AsyncSession, cid: uuid.UUID, *, lock: bool = False) -> 
     return c
 
 
+# Connector'ın audit için secret içermeyen anlık görüntüsünü üretir.
 def _conn_snapshot(c: Connector) -> dict:
     return {k: v for k, v in conn_svc.out(c).items() if k not in ("tools", "last_check", "updated_at", "secret")} | \
         {"secret_ref": c.secret_ref}
 
 
+# Endpoint ve secret referansını doğrulayıp yeni connector oluşturur.
 @router.post("/connectors", status_code=201)
 async def create_connector(body: ConnectorIn, u: User = Depends(perm(P.CONNECTOR_MANAGE)), s: AsyncSession = Depends(db)):
     await asyncio.to_thread(netguard.check_url, body.endpoint)
@@ -378,6 +400,7 @@ async def create_connector(body: ConnectorIn, u: User = Depends(perm(P.CONNECTOR
     return conn_svc.out(c)
 
 
+# Connector'ı revizyon kontrolüyle günceller.
 @router.patch("/connectors/{cid}")
 async def patch_connector(cid: uuid.UUID, body: ConnectorPatch, u: User = Depends(perm(P.CONNECTOR_MANAGE)),
                           s: AsyncSession = Depends(db)):
@@ -412,6 +435,7 @@ async def patch_connector(cid: uuid.UUID, body: ConnectorPatch, u: User = Depend
     return conn_svc.out(c)
 
 
+# Analiz kaynağı olmayan connector'ı siler.
 @router.delete("/connectors/{cid}", status_code=204)
 async def delete_connector(cid: uuid.UUID, u: User = Depends(perm(P.CONNECTOR_MANAGE)), s: AsyncSession = Depends(db)):
     c = await _connector(s, cid, lock=True)
@@ -423,6 +447,7 @@ async def delete_connector(cid: uuid.UUID, u: User = Depends(perm(P.CONNECTOR_MA
                         before=before)
 
 
+# Connector bağlantısını test eder.
 @router.post("/connectors/{cid}/test")
 async def test_connector(cid: uuid.UUID, u: User = Depends(perm(P.CONNECTOR_MANAGE)), s: AsyncSession = Depends(db)):
     _rate_limit(u, f"conn:{cid}")
@@ -433,6 +458,7 @@ async def test_connector(cid: uuid.UUID, u: User = Depends(perm(P.CONNECTOR_MANA
     return res
 
 
+# Connector'ın sunduğu tool'ları keşfeder.
 @router.post("/connectors/{cid}/discover")
 async def discover_connector(cid: uuid.UUID, u: User = Depends(perm(P.CONNECTOR_MANAGE)), s: AsyncSession = Depends(db)):
     _rate_limit(u, f"disc:{cid}")
@@ -445,6 +471,7 @@ async def discover_connector(cid: uuid.UUID, u: User = Depends(perm(P.CONNECTOR_
 
 
 # ------------------------------------------------------------------------------------------------ LLM profilleri
+# LLM profillerini aylık maliyetleriyle birlikte listeler.
 @router.get("/llm-providers")
 async def list_profiles(request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     out = []
@@ -456,6 +483,7 @@ async def list_profiles(request: Request, _: User = Depends(perm(P.SETTINGS_READ
             "cost_source": "LangSmith senkronu (sre.llm_runs)" if _rt(request).agent.langsmith_key else None}
 
 
+# LLM profilini getirir; istenirse satırı kilitler.
 async def _profile(s: AsyncSession, pid: uuid.UUID, *, lock: bool = False) -> LlmProfile:
     q = select(LlmProfile).where(LlmProfile.id == pid)
     p = (await s.execute(q.with_for_update() if lock else q)).scalar_one_or_none()
@@ -464,18 +492,21 @@ async def _profile(s: AsyncSession, pid: uuid.UUID, *, lock: bool = False) -> Ll
     return p
 
 
+# LLM profilinin audit için anlık görüntüsünü üretir.
 def _prof_snapshot(p: LlmProfile) -> dict:
     d = llm_svc.out(p)
     return {k: v for k, v in d.items() if k not in ("last_check", "updated_at", "secret", "month_cost_usd", "verified")} | \
         {"secret_ref": p.secret_ref}
 
 
+# Modelin izinli model listesinde olduğunu doğrular.
 def _check_model(request: Request, model: str | None) -> None:
     """P1.6 model allowlist (SRE_LLM_MODEL_ALLOWLIST); çalışma anında da task_profiles uygular."""
     if model is not None and model not in (allowed := llm_svc.allowed_models(_rt(request))):
         raise HTTPException(422, f"model izinli listede değil: {model} (izinli: {', '.join(sorted(allowed))})")
 
 
+# Yeni LLM profili oluşturur.
 @router.post("/llm-providers", status_code=201)
 async def create_profile(body: LlmProfileIn, request: Request, u: User = Depends(perm(P.LLM_MANAGE)),
                          s: AsyncSession = Depends(db)):
@@ -493,11 +524,13 @@ async def create_profile(body: LlmProfileIn, request: Request, u: User = Depends
     return llm_svc.out(p)
 
 
+# Profilin hangi görevlere (chat, rca) atanmış olduğunu döner.
 async def _routed(request: Request, s: AsyncSession, name: str) -> list[str]:
     eff = (await service.effective(_rt(request), s))["llm"]
     return [t for t in ("chat", "rca") if eff[f"{t}_profile"] == name]
 
 
+# LLM profilini revizyon kontrolüyle günceller.
 @router.patch("/llm-providers/{pid}")
 async def patch_profile(pid: uuid.UUID, body: LlmProfilePatch, request: Request, u: User = Depends(perm(P.LLM_MANAGE)),
                         s: AsyncSession = Depends(db)):
@@ -529,6 +562,7 @@ async def patch_profile(pid: uuid.UUID, body: LlmProfilePatch, request: Request,
     return llm_svc.out(p)
 
 
+# Bir göreve atanmamış LLM profilini siler.
 @router.delete("/llm-providers/{pid}", status_code=204)
 async def delete_profile(pid: uuid.UUID, request: Request, u: User = Depends(perm(P.LLM_MANAGE)), s: AsyncSession = Depends(db)):
     p = await _profile(s, pid, lock=True)
@@ -540,6 +574,7 @@ async def delete_profile(pid: uuid.UUID, request: Request, u: User = Depends(per
                         before=before)
 
 
+# LLM profilinin bağlantısını test eder.
 @router.post("/llm-providers/{pid}/test")
 async def test_profile(pid: uuid.UUID, u: User = Depends(perm(P.LLM_MANAGE)), s: AsyncSession = Depends(db)):
     _rate_limit(u, f"llm:{pid}")
@@ -550,6 +585,7 @@ async def test_profile(pid: uuid.UUID, u: User = Depends(perm(P.LLM_MANAGE)), s:
     return res
 
 
+# Profilin provider'ında kullanılabilir modelleri listeler.
 @router.get("/llm-providers/{pid}/models")
 async def profile_models(pid: uuid.UUID, u: User = Depends(perm(P.LLM_MANAGE)), s: AsyncSession = Depends(db)):
     _rate_limit(u, f"llm-models:{pid}")
@@ -564,6 +600,7 @@ async def profile_models(pid: uuid.UUID, u: User = Depends(perm(P.LLM_MANAGE)), 
 
 
 # ------------------------------------------------------------------------------------------------ test eylemleri
+# LangSmith erişimini test eder.
 @router.post("/observability/test")
 async def test_observability(request: Request, u: User = Depends(perm(P.SETTINGS_WRITE)), s: AsyncSession = Depends(db)):
     """LangSmith erişimi: /info uç noktası (gerçek evidence gönderilmez)."""
@@ -575,6 +612,7 @@ async def test_observability(request: Request, u: User = Depends(perm(P.SETTINGS
     return {"ok": ok, "detail": detail, "sent_data": "yok (yalnız /info query)"}
 
 
+# TEST etiketli bir Slack mesajı gönderir.
 @router.post("/notifications/test")
 async def test_notification(request: Request, u: User = Depends(perm(P.SETTINGS_WRITE)), s: AsyncSession = Depends(db)):
     """Açıkça TEST etiketli Slack mesajı. Evidence/secret içermez."""
@@ -599,6 +637,7 @@ async def test_notification(request: Request, u: User = Depends(perm(P.SETTINGS_
 
 
 # ------------------------------------------------------------------------------------------------ zamanlama
+# Zamanlanmış işleri son çalıştırma bilgisiyle listeler.
 @router.get("/scheduling/jobs")
 async def jobs_status(_: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     out = []
@@ -615,6 +654,7 @@ async def jobs_status(_: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession 
     return {"items": out}
 
 
+# Zamanlanmış işi bir sonraki worker turunda çalışacak şekilde işaretler.
 @router.post("/scheduling/jobs/{name}/run")
 async def run_now(name: str, request: Request, u: User = Depends(perm(P.SETTINGS_WRITE)), s: AsyncSession = Depends(db)):
     """Bir sonraki worker turunda çalıştır. Kapalı ya da şu an çalışan iş için 409 (çift koşu yok)."""
@@ -634,6 +674,7 @@ async def run_now(name: str, request: Request, u: User = Depends(perm(P.SETTINGS
 
 
 # ------------------------------------------------------------------------------------------------ bellek
+# Checkpoint, store ve memory kayıt sayılarını ve ayar durumunu döner.
 @router.get("/memory")
 async def memory_status(request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     rt = _rt(request)
@@ -681,6 +722,7 @@ async def memory_status(request: Request, _: User = Depends(perm(P.SETTINGS_READ
     }
 
 
+# Geçerli ayarlarla bir sonraki retention turunda silinecek kayıt sayılarını döner.
 @router.get("/retention/preview")
 async def retention_preview(request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     """Şu anki ayarlarla bir sonraki retention turunda silinecek kayıt SAYILARI (hiçbir şey silinmez).
@@ -691,6 +733,7 @@ async def retention_preview(request: Request, _: User = Depends(perm(P.SETTINGS_
             "schedule": "saatlik (worker retention işi)"}
 
 
+# Onay metni doğrulandıktan sonra tek bir thread'in checkpoint'lerini siler.
 @router.post("/memory/threads/{thread_id}/delete")
 async def delete_thread(thread_id: str, body: ConfirmIn, request: Request, u: User = Depends(perm(P.MEMORY_DELETE)),
                         s: AsyncSession = Depends(db)):
@@ -714,6 +757,7 @@ async def delete_thread(thread_id: str, body: ConfirmIn, request: Request, u: Us
 
 
 # ------------------------------------------------------------------------------------------------ bölümler
+# Taslak risk ayarlarının sabit senaryolardaki skor etkisini önizler.
 @router.post("/risk/preview")
 async def risk_preview_ep(request: Request, values: dict[str, Any] = Body(default_factory=dict),
                           _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
@@ -726,12 +770,14 @@ async def risk_preview_ep(request: Request, values: dict[str, Any] = Body(defaul
     return risk_preview.preview(rt.agent.cfg, cur, draft)
 
 
+# Ayar bölümü adının geçerli olduğunu doğrular.
 def _section(section: str) -> str:
     if section not in SECTIONS:
         raise HTTPException(404, f"bilinmeyen ayar bölümü: {section}")
     return section
 
 
+# Bir ayar bölümünün değerlerini, şemasını ve durumunu döner.
 @router.get("/{section}")
 async def get_section(section: str, request: Request, _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     rt = _rt(request)
@@ -739,12 +785,14 @@ async def get_section(section: str, request: Request, _: User = Depends(perm(P.S
     return {**v, "status": _status(rt, section, v["values"])}
 
 
+# Ayar bölümünü doğrulayıp revizyon kontrolüyle kaydeder.
 @router.patch("/{section}")
 async def patch_section(section: str, body: SectionPatch, request: Request, u: User = Depends(perm(P.SETTINGS_WRITE)),
                         s: AsyncSession = Depends(db)):
     rt = _rt(request)
     _section(section)
 
+    # Bölüme özgü ek doğrulamayı çalıştırır.
     async def check(model):
         await _check(rt, s, section, model)
     try:
@@ -758,17 +806,20 @@ async def patch_section(section: str, body: SectionPatch, request: Request, u: U
     return {**v, "status": _status(rt, section, v["values"])}
 
 
+# Bölümün revizyon geçmişini döner.
 @router.get("/{section}/revisions")
 async def section_revisions(section: str, _: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     return {"items": await service.revisions(s, _section(section))}
 
 
+# Bölümü önceki bir revizyona geri alır.
 @router.post("/{section}/rollback")
 async def section_rollback(section: str, body: RollbackIn, request: Request, u: User = Depends(perm(P.SETTINGS_WRITE)),
                            s: AsyncSession = Depends(db)):
     rt = _rt(request)
     _section(section)
 
+    # Bölüme özgü ek doğrulamayı çalıştırır.
     async def check(model):
         await _check(rt, s, section, model)
     v = await service.rollback(rt, s, section, to_revision=body.to_revision, revision=body.revision,
@@ -777,6 +828,7 @@ async def section_rollback(section: str, body: RollbackIn, request: Request, u: 
     return {**v, "status": _status(rt, section, v["values"])}
 
 
+# Şu anki zamanı TSİ metni olarak döner.
 def _tsi_now() -> str:
     from airlab_agent.timefmt import tsi
     return tsi(datetime.now(timezone.utc))

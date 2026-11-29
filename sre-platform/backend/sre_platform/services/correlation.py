@@ -15,10 +15,12 @@ SLOW_TRACE_LIMIT = 10
 PROBLEM_LIMIT = 20
 
 
+# Zamanı DQL için UTC ISO metnine çevirir.
 def _f(t: datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# En yavaş trace'ler ve Davis problem'leri için DQL query'lerini üretir.
 def queries(start: datetime, end: datetime, cfg: dict) -> list[tuple[str, str]]:
     rng = f'from:"{_f(start)}", to:"{_f(end)}"'
     apps = [a for a in cfg["apps"] if all(c.isalnum() or c in "-_." for c in a)]
@@ -36,6 +38,7 @@ def queries(start: datetime, end: datetime, cfg: dict) -> list[tuple[str, str]]:
     ]
 
 
+# Değeri float'a çevirir; çevrilemezse None döner.
 def _num(v) -> float | None:
     try:
         return float(v)
@@ -43,6 +46,7 @@ def _num(v) -> float | None:
         return None
 
 
+# Query sonuçlarından yavaş trace ve Davis problem evidence kayıtlarını üretir.
 def evidence(results: dict[str, Any], window_end: datetime) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     tr = results.get("slow_traces")

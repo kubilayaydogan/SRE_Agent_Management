@@ -51,21 +51,25 @@ RULES: tuple[tuple[str, str, tuple[str, ...], bool, str | int], ...] = (
 )
 
 
+# Şu anki UTC zamanını döner.
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Güvenlik durum anahtarının değerini okur.
 async def get_state(s: AsyncSession, key: str, default: Any = None) -> Any:
     row = await s.get(SecurityState, key)
     return default if row is None else row.value
 
 
+# Güvenlik durum anahtarının değerini yazar.
 async def set_state(s: AsyncSession, key: str, value: Any) -> None:
     stmt = insert(SecurityState).values(key=key, value=value, updated_at=_now())
     await s.execute(stmt.on_conflict_do_update(index_elements=[SecurityState.key],
                                                set_={"value": value, "updated_at": _now()}))
 
 
+# Audit olayını SIEM'e gönderilecek maskeli sözlüğe çevirir.
 def event_json(r: AuditEvent) -> dict:
     return redact({"id": r.id, "ts": r.ts.isoformat(), "actor": r.actor, "actor_type": r.actor_type,
                    "action": r.action, "section": r.section, "target": r.target, "result": r.result,
@@ -74,10 +78,12 @@ def event_json(r: AuditEvent) -> dict:
                    "session_id": r.session_id, "run_id": r.run_id}, "export")
 
 
+# Gövdenin HMAC-SHA256 imzasını üretir.
 def sign(secret: str, body: bytes) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
+# Batch'i SSRF kontrolünden sonra SIEM endpoint'ine gönderir.
 async def _send(url: str, body: bytes, signing: str | None, batch_id: str) -> None:
     from ..settings import netguard
     await netguard.check_runtime(url)
@@ -90,6 +96,7 @@ async def _send(url: str, body: bytes, signing: str | None, batch_id: str) -> No
         raise RuntimeError(f"HTTP {r.status_code}")
 
 
+# Yeni audit olaylarını imleçten itibaren SIEM'e iletir.
 async def forward_siem(rt, cfg: dict) -> dict[str, Any]:
     from ..security import audit
     from ..settings import secrets
@@ -142,6 +149,7 @@ async def forward_siem(rt, cfg: dict) -> dict[str, Any]:
     return {"siem": "ok", "sent": sent, "cursor": cursor}
 
 
+# SIEM iletim hatasını durum ve audit olarak kaydeder.
 async def _fail(rt, msg: str) -> None:
     from ..security import audit
     async with transaction(rt.sm) as s:
@@ -152,6 +160,7 @@ async def _fail(rt, msg: str) -> None:
                                     result="error", reason_code="siem_delivery", detail=msg)
 
 
+# Audit olaylarından güvenlik alarmlarını değerlendirir ve bildirir.
 async def evaluate_alerts(rt, cfg: dict, *, now: datetime | None = None) -> list[dict]:
     from ..security import audit
     if not cfg.get("security_alerts_enabled"):
@@ -194,6 +203,7 @@ async def evaluate_alerts(rt, cfg: dict, *, now: datetime | None = None) -> list
     return fired
 
 
+# Saklanan secret'ların yaşam döngüsü durumunu ad bazında özetler.
 async def secret_hygiene(s: AsyncSession) -> dict[str, list[str]]:
     """Saklanan secret'ların yaşam döngüsü özeti (yalnız adlar; değer yok)."""
     from ..db.models import StoredSecret
@@ -204,6 +214,7 @@ async def secret_hygiene(s: AsyncSession) -> dict[str, list[str]]:
     return out
 
 
+# Güvenlik alarmını Slack'e gönderir.
 async def _slack(rt, cfg: dict, alert: dict) -> None:
     ref = cfg.get("slack_webhook_ref")
     if not ref:
@@ -219,6 +230,7 @@ async def _slack(rt, cfg: dict, alert: dict) -> None:
         log.warning("güvenlik alarmı Slack'e gönderilemedi: %s", type(e).__name__)
 
 
+# Güvenlik operasyonları işini çalıştırır: SIEM iletimi ve alarm değerlendirmesi.
 async def run(rt, params: dict) -> dict[str, Any]:
     from ..settings import runtime as srt
     cfg = (await srt.effective(rt))["notifications"]
@@ -227,6 +239,7 @@ async def run(rt, params: dict) -> dict[str, Any]:
     return out
 
 
+# Settings › Security ekranı için SIEM ve alarm durumunu döner.
 async def status(s: AsyncSession, cfg: dict) -> dict[str, Any]:
     """Settings › Security ekranı için: gerçekten bilinen durum (sahte başarı yok)."""
     cursor = await get_state(s, "siem.cursor")

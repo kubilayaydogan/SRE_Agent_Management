@@ -14,6 +14,7 @@ from ..db.models import ActionType, ApprovalRequest, ApprovalStatus
 from .base import Conflict, InvalidTransition, NotFound, Page, order_by, paginate
 
 
+# Maskelenmiş hedef ve gerekçeyle yeni approval isteği oluşturur.
 async def request(s: AsyncSession, *, action_type: ActionType, target: str, justification: str,
                   requested_by: uuid.UUID, investigation_id: uuid.UUID | None = None,
                   incident_id: uuid.UUID | None = None, runbook_id: uuid.UUID | None = None,
@@ -27,6 +28,7 @@ async def request(s: AsyncSession, *, action_type: ActionType, target: str, just
     return a
 
 
+# Approval isteğini kimliğine göre getirir; yoksa NotFound yükseltir.
 async def get(s: AsyncSession, aid: uuid.UUID) -> ApprovalRequest:
     a = await s.get(ApprovalRequest, aid)
     if a is None:
@@ -34,6 +36,7 @@ async def get(s: AsyncSession, aid: uuid.UUID) -> ApprovalRequest:
     return a
 
 
+# Süresi dolan bekleyen approval isteklerini expired yapar.
 async def expire_due(s: AsyncSession) -> int:
     res = await s.execute(update(ApprovalRequest).where(ApprovalRequest.status == ApprovalStatus.PENDING,
                                                         ApprovalRequest.expires_at < datetime.now(timezone.utc))
@@ -41,6 +44,7 @@ async def expire_due(s: AsyncSession) -> int:
     return res.rowcount or 0
 
 
+# Bekleyen approval isteğini satırı kilitleyerek onaylar ya da reddeder.
 async def decide(s: AsyncSession, aid: uuid.UUID, *, approve: bool, decided_by: uuid.UUID,
                  comment: str | None = None) -> ApprovalRequest:
     await expire_due(s)
@@ -58,6 +62,7 @@ async def decide(s: AsyncSession, aid: uuid.UUID, *, approve: bool, decided_by: 
     return a
 
 
+# Approval isteğini yalnız isteği oluşturan kullanıcı için iptal eder.
 async def cancel(s: AsyncSession, aid: uuid.UUID, user_id: uuid.UUID) -> ApprovalRequest:
     a = await get(s, aid)
     if a.requested_by != user_id:
@@ -69,6 +74,7 @@ async def cancel(s: AsyncSession, aid: uuid.UUID, user_id: uuid.UUID) -> Approva
     return a
 
 
+# Approval isteklerini duruma göre sayfalı listeler.
 async def list_(s: AsyncSession, *, status: list[ApprovalStatus] | None = None, page: int = 1, size: int = 25,
                 sort: str | None = None) -> Page[ApprovalRequest]:
     stmt = select(ApprovalRequest)

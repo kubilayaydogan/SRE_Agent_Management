@@ -64,26 +64,31 @@ class PolicyResult:
     content_hash: str = ""
     trust: str = "trusted"
 
+    # Policy sonucunu API'ye dönülecek sözlüğe çevirir.
     def public(self) -> dict:
         return {"ok": self.ok, "violations": self.violations, "redactions": self.redactions, "trust": self.trust,
                 "content_hash": self.content_hash}
 
 
+# Kaynağın güvenilir olup olmadığını döner.
 def trust_of(source: str) -> str:
     return "trusted" if source in TRUSTED_SOURCES else "untrusted"
 
 
+# Metinde secret kalıbı bulunup bulunmadığını döner.
 def has_secret(text: str) -> bool:
     if any(v and v in text for v in _extra):
         return True
     return any(p.search(text) for p in _PATTERNS)
 
 
+# Metinde eşleşen prompt injection kalıplarının kodlarını döner.
 def injection_hits(text: str) -> list[str]:
     norm = unicodedata.normalize("NFKC", text)
     return sorted({code for rx, code in _INJECTION if rx.search(norm)})
 
 
+# Başlık, içerik ve yapısal veriden duplicate tespiti için normalize edilmiş özet üretir.
 def content_hash(title: str, content: str, structured: dict | None = None) -> str:
     norm = unicodedata.normalize("NFKC", f"{title}\n{content}").casefold()
     norm = re.sub(r"\s+", " ", norm).strip()
@@ -91,6 +96,7 @@ def content_hash(title: str, content: str, structured: dict | None = None) -> st
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+# Yapının içindeki tüm string değerleri sırayla verir.
 def _strings(o: Any):
     if isinstance(o, str):
         yield o
@@ -103,6 +109,7 @@ def _strings(o: Any):
             yield from _strings(v)
 
 
+# Yapının içindeki string'lerde PII'yı maskeler.
 def _pii(o: Any) -> Any:
     if isinstance(o, str):
         return redact_pii(o)
@@ -113,6 +120,7 @@ def _pii(o: Any) -> Any:
     return o
 
 
+# Memory yazma policy'sini (secret, injection, PII, boyut, duplicate, güven) uygular.
 def validate_write(*, title: str, content: str, structured_data: dict | None, memory_type: str, source: str,
                    cfg: dict, requested_verification: str | None = None,
                    requested_approval: str | None = None) -> PolicyResult:
@@ -153,6 +161,7 @@ def validate_write(*, title: str, content: str, structured_data: dict | None, me
                         content_hash=content_hash(title, content, sd), trust=trust)
 
 
+# Validator kararını Guardrails'e kaydeder ve memory_write policy'lerini değerlendirir.
 def _guardrail(title: str, content: str, memory_type: str, source: str, v: list[dict]) -> tuple[str, str]:
     """Guardrails › memory: validator kararı kaydedilir (bound policy) ve memory_write policy'leri değerlendirilir.
     Rol koşu bağlamından gelir; koşu dışı yazma (API, RBAC ile yetkilendirilmiş) ve agent extraction 'system'dir."""
@@ -177,6 +186,7 @@ def _guardrail(title: str, content: str, memory_type: str, source: str, v: list[
     return title, content
 
 
+# Kaydın agent retrieval'ına girip giremeyeceğini ve dışlanma nedenini döner.
 def retrievable(rec: dict, cfg: dict) -> tuple[bool, str | None]:
     """Agent retrieval'ına girebilir mi? (Validation aşaması) — (evet/hayır, dışlanma nedeni)."""
     if rec.get("status") not in (None, "active"):

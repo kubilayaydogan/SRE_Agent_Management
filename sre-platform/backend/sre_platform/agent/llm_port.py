@@ -57,6 +57,7 @@ class ChatRoute(BaseModel):
                        "table_lock", "advisory_lock", "query_flood"] | None = Field(None, description=_MECH_DESC)
     search_terms: str | None = Field(None, description=_SEARCH_DESC)
 
+    # Model doğrulamasından sonra alanları güvenli aralığa kırpar.
     @model_validator(mode="after")
     def _bounds(self):
         return bound_llm_output(self)
@@ -75,26 +76,32 @@ checkin için yap") eksik uygulama/zamanı bu odaktan tamamla; soru açıkça ye
 class LlmPort(Protocol):
     model_name: str
 
+    # Soruyu yapılandırılmış route'a çeviren protokol imzası.
     async def route(self, question: str, history: list[dict], *, apps: list[str], app: str | None,
                     focus: str | None = None) -> ChatRoute: ...
 
+    # Yanıtı parça parça üreten protokol imzası.
     def astream(self, system: str, human: str, *, rca: bool = False, task: str = "answer") -> AsyncIterator[str]: ...
 
 
 class ClaudePort:
     """Gerçek uygulama: airlab_agent.llm.Llm içindeki ChatAnthropic istemcisini paylaşır."""
 
+    # Paylaşılan Llm istemcisini bağlar.
     def __init__(self, llm):
         self.llm = llm
 
+    # Chat görevlerinde kullanılan modelin adını döner.
     @property
     def model_name(self) -> str:                      # arayüzden değiştirilebilir (services.model_switch)
         return getattr(self.llm, "model_name", None) or self.llm.settings.claude_model
 
+    # RCA görevlerinde kullanılan modelin adını döner.
     @property
     def rca_model_name(self) -> str:
         return getattr(self.llm, "rca_model_name", None) or self.model_name
 
+    # Soruyu LLM ile intent, zaman aralığı ve uygulama içeren route'a çevirir.
     async def route(self, question, history, *, apps, app=None, focus=None) -> ChatRoute:
         sys = ROUTE_SYSTEM.format(now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                   apps=", ".join(apps), app=app or "yok")
@@ -113,6 +120,7 @@ class ClaudePort:
             call = mw.Call(kind="model", target=self.model_name, task="route_question", request={"messages": msgs},
                            context_hints=[("state", hint)] if hint else [])
 
+            # Yapılandırılmış çıktı isteyen route çağrısını yapar.
             async def go(req):
                 r = self.llm.chat.with_structured_output(ChatRoute, include_raw=True, method="json_schema")
                 o = await r.ainvoke(req["messages"], config=child_config(self.llm.callbacks, "route_question",
@@ -130,6 +138,7 @@ class ClaudePort:
         except Exception as e:  # noqa: BLE001
             raise LlmUnavailable(f"{type(e).__name__}: {str(e)[:300]}") from None
 
+    # Yanıtı middleware zinciri içinde modelden stream eder.
     async def astream(self, system: str, human: str, *, rca: bool = False, task: str = "answer") -> AsyncIterator[str]:
         # Merkezi garanti: kullanıcıya akan her yanıtın system prompt'unda terminology policy bulunur (idempotent).
         system = with_policy(system)
@@ -140,6 +149,7 @@ class ClaudePort:
             call = mw.Call(kind="model", target=model, task=task,
                            request={"messages": [("system", system), ("human", human)], "stream": True})
 
+            # Modele streaming çağrısını yapar.
             def go(req):
                 return chat.astream(req["messages"], config=child_config(self.llm.callbacks, task,
                                                                          metadata={"model": model, "rca": rca}))
@@ -170,7 +180,7 @@ class ClaudePort:
 # ---------------------------------------------------------------- deterministik yedek
 _REL = re.compile(r"son\s+(\d+)\s*(dakika|dk|saat|sa|gün)", re.I)
 _HISTORY = re.compile(r"daha önce|önceki|geçen (hafta|ay|gün)|geçmiş|hangi rca|rca rapor|runbook|nasıl çözül|"
-                      r"son araştırma|bilinen sorun|kayıtlı", re.I)
+                      r"son araştırma|son inceleme|bilinen sorun|kayıtlı", re.I)
 _COMPARE = re.compile(r"karşılaştır|kıyasla", re.I)
 _FOLLOW = re.compile(r"^(peki|neden böyle|bunu açıkla|biraz daha|detaylandır)", re.I)
 # "peki 1 saat öncesi?", "aynı pencerede tekrar bak": takip gibi başlasa da yeni telemetri ister
@@ -178,6 +188,7 @@ _NEW_DATA = re.compile(r"\b(\d+|bir|iki|üç|yarım)\s*(saat|dakika|dk|gün)\b|\
                        r"\b(tekrar|yeniden) (bak|analiz)", re.I)
 
 
+# LLM yokken soruyu anahtar kelimelerle kural tabanlı route'a çevirir.
 def heuristic_route(question: str, apps: list[str], app: str | None = None) -> ChatRoute:
     q = question or ""
     low = q.lower()

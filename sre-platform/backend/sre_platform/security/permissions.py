@@ -45,10 +45,12 @@ ROLE_PERMISSIONS: dict[Role, frozenset[P]] = {Role.VIEWER: frozenset(_VIEWER), R
                                               Role.ADMIN: frozenset(_ADMIN)}
 
 
+# Rolün verilen permission'a sahip olup olmadığını döner.
 def has(role: Role, perm: P) -> bool:
     return perm in ROLE_PERMISSIONS.get(role, frozenset())
 
 
+# Permission ve rol eşleşmelerinin salt okunur tablosunu döner.
 def matrix() -> list[dict]:
     """Arayüz / API için salt okunur görünüm."""
     return [{"permission": p.value, "roles": [r.value for r in Role if has(r, p)]} for p in P]

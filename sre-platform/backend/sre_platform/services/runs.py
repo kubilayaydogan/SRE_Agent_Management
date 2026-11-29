@@ -36,6 +36,7 @@ class Run:
     task: asyncio.Task | None = None
     dropped: int = 0
 
+    # Olayı çalıştırmanın olay listesine ekler ve bekleyen stream'leri uyandırır.
     async def emit(self, type_: str, data: dict[str, Any]) -> None:
         if type_ == "investigation_started" and data.get("investigation_id"):
             self.investigation_id = data["investigation_id"]
@@ -48,12 +49,14 @@ class Run:
             self.events.append(e)
             self.cond.notify_all()
 
+    # Çalıştırmayı bitmiş olarak işaretler ve bekleyenleri uyandırır.
     async def finish(self) -> None:
         async with self.cond:
             self.done = True
             self.finished_at = time.monotonic()
             self.cond.notify_all()
 
+    # Çalıştırmanın durum özetini döner.
     def status(self) -> dict:
         return {"run_id": self.id, "kind": self.kind, "done": self.done, "events": len(self.events),
                 "conversation_id": str(self.conversation_id) if self.conversation_id else None,
@@ -61,19 +64,24 @@ class Run:
 
 
 class RunRegistry:
+    # Boş çalıştırma kaydını başlatır.
     def __init__(self):
         self.runs: dict[str, Run] = {}
 
+    # Konuşmanın devam eden çalıştırmasını döner.
     def active_for_conversation(self, conv_id: uuid.UUID) -> Run | None:
         return next((r for r in self.runs.values() if r.conversation_id == conv_id and not r.done), None)
 
+    # Devam eden çalıştırma sayısını (istenirse kullanıcı bazında) döner.
     def active_count(self, user_id: uuid.UUID | None = None) -> int:
         return sum(1 for r in self.runs.values() if not r.done and (user_id is None or r.user_id == user_id))
 
+    # Yeni çalıştırmayı kaydeder ve arka plan görevi olarak başlatır.
     def start(self, kind: str, user_id: uuid.UUID, coro_factory, *, conversation_id: uuid.UUID | None = None) -> Run:
         self._gc()
         run = Run(id=f"run-{uuid.uuid4().hex[:16]}", kind=kind, user_id=user_id, conversation_id=conversation_id)
 
+        # Çalıştırma coroutine'ini yürütür; hata ve iptali olay olarak yayınlar.
         async def _go():
             try:
                 await coro_factory(run)
@@ -92,14 +100,17 @@ class RunRegistry:
         self.runs[run.id] = run
         return run
 
+    # Çalıştırmayı kimliğine göre döner.
     def get(self, run_id: str) -> Run | None:
         return self.runs.get(run_id)
 
+    # Bitmiş ve saklama süresi dolmuş çalıştırmaları bellekten temizler.
     def _gc(self) -> None:
         now = time.monotonic()
         for k in [k for k, r in self.runs.items() if r.done and r.finished_at and now - r.finished_at > RETENTION_S]:
             self.runs.pop(k, None)
 
+    # Kapanışta devam eden çalıştırmaları iptal eder ve bitmelerini bekler.
     async def shutdown(self, timeout: float = 20) -> None:
         pending = [r for r in self.runs.values() if not r.done and r.task]
         for r in pending:
@@ -109,6 +120,7 @@ class RunRegistry:
             for t in rest:
                 t.cancel()
 
+    # Çalıştırmanın olaylarını verilen numaradan itibaren, keepalive ile üretir.
     async def stream(self, run: Run, after: int = 0, keepalive_s: float = 15):
         """Olay üreteci: `after` numarasından sonraki olaylar; bitince kapanır."""
         idx = 0

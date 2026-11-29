@@ -19,7 +19,7 @@ from airlab_agent.redact import redact, redact_text
 
 from ..db.models import (Application, Confidence, EvidenceType, Investigation, InvestigationEvidence, InvestigationStatus, Severity,
                          ToolExecution, ToolStatus, Trigger)
-from .base import NotFound, Page, order_by, paginate, ts_match, ts_rank
+from .base import NotFound, Page, danisma_prefix, inceleme_prefix, order_by, paginate, ts_match, ts_rank
 
 BAND_TO_SEVERITY = {"düşük": Severity.LOW, "orta": Severity.MEDIUM, "yüksek": Severity.HIGH, "kritik": Severity.CRITICAL,
                     None: Severity.UNKNOWN}
@@ -36,16 +36,19 @@ SIGNAL_METRIC = {"http": "airlab.app.http.server.requests", "hikari": "airlab.ap
 STATUS_MAP = {"complete": InvestigationStatus.COMPLETED, "partial": InvestigationStatus.PARTIAL}
 
 
+# ISO metnini datetime'a çevirir.
 def _ts(v: str | datetime | None) -> datetime | None:
     if v is None or isinstance(v, datetime):
         return v
     return datetime.fromisoformat(v.replace("Z", "+00:00"))
 
 
+# Signal adından evidence türünü belirler.
 def evidence_type(signal: str | None) -> EvidenceType:
     return SIGNAL_TYPE.get(signal or "", EvidenceType.METRIC)
 
 
+# Yeni investigation kaydı oluşturur.
 async def create(s: AsyncSession, *, run_id: str, trigger: Trigger, title: str, window_start: datetime,
                  window_end: datetime, user_id: uuid.UUID | None = None, conversation_id: uuid.UUID | None = None,
                  application_id: str | None = None, description: str | None = None,
@@ -61,26 +64,30 @@ async def create(s: AsyncSession, *, run_id: str, trigger: Trigger, title: str, 
     return inv
 
 
+# Investigation'ı kimliğine göre (istenirse evidence ve tool kayıtlarıyla) getirir.
 async def get(s: AsyncSession, inv_id: uuid.UUID, *, with_children: bool = False) -> Investigation:
     stmt = select(Investigation).where(Investigation.id == inv_id)
     if with_children:
         stmt = stmt.options(selectinload(Investigation.evidence), selectinload(Investigation.tools))
     inv = (await s.execute(stmt)).scalar_one_or_none()
     if inv is None:
-        raise NotFound("araştırma bulunamadı")
+        raise NotFound("inceleme bulunamadı")
     return inv
 
 
+# Investigation'ı run_id'sine göre getirir.
 async def by_run_id(s: AsyncSession, run_id: str) -> Investigation | None:
     return (await s.execute(select(Investigation).where(Investigation.run_id == run_id))).scalar_one_or_none()
 
 
+# Investigation'ı çalışıyor olarak işaretler.
 async def mark_running(s: AsyncSession, inv: Investigation) -> None:
     inv.status = InvestigationStatus.RUNNING
     inv.started_at = datetime.now(timezone.utc)
     await s.flush()
 
 
+# Başlayan tool çağrısı için maskelenmiş argümanlarla kayıt açar.
 async def tool_started(s: AsyncSession, inv_id: uuid.UUID, tool_name: str, *, step: str | None = None,
                        signal: str | None = None, arguments: dict[str, Any] | None = None,
                        id: uuid.UUID | None = None, mcp: dict[str, Any] | None = None) -> ToolExecution:
@@ -95,6 +102,7 @@ async def tool_started(s: AsyncSession, inv_id: uuid.UUID, tool_name: str, *, st
     return t
 
 
+# Tool çağrı kaydını sonuç, süre ve MCP alanlarıyla kapatır.
 async def tool_finished(s: AsyncSession, t: ToolExecution, *, ok: bool, duration_ms: int | None = None,
                         result_status: str | None = None, record_count: int | None = None,
                         query_id: str | None = None, evidence_key: str | None = None, error: str | None = None,
@@ -111,6 +119,7 @@ async def tool_finished(s: AsyncSession, t: ToolExecution, *, ok: bool, duration
     return t
 
 
+# Tool çağrısını tek adımda başlatılmış ve bitmiş olarak kaydeder.
 async def record_tool(s: AsyncSession, inv_id: uuid.UUID, tool_name: str, *, ok: bool, step: str | None = None,
                       signal: str | None = None, arguments: dict | None = None, duration_ms: int | None = None,
                       result_status: str | None = None, record_count: int | None = None, query_id: str | None = None,
@@ -125,6 +134,7 @@ async def record_tool(s: AsyncSession, inv_id: uuid.UUID, tool_name: str, *, ok:
 _MCP_COLS = ("mcp_method", "connector", "outcome", "http_status", "attempts", "request_preview")
 
 
+# MCP alanlarından yalnız bilinen kolonları seçer ve maskeler.
 def _mcp_fields(mcp: dict[str, Any] | None) -> dict[str, Any]:
     """Yalnız bilinen MCP kolonları; önizleme ve denemeler yine redakte edilir (savunma katmanı)."""
     out = {k: v for k, v in (mcp or {}).items() if k in _MCP_COLS and v is not None}
@@ -134,6 +144,7 @@ def _mcp_fields(mcp: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+# Investigation'ın evidence satırlarını ekler ya da günceller.
 async def upsert_evidence(s: AsyncSession, inv_id: uuid.UUID, items: list[dict[str, Any]]) -> int:
     """items: {key, type, source, signal, data_status, content, query_reference, dynatrace_query_id, application_id,
     entity_id, trace_id, span_id, metric_name, timestamp, meta}. Aynı (araştırma, key) tekrar yazılırsa güncellenir."""
@@ -160,6 +171,7 @@ async def upsert_evidence(s: AsyncSession, inv_id: uuid.UUID, items: list[dict[s
     return len(rows)
 
 
+# Rapordaki evidence listesini evidence satırlarına çevirir.
 def evidence_from_report(report: dict[str, Any]) -> list[dict[str, Any]]:
     """Rapordaki kanıt listesi (+ ek kanıt kayıtlarından trace/edge özetleri) → kanıt satırları."""
     windows = {w["name"]: w for w in report.get("windows") or []}
@@ -194,6 +206,7 @@ def evidence_from_report(report: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# Agent raporunu investigation kaydına yazar ve durumunu tamamlar.
 async def complete(s: AsyncSession, inv: Investigation, report: dict[str, Any], *,
                    failed: bool = False, error: str | None = None) -> Investigation:
     """Agent raporunu araştırma kaydına yazar (deterministik eşleme)."""
@@ -236,6 +249,7 @@ async def complete(s: AsyncSession, inv: Investigation, report: dict[str, Any], 
     return inv
 
 
+# Investigation'ı hata ya da iptal durumuyla kapatır.
 async def fail(s: AsyncSession, inv: Investigation, error: str, *, cancelled: bool = False) -> Investigation:
     inv.status = InvestigationStatus.CANCELLED if cancelled else InvestigationStatus.FAILED
     inv.error = redact_text(error)[:4000]
@@ -251,6 +265,7 @@ SORTS = {"created_at": Investigation.created_at, "severity": Investigation.sever
          "status": Investigation.status, "title": Investigation.title}
 
 
+# Investigation'ları filtre, arama ve sayfalama ile listeler.
 async def list_(s: AsyncSession, *, application_id: str | None = None, status: list[InvestigationStatus] | None = None,
                 severity: list[Severity] | None = None, mechanism: str | None = None, q: str | None = None,
                 since: datetime | None = None, until: datetime | None = None, user_id: uuid.UUID | None = None,
@@ -275,6 +290,17 @@ async def list_(s: AsyncSession, *, application_id: str | None = None, status: l
         stmt = stmt.where(Investigation.user_id == user_id)
     if trigger:
         stmt = stmt.where(Investigation.trigger == trigger)
+    pre = danisma_prefix(q)                          # Danışma ID: o danışmanın investigation'ları
+    if pre:
+        from sqlalchemy import String, cast
+        stmt = stmt.where(cast(Investigation.conversation_id, String).like(pre + "%"))
+        q = None
+    own = inceleme_prefix(q)                         # MNL-/PRD-/SGK- : incelemenin kendi ID'si
+    if own:
+        from sqlalchemy import String, cast
+        stmt = stmt.where(Investigation.trigger == Trigger(own[0]),
+                          cast(Investigation.id, String).like(own[1] + "%"))
+        q = None
     if q:
         stmt = stmt.where(ts_match(Investigation.tsv, q))
         if not sort:
@@ -284,6 +310,7 @@ async def list_(s: AsyncSession, *, application_id: str | None = None, status: l
     return await paginate(s, stmt, page, size)
 
 
+# Mechanism, uygulama ve metne göre benzer geçmiş investigation'ları döner.
 async def similar(s: AsyncSession, *, mechanism: str | None, apps: list[str], exclude_id: uuid.UUID | None = None,
                   q: str | None = None, limit: int = 5) -> list[Investigation]:
     """Geçmişte benzer araştırmalar. Sıralama: aynı mekanizma (3) + uygulama örtüşmesi (2) + metin eşleşmesi (1),
@@ -312,6 +339,7 @@ async def similar(s: AsyncSession, *, mechanism: str | None, apps: list[str], ex
     return list((await s.execute(stmt)).scalars())
 
 
+# Belirli bir zamandan beri investigation sayılarını duruma göre özetler.
 async def stats(s: AsyncSession, since: datetime) -> dict[str, Any]:
     rows = (await s.execute(select(Investigation.status, func.count()).where(Investigation.created_at >= since)
                             .group_by(Investigation.status))).all()

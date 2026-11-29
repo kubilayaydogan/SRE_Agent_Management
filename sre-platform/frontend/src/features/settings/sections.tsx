@@ -84,7 +84,7 @@ export function AgentSection() {
     <SectionForm
       section="agent"
       title="Agent"
-      description="Investigation çalışma zamanı. Her koşu başında bu değerler dondurulur (config snapshot); koşu sürerken yapılan değişiklik o koşuyu etkilemez."
+      description="İnceleme çalışma zamanı. Her run başında bu değerler dondurulur (config snapshot); run sürerken yapılan değişiklik o run'ı etkilemez."
       aside={(v) => {
         const st = v.status as { llm_available: boolean; llm_reason: string | null; graph: string[]; backoff: string };
         return (
@@ -104,8 +104,8 @@ export function AgentSection() {
 
 // ------------------------------------------------------------------ Scheduling
 const JOB_LABEL: Record<string, string> = {
-  "health-check": "Health check (tam analiz)",
-  watch: "Watch",
+  "health-check": "Periyodik inceleme (tam analiz)",
+  watch: "Sağlık kontrolü",
   "langsmith-sync": "LangSmith senkronu",
   retention: "Retention temizliği",
 };
@@ -130,7 +130,7 @@ function JobsTable() {
                 <th>Durum</th>
                 <th>Aralık</th>
                 <th>Sonraki çalışmalar</th>
-                <th>Son koşu</th>
+                <th>Son run</th>
                 <th />
               </tr>
             </thead>
@@ -172,7 +172,7 @@ export function SchedulingSection() {
     <SectionForm
       section="scheduling"
       title="Scheduling"
-      description="Aralık (interval) tabanlı zamanlama. Kaçırılan periyotlar biriktirilmez (coalesce); bir iş çalışırken ikinci koşu başlamaz (çoklu worker'da da)."
+      description="Aralık (interval) tabanlı zamanlama. Kaçırılan periyotlar biriktirilmez (coalesce); bir iş çalışırken ikinci run başlamaz (çoklu worker'da da)."
       aside={(v) => {
         const cron = (v.status as { cron: { reason: string } }).cron;
         return <Notice tone="info">Cron ifadesi desteklenmiyor: {cron.reason}.</Notice>;
@@ -367,7 +367,7 @@ export function NotificationsSection() {
     <SectionForm
       section="notifications"
       title="Notifications"
-      description="Webhook adresleri secret olarak tutulur (Security & Governance › Secrets); burada yalnız referansı seçilir. Investigation başına en fazla bir RCA bildirimi. SIEM iletimi ve güvenlik alarmları varsayılan kapalıdır; durumları Security & Governance ekranındadır."
+      description="Webhook adresleri secret olarak tutulur (Security & Governance › Secrets); burada yalnız referansı seçilir. İnceleme başına en fazla bir RCA bildirimi. SIEM iletimi ve güvenlik alarmları varsayılan kapalıdır; durumları Security & Governance ekranındadır."
       render={render}
       aside={(v) => {
         const st = v.status as { channels: { id: string; label: string; supported: boolean; reason?: string }[]; retries: string };
@@ -437,10 +437,10 @@ function MemoryPanel() {
             </Field>
           </div>
           <div>
-            <Field label="Working memory">checkpointer (konuşma thread'i)</Field>
+            <Field label="Working memory">checkpointer (danışma thread'i)</Field>
             <Field label="Kapsam">{m.working_memory.scope}</Field>
             <Field label="Sınırlar">
-              son {m.working_memory.max_messages} mesaj · {m.working_memory.max_digests} tur özeti
+              son {m.working_memory.max_messages} mesaj · {m.working_memory.max_digests} soru özeti
             </Field>
           </div>
         </dl>
@@ -467,7 +467,7 @@ function MemoryPanel() {
           <div className="flex flex-wrap items-end gap-2">
             <div>
               <label htmlFor="thread-id" className="mb-1 block text-xs font-medium text-ink-2">
-                Thread checkpoint'lerini sil (investigation run_id veya konuşma thread_id)
+                Thread checkpoint'lerini sil (inceleme run_id veya danışma thread_id)
               </label>
               <Input id="thread-id" className="w-80 font-mono" value={thread} onChange={(e) => setThread(e.target.value.trim())} />
             </div>
@@ -491,8 +491,8 @@ function MemoryPanel() {
         onConfirm={() => del.mutate(thread, { onSuccess: () => setOpen(false) })}
       >
         <p>
-          <code className="font-mono">{thread}</code> thread'inin tüm checkpoint'leri kalıcı olarak silinir; yarıda kalan tur/koşu artık sürdürülemez.
-          Investigation kaydı ve raporu silinmez. Aktif koşunun checkpoint'leri silinemez.
+          <code className="font-mono">{thread}</code> thread'inin tüm checkpoint'leri kalıcı olarak silinir; yarıda kalan tur/run artık sürdürülemez.
+          İnceleme kaydı ve raporu silinmez. Aktif run'ın checkpoint'leri silinemez.
         </p>
         <label className="block">
           Onaylamak için thread kimliğini yazın:
@@ -504,16 +504,16 @@ function MemoryPanel() {
 }
 
 export const RETENTION_LABEL: Record<string, string> = {
-  investigations: "Investigation",
-  watch_events: "Watch olayı",
-  job_runs: "İş çalıştırma kaydı",
+  investigations: "İnceleme",
+  watch_events: "Sağlık kontrolü olayı",
+  job_runs: "İş run kaydı",
   llm_runs: "LLM Monitoring özeti",
   llm_usage: "LLM kullanım kaydı",
   auth_login_failures: "Başarısız giriş kaydı",
   checkpoint_threads_orphan: "Sahipsiz checkpoint thread'i",
   checkpoint_threads_ttl: "Süresi dolan checkpoint thread'i",
   store_items: "Store öğesi",
-  trace_links: "Sohbet turu trace eşlemesi",
+  trace_links: "Soru trace eşlemesi",
   agent_trace_runs: "Agent Trace kaydı",
 };
 
@@ -534,7 +534,7 @@ export function RetentionSection() {
     <SectionForm
       section="retention"
       title="Retention & Memory"
-      description="Saklama süreleri saatlik retention işi tarafından uygulanır. Incident'a bağlı, RCA'lı, feedback'li ya da sohbette yer alan investigation'lar silinmez. Sahibi silinmiş checkpoint'ler 1 gün sonra temizlenir; checkpoint/Store yaş TTL'leri varsayılan kapalıdır. Her silme turu audit'e özetlenir; audit kayıtları silinmez."
+      description="Saklama süreleri saatlik retention işi tarafından uygulanır. Incident'a bağlı, RCA'lı, feedback'li ya da danışmada yer alan incelemeler silinmez. Sahibi silinmiş checkpoint'ler 1 gün sonra temizlenir; checkpoint/Store yaş TTL'leri varsayılan kapalıdır. Her silme turu audit'e özetlenir; audit kayıtları silinmez."
       aside={() => <RetentionPreviewCard />}
     >
       {() => <MemoryPanel />}

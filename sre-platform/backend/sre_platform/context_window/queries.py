@@ -24,6 +24,7 @@ class NotFound(Exception):
     pass
 
 
+# Kullanıcının görebileceği LLM çağrılarını sınırlayan filtreyi üretir.
 def visible(viewer: Viewer):
     uid, admin = viewer
     if admin:
@@ -31,14 +32,17 @@ def visible(viewer: Viewer):
     return or_(C.run_kind.is_(None), C.run_kind != "chat_turn", C.user_id == uid)
 
 
+# Aralık anahtarını (24h, 7d gibi) başlangıç zamanına çevirir.
 def since_of(rng: str | None) -> datetime:
     return datetime.now(timezone.utc) - RANGES.get(rng or "24h", RANGES["24h"])
 
 
+# Zamanı ISO metnine çevirir; boşsa None döner.
 def _iso(d):
     return d.isoformat() if d else None
 
 
+# LLM çağrı kaydını liste görünümü sözlüğüne çevirir.
 def view(r: C) -> dict:
     return {"call_id": str(r.call_id), "logical_call_id": str(r.logical_call_id), "attempt_no": r.attempt_no,
             "attempt_count": r.attempt_count, "run_id": r.run_id, "run_kind": r.run_kind, "node": r.node,
@@ -49,6 +53,7 @@ def view(r: C) -> dict:
             "planned_fill": r.planned_fill, "actual_fill": r.actual_fill, "usage_source": r.usage_source}
 
 
+# Çağrının Agent Trace ve ilgili kayıtlara giden bağlantılarını üretir.
 def _links(r: C) -> dict:
     trace = None
     if r.run_id:
@@ -58,6 +63,7 @@ def _links(r: C) -> dict:
             "llm_monitoring": "/llm"}
 
 
+# Çağrının ayrıntı görünümünü, aynı mantıksal çağrının diğer denemeleriyle birlikte üretir.
 def detail_view(r: C, siblings: list[C]) -> dict:
     out = view(r)
     out.update({
@@ -76,6 +82,7 @@ def detail_view(r: C, siblings: list[C]) -> dict:
     return out
 
 
+# Seçilen aralıkta context window kullanımının özet sayılarını hesaplar.
 async def overview(s: AsyncSession, viewer: Viewer, rng: str | None = "24h") -> dict:
     conds = [C.started_at >= since_of(rng), visible(viewer)]
     row = (await s.execute(select(
@@ -98,6 +105,7 @@ async def overview(s: AsyncSession, viewer: Viewer, rng: str | None = "24h") -> 
             "errors": row[5], "usage_missing": row[6], "capacity_unknown": row[7]}
 
 
+# Filtre için kayıtlı node ve model adlarını döner.
 async def facets(s: AsyncSession, viewer: Viewer, rng: str | None = "24h") -> dict:
     conds = [C.started_at >= since_of(rng), visible(viewer)]
     nodes = [n for (n,) in await s.execute(select(C.node).where(*conds).distinct().order_by(C.node)) if n]
@@ -105,6 +113,7 @@ async def facets(s: AsyncSession, viewer: Viewer, rng: str | None = "24h") -> di
     return {"nodes": nodes, "models": models, "statuses": list(STATUSES)}
 
 
+# LLM çağrılarını filtre, sıralama ve sayfalama ile listeler.
 async def calls(s: AsyncSession, viewer: Viewer, *, rng: str | None = "24h", run_id: str | None = None,
                 node: str | None = None, model: str | None = None, status: str | None = None,
                 sort: str = "time", limit: int = 50, offset: int = 0) -> dict:
@@ -121,6 +130,7 @@ async def calls(s: AsyncSession, viewer: Viewer, *, rng: str | None = "24h", run
     return {"total": total, "items": [view(r) for r in rows], "limit": limit, "offset": offset}
 
 
+# Tek bir LLM çağrısının ayrıntısını döner.
 async def call(s: AsyncSession, call_id: str, viewer: Viewer) -> dict:
     try:
         cid = uuid.UUID(call_id)

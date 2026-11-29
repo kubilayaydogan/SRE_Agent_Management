@@ -95,26 +95,31 @@ class PlaygroundIn(BaseModel):
     apps: list[str] = Field(default_factory=list, max_length=20)
 
 
+# Agent'ın kullanıcının tenant'ında kayıtlı olduğunu doğrular ve kimliğini döner.
 def _agent(agent: str, u: User) -> str:
     if registry.get(agent, registry.tenant_of(u)) is None:
         raise HTTPException(404, "agent bulunamadı")
     return agent
 
 
+# Kullanıcının admin olup olmadığını döner.
 def _admin(u: User) -> bool:
     return obs.is_admin(u)
 
 
+# Etkili ayarlardan agent_memory bölümünü döner.
 async def _cfg(request: Request, s: AsyncSession) -> dict:
     from ...settings import service
     return (await service.effective(request.app.state.rt, s)).get("agent_memory", {})
 
 
+# Memory hatasını uygulamanın hata işleyicisine iletmek üzere yeniden yükseltir.
 def _err(e: mgr.MemoryError_):
     raise e                                     # app.py: MemoryError_ → {"error", "message", "details"} yanıtı
 
 
 # ------------------------------------------------------------------------------------------------ meta
+# Tenant'taki kayıtlı agent'ları listeler.
 @router.get("/agents")
 async def agents(u: User = Depends(perm(P.OBSERVABILITY_READ))):
     return {"tenant_id": registry.tenant_of(u),
@@ -124,6 +129,7 @@ async def agents(u: User = Depends(perm(P.OBSERVABILITY_READ))):
             "agent_builder": "mevcut değil — kullanıcı tanımlı agent'lar için kayıt arayüzü hazır (registry.register)"}
 
 
+# Agent Memory genel özetini (kayıt sayıları, olaylar, ayarlar) döner.
 @router.get("/overview")
 async def overview(request: Request, agent: str = registry.EMBEDDED_AGENT, range: str = Query("24h"),
                    u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
@@ -136,12 +142,14 @@ async def overview(request: Request, agent: str = registry.EMBEDDED_AGENT, range
     return out
 
 
+# Memory bileşenlerinin (checkpointer, store, yayıncı) sağlık durumunu döner.
 @router.get("/health")
 async def health(request: Request, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     return await obs.health(request.app.state.rt, s)
 
 
 # ------------------------------------------------------------------------------------------------ long-term
+# Memory kayıtlarını filtre, arama ve sayfalama ile listeler.
 @router.get("/records")
 async def records(request: Request, agent: str = registry.EMBEDDED_AGENT, memory_type: MemType | None = None,
                   q: str | None = Query(None, max_length=200), status: str | None = None,
@@ -153,6 +161,7 @@ async def records(request: Request, agent: str = registry.EMBEDDED_AGENT, memory
                                   admin=_admin(u))
 
 
+# Bir memory kaydının sürüm geçmişini döner.
 @router.get("/records/{mid:path}/versions")
 async def record_versions(mid: str, agent: str = registry.EMBEDDED_AGENT,
                           u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
@@ -162,6 +171,7 @@ async def record_versions(mid: str, agent: str = registry.EMBEDDED_AGENT,
         _err(e)
 
 
+# Tek bir memory kaydının ayrıntısını döner.
 @router.get("/records/{mid:path}")
 async def record(mid: str, agent: str = registry.EMBEDDED_AGENT, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                  s: AsyncSession = Depends(db)):
@@ -171,6 +181,7 @@ async def record(mid: str, agent: str = registry.EMBEDDED_AGENT, u: User = Depen
         _err(e)
 
 
+# Write policy'den geçirerek yeni memory kaydı oluşturur.
 @router.post("/records", status_code=201)
 async def create_record(body: RecordIn, request: Request, agent: str = registry.EMBEDDED_AGENT,
                         u: User = Depends(perm(P.MEMORY_WRITE)), s: AsyncSession = Depends(db)):
@@ -181,6 +192,7 @@ async def create_record(body: RecordIn, request: Request, agent: str = registry.
         _err(e)
 
 
+# Memory kaydını sürüm kontrolüyle günceller.
 @router.patch("/records/{mid:path}")
 async def patch_record(mid: str, body: RecordPatch, request: Request, agent: str = registry.EMBEDDED_AGENT,
                        u: User = Depends(perm(P.MEMORY_WRITE)), s: AsyncSession = Depends(db)):
@@ -193,6 +205,7 @@ async def patch_record(mid: str, body: RecordPatch, request: Request, agent: str
         _err(e)
 
 
+# Kayıt üzerinde arşivleme, geri yükleme, doğrulama ya da onay işlemini uygular.
 @router.post("/records/{mid:path}/{op}")
 async def record_op(mid: str, op: Literal["archive", "restore", "verify", "reject_verification", "approve", "reject"],
                     request: Request, body: DecideIn | None = None, agent: str = registry.EMBEDDED_AGENT,
@@ -211,6 +224,7 @@ async def record_op(mid: str, op: Literal["archive", "restore", "verify", "rejec
         _err(e)
 
 
+# Onay metni doğrulandıktan sonra memory kaydını siler.
 @router.post("/records-delete/{mid:path}")
 async def delete_record(mid: str, body: ConfirmIn, agent: str = registry.EMBEDDED_AGENT,
                         u: User = Depends(perm(P.MEMORY_DELETE)), s: AsyncSession = Depends(db)):
@@ -222,11 +236,13 @@ async def delete_record(mid: str, body: ConfirmIn, agent: str = registry.EMBEDDE
         _err(e)
 
 
+# Onay bekleyen memory kayıtlarını listeler.
 @router.get("/approvals")
 async def approvals(u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     return {"items": await mgr.approvals(s)}
 
 
+# Memory kayıtlarını dışa aktarır.
 @router.get("/export")
 async def export(agent: str = registry.EMBEDDED_AGENT, memory_type: MemType | None = None,
                  u: User = Depends(perm(P.MEMORY_APPROVE)), s: AsyncSession = Depends(db)):
@@ -234,6 +250,7 @@ async def export(agent: str = registry.EMBEDDED_AGENT, memory_type: MemType | No
 
 
 # ------------------------------------------------------------------------------------------------ short-term / checkpoints
+# Checkpoint'i olan thread'leri listeler.
 @router.get("/threads")
 async def threads(agent: str = registry.EMBEDDED_AGENT, q: str | None = Query(None, max_length=128),
                   kind: Literal["chat", "analysis"] | None = None, page: int = Query(1, ge=1),
@@ -244,6 +261,7 @@ async def threads(agent: str = registry.EMBEDDED_AGENT, q: str | None = Query(No
     return await obs.threads(s, user=u, admin=_admin(u), q=q, kind=kind, page=page, size=size)
 
 
+# Bir thread'in memory ayrıntısını (state, checkpoint özeti, çalıştırmalar) döner.
 @router.get("/threads/{thread_id}")
 async def thread(thread_id: str, request: Request, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                  s: AsyncSession = Depends(db)):
@@ -254,6 +272,7 @@ async def thread(thread_id: str, request: Request, u: User = Depends(perm(P.OBSE
     return out
 
 
+# Thread'in checkpoint listesini döner.
 @router.get("/threads/{thread_id}/checkpoints")
 async def thread_checkpoints(thread_id: str, request: Request, limit: int = Query(100, ge=1, le=500),
                              u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
@@ -263,6 +282,7 @@ async def thread_checkpoints(thread_id: str, request: Request, limit: int = Quer
     return out
 
 
+# Tek bir checkpoint'in maskeli içeriğini döner.
 @router.get("/threads/{thread_id}/checkpoints/{checkpoint_id}")
 async def checkpoint(thread_id: str, checkpoint_id: str, request: Request, ns: str = "",
                      u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
@@ -273,6 +293,7 @@ async def checkpoint(thread_id: str, checkpoint_id: str, request: Request, ns: s
     return out
 
 
+# İki checkpoint arasındaki state farkını döner.
 @router.get("/threads/{thread_id}/compare")
 async def compare(thread_id: str, a: str, b: str, request: Request, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                   s: AsyncSession = Depends(db)):
@@ -283,11 +304,13 @@ async def compare(thread_id: str, a: str, b: str, request: Request, u: User = De
 
 
 # ------------------------------------------------------------------------------------------------ working memory
+# Working memory'si görüntülenebilen son çalıştırmaları listeler.
 @router.get("/working")
 async def working_runs(u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     return {"items": await obs.working_runs(s, user=u, admin=_admin(u))}
 
 
+# Bir çalıştırmanın working memory görünümünü döner.
 @router.get("/working/{run_id}")
 async def working(run_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     out = await obs.working_memory(s, run_id, user=u, admin=_admin(u))
@@ -297,6 +320,7 @@ async def working(run_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s:
 
 
 # ------------------------------------------------------------------------------------------------ retrieval / events
+# Retrieval kayıtlarını filtreleyerek listeler.
 @router.get("/retrievals")
 async def retrievals(agent: str = registry.EMBEDDED_AGENT, run_id: str | None = None, origin: str | None = None,
                      range: str | None = None, page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
@@ -306,6 +330,7 @@ async def retrievals(agent: str = registry.EMBEDDED_AGENT, run_id: str | None = 
                                      size=size)
 
 
+# Bir retrieval işleminin pipeline kaydını döner.
 @router.get("/retrievals/{rid}")
 async def retrieval(rid: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     out = await obs.get_retrieval(s, rid, user=u, admin=_admin(u))
@@ -314,6 +339,7 @@ async def retrieval(rid: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: 
     return out
 
 
+# Verilen sorgu ile retrieval'ı deneme amaçlı çalıştırır; olay kaydı üretmez.
 @router.post("/playground")
 async def playground(body: PlaygroundIn, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                      s: AsyncSession = Depends(db)):
@@ -327,6 +353,7 @@ async def playground(body: PlaygroundIn, u: User = Depends(perm(P.OBSERVABILITY_
         _err(e)
 
 
+# Uygulanan ve uygulanmayan memory stratejilerini listeler.
 @router.get("/strategies")
 async def strategies(u: User = Depends(perm(P.OBSERVABILITY_READ))):
     return {"implemented": [{"id": k, "label": v} for k, v in mgr.STRATEGIES.items()],
@@ -334,6 +361,7 @@ async def strategies(u: User = Depends(perm(P.OBSERVABILITY_READ))):
             "agent_strategy": "fts_fingerprint"}
 
 
+# Memory olaylarını filtre ve sayfalama ile listeler.
 @router.get("/events")
 async def list_events(agent: str = registry.EMBEDDED_AGENT, type: list[str] | None = Query(None),
                       run_id: str | None = None, thread_id: str | None = None, memory_id: str | None = None,
@@ -345,6 +373,7 @@ async def list_events(agent: str = registry.EMBEDDED_AGENT, type: list[str] | No
                                  since=obs.since_of(range) if range else None, after_ts=None, page=page, size=size)
 
 
+# Yeni memory olaylarını SSE ile canlı stream eder.
 @router.get("/events/stream")
 async def stream_events(request: Request, agent: str = registry.EMBEDDED_AGENT,
                         last_event_id: str | None = Header(None, alias="Last-Event-ID"),
@@ -359,6 +388,7 @@ async def stream_events(request: Request, agent: str = registry.EMBEDDED_AGENT,
     except ValueError:
         start = datetime.now(timezone.utc)
 
+    # Yeni olayları periyodik sorgulayıp SSE satırları olarak gönderir.
     async def gen():
         last, idle, seq = start, 0, 0
         while True:
@@ -387,6 +417,7 @@ async def stream_events(request: Request, agent: str = registry.EMBEDDED_AGENT,
     return EventSourceResponse(gen(), ping=20, headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+# Tek bir memory olayının ayrıntısını döner.
 @router.get("/events/{eid}")
 async def get_event(eid: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     out = await obs.get_event(s, eid, user=u, admin=_admin(u))
@@ -395,6 +426,7 @@ async def get_event(eid: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: 
     return out
 
 
+# Uygulanan memory kontrollerinin özetini, son policy ihlallerini ve audit kayıtlarını döner.
 @router.get("/governance")
 async def governance(request: Request, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     """Uygulanan kontrollerin salt okunur özeti + son policy ihlalleri ve memory audit kayıtları."""

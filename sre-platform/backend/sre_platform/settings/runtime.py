@@ -33,6 +33,7 @@ log = logging.getLogger("sre.settings.runtime")
 class RunNotAllowed(Exception):
     """Policy bu tetikleyiciyle yeni koşuya izin vermiyor (agent kapalı / execution mode). Kararı taşır."""
 
+    # Mesajı, policy kararını ve neden kodunu saklar.
     def __init__(self, message: str, decision=None):
         super().__init__(message)
         self.decision = decision
@@ -57,6 +58,7 @@ class RunConfig:
     middleware: dict = field(default_factory=dict)        # Agent Middleware yapılandırma snapshot'ı (run boyunca sabit)
 
 
+# Agent yapılandırmasına etkili ayarları (pencere, bütçe, risk) uygular.
 def merged_cfg(base_cfg: dict, eff: dict) -> dict:
     cfg = copy.deepcopy(base_cfg)
     a, r = eff["agent"], eff["risk"]
@@ -71,10 +73,12 @@ def merged_cfg(base_cfg: dict, eff: dict) -> dict:
     return cfg
 
 
+# Sözlüğün kısa SHA-256 özetini üretir.
 def _hash(d: dict) -> str:
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+# Trigger için yeni çalıştırmaya policy'nin izin verdiğini doğrular.
 def check_allowed(eff: dict, trigger: str):
     """trigger: manual (sohbet / manuel investigation / resume) | scheduled (health check) | incident (watch).
     Karar merkezi policy'dedir (security/policy.py); ALLOW değilse RunNotAllowed. ALLOW kararını döndürür."""
@@ -86,11 +90,13 @@ def check_allowed(eff: dict, trigger: str):
     return d
 
 
+# Etkili ayarları kendi transaction'ında yükler.
 async def effective(rt) -> dict:
     async with transaction(rt.sm) as s:
         return await service.effective(rt, s)
 
 
+# Çalıştırma başında değişmez yapılandırmayı (ayarlar, gateway, LLM, middleware) hazırlar.
 async def run_config(rt, *, trigger: str = "manual") -> RunConfig:
     async with transaction(rt.sm) as s:
         rows = await service.load_rows(s)
@@ -140,6 +146,7 @@ async def run_config(rt, *, trigger: str = "manual") -> RunConfig:
                      llm_effective=llm_effective, trace=trace, snapshot=snapshot, effective=eff, notes=notes, middleware=mw_snap)
 
 
+# Üst bardaki model seçimini allowlist'e göre doğrular.
 async def _checked_override(s, override: str | None, allowed: frozenset[str], notes: list[str]) -> str | None:
     """Üst bardaki model seçimi de model allowlist'ine tabidir (LLM profilleriyle aynı kural). İzinli değilse seçim
     yok sayılır: görev profili / ortam modeli geçerli olur, karar nota ve audit'e yazılır."""
@@ -156,6 +163,7 @@ async def _checked_override(s, override: str | None, allowed: frozenset[str], no
     return None
 
 
+# Görev başına bu çalıştırmada geçerli modeli ve seçimin kaynağını belirler.
 def effective_models(rt, *, has_llm: bool, profiles: dict, prof_snap: dict, override: str | None,
                      llm_enabled: bool) -> dict:
     """Görev başına (chat, rca) bu koşuda geçerli model ve seçimin kaynağı. Öncelik: üst bar seçimi (override) >
@@ -182,6 +190,7 @@ def effective_models(rt, *, has_llm: bool, profiles: dict, prof_snap: dict, over
     return out
 
 
+# Bir sonraki çalıştırmada geçerli olacak modelleri döner.
 async def preview_models(rt, s: AsyncSession) -> dict:
     """Bir sonraki gömülü agent koşusunda geçerli olacak modeller (üst bar ve Settings görünümü için). Secret
     çözülmez, audit yazılmaz; yalnız kayıtlı seçim, profil durumu ve allowlist okunur."""
@@ -211,6 +220,7 @@ RUN_LLM_REASON = {"manual": "run_choice", "scheduled": "scheduled_llm_off", "wat
                   "watch-recovery": "incident_llm_off"}
 
 
+# Çalıştırmanın LLM kullanıp kullanmadığını ve kullanmadıysa nedenini özetler.
 def llm_run(rc: RunConfig, *, mode: str, requested: bool, used: bool) -> dict:
     """Koşunun analiz açıklaması (explain) için LLM kullanıp kullanmadığı ve kullanmadıysa nedeni. Sohbet turunda
     açıklama yanıt adımında (respond) üretilir: `stage: answer`."""
@@ -224,6 +234,7 @@ def llm_run(rc: RunConfig, *, mode: str, requested: bool, used: bool) -> dict:
             "reason": e.get("reason") or (RUN_LLM_REASON.get(mode, "not_requested") if not requested else "unavailable")}
 
 
+# Run kaydı için geçerli model ve seçim kaynağı listesini üretir.
 def models_view(llm_effective: dict | None, tasks=("chat",)) -> list[dict]:
     """Run kaydı (agent_runs.models) için: bu koşuda geçerli model + seçim kaynağı. LLM'siz görev listeye girmez."""
     out = []
@@ -235,6 +246,7 @@ def models_view(llm_effective: dict | None, tasks=("chat",)) -> list[dict]:
     return out
 
 
+# Görev profillerini, model seçimini ve çalıştırma bütçesini LLM istemcisine uygular.
 def apply_llm(rt, rc: RunConfig) -> None:
     """Görev profillerini ve model seçimini paylaşılan istemciye uygular (sonraki çağrılardan itibaren)."""
     # P1.6: koşu başına LLM bütçesi bu task'ın context'ine bağlanır (LLM kapalı olsa da kayıt tutarlı olsun)
@@ -252,6 +264,7 @@ def apply_llm(rt, rc: RunConfig) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ açılış
+# Açılışta seed, eski model seçimi taşıması ve restart gerektiren ayarları uygular.
 async def apply_startup(rt) -> None:
     """Bootstrap'ta: tohumlama, eski model seçimini taşıma ve 'restart' alanlarını uygulama. Koşu yokken çalışır."""
     from ..services import model_switch
@@ -269,6 +282,7 @@ async def apply_startup(rt) -> None:
     rt.settings_started = eff
 
 
+# Observability ayarlarına göre LangSmith tracing'i açar ya da kapatır.
 def _apply_tracing(rt, o: dict) -> None:
     ag = rt.agent
     core = getattr(rt.llm, "llm", None) if rt.llm is not None else None
@@ -288,6 +302,7 @@ def _apply_tracing(rt, o: dict) -> None:
 JOBS = {"health-check", "watch", "langsmith-sync", "retention"}
 
 
+# Etkili ayarlardan zamanlanmış iş tanımlarını üretir.
 def job_specs(rt, eff: dict) -> dict[str, dict]:
     sch = eff["scheduling"]
     return {
@@ -302,6 +317,7 @@ def job_specs(rt, eff: dict) -> dict[str, dict]:
     }
 
 
+# Zamanlanmış iş tablosunu etkili ayarlarla eşitler.
 async def sync_jobs(rt, s: AsyncSession, eff: dict) -> None:
     """Zamanlama tablosunu etkili ayarlara getirir. Aralık kısaldıysa bir sonraki çalışma öne çekilir;
     kapatılan iş yeni koşu başlatmaz, süren koşu (kira) durdurulmaz."""

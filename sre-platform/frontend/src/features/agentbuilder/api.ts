@@ -9,7 +9,13 @@ export const SYSTEM_AGENT_ID = "5be00000-0000-4000-8000-000000000001";
 
 export type AgentMode = "chat" | "scheduled";
 export type RunMode = AgentMode | "test";
-export type NodeType = "start" | "llm" | "mcp_tool" | "condition" | "memory_retrieval" | "structured_output" | "result";
+export type NodeType =
+  | "start" | "llm" | "mcp_tool" | "condition" | "memory_retrieval" | "structured_output" | "result"
+  // gömülü SRE Agent'ın graph node'ları
+  | "sre_plan" | "sre_collect" | "sre_analyze" | "sre_extra_evidence" | "sre_explain" | "sre_finalize"
+  | "sre_route" | "sre_investigate" | "sre_recall" | "sre_respond";
+/** Agent'ın LLM profilini kullanan node'lar (model çözümü ve node başına model seçimi). */
+export const LLM_NODE_TYPES = ["llm", "structured_output", "sre_respond"];
 export type Severity = "error" | "warning";
 
 export interface Issue {
@@ -128,6 +134,8 @@ export interface CatalogNode {
   description?: string;
   status: "available" | "unavailable";
   reason?: string;
+  /** Palet grubu: boş = temel node; analyze / chat = gömülü SRE Agent'ın graph node'ları. */
+  group?: "analyze" | "chat";
 }
 
 export interface CatalogProfile {
@@ -173,6 +181,8 @@ export interface Catalog {
   middleware: CatalogMiddleware[];
   memory_scopes: string[];
   temperature_note: string;
+  /** Collect node'unun toplayabildiği signal'lar (signal kataloğu). */
+  signals?: { key: string; required: boolean }[];
 }
 
 export interface NodeRun {
@@ -294,6 +304,8 @@ export const useAgentRuns = (p: { agent_id?: string; mode?: string; version?: st
     queryKey: abKeys.runs(p),
     queryFn: () => api.get<{ items: AgentRunRow[]; total: number }>(`/agents/runs${qs({ ...p })}`),
     placeholderData: keepPreviousData,
+    // süren run varken liste kendiliğinden yenilenir
+    refetchInterval: (q) => (q.state.data?.items.some((r) => r.status === "running") ? 5000 : false),
   });
 
 export const useSchedules = (enabled = true) =>
@@ -333,7 +345,22 @@ export const NODE_TR: Record<string, string> = {
   memory_retrieval: "Memory Retrieval",
   structured_output: "Structured Output",
   result: "Sonuç",
+  sre_plan: "Plan",
+  sre_collect: "Collect",
+  sre_analyze: "Analyze",
+  sre_extra_evidence: "Extra Evidence",
+  sre_explain: "Explain",
+  sre_finalize: "Finalize",
+  sre_route: "Route",
+  sre_investigate: "Investigate",
+  sre_recall: "Recall",
+  sre_respond: "Respond",
 };
+export const NODE_GROUPS: { key: string; title: string; hint: string }[] = [
+  { key: "core", title: "Temel node'lar", hint: "Serbest prompt, tool ve koşul adımları" },
+  { key: "analyze", title: "Analyze graph", hint: "Gömülü SRE Agent'ın analiz adımları (aynı kod); sırayla bağlanır" },
+  { key: "chat", title: "Chat graph", hint: "Gömülü SRE Agent'ın danışma adımları (aynı kod)" },
+];
 export const OPERATOR_TR: Record<string, string> = {
   eq: "eşittir",
   neq: "eşit değildir",

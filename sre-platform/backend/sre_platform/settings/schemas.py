@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 SECRET_REF_RE = re.compile(r"^(env:[A-Z][A-Z0-9_]{1,63}|secret:[a-z0-9][a-z0-9_.-]{0,63})$")
 
 
+# Ayar alanı için metadata (ortam değişkeni, uygulanma zamanı, yardım, birim) üretir.
 def _meta(env: str | None = None, apply: str = "next_run", help: str = "", unit: str | None = None) -> dict:
     return {"env": env, "apply": apply, "help": help, "unit": unit}
 
@@ -36,11 +37,12 @@ class GeneralSettings(_Section):
     display_name: str = Field("airlab SRE", min_length=1, max_length=48,
                               json_schema_extra=_meta(help="Menü ve sekme başlığında görünen platform adı"))
     timezone: str = Field("Europe/Istanbul", json_schema_extra=_meta(
-        help="Arayüzdeki zaman gösterimi için IANA timezone. 'browser' = tarayıcının yerel saati. Kayıtlar UTC tutulur"))
+        help="Arayüzdeki zaman gösterimi için IANA timezone. 'browser' = tarayıcının yerel saati"))
     language: Literal["tr"] = Field("tr", json_schema_extra=_meta(
         help="Arayüz dili. Şu an yalnız Türkçe arayüz var; teknik terimler İngilizce kalır"))
     date_format: Literal[DATE_FORMATS] = Field("dd.MM.yyyy HH:mm", json_schema_extra=_meta(help="Tarih/saat biçimi"))
 
+    # Timezone değerinin geçerli bir IANA adı olduğunu doğrular.
     @field_validator("timezone")
     @classmethod
     def _tz(cls, v: str) -> str:
@@ -54,9 +56,9 @@ class AgentSettings(_Section):
     enabled: bool = Field(True, json_schema_extra=_meta(
         help="Kapalıyken YENİ investigation başlatılmaz (manuel, zamanlanmış, watch). Süren koşular durdurulmaz"))
     execution_mode: Literal["manual", "scheduled", "hybrid"] = Field("hybrid", json_schema_extra=_meta(
-        help="manual: yalnız kullanıcı başlatır · scheduled: yalnız zamanlanmış health check ve watch · hybrid: ikisi"))
+        help="manual: yalnız kullanıcı başlatır · scheduled: yalnız periyodik inceleme ve watch · hybrid: ikisi"))
     incident_triggered: bool = Field(True, json_schema_extra=_meta(
-        help="Watch bir koşul açtığında otomatik investigation çalıştır (incident yine açılır)"))
+        help="Sağlık kontrolü bir koşul açtığında otomatik inceleme çalıştır (incident yine açılır)"))
     analysis_window_minutes: int = Field(15, ge=5, le=180, json_schema_extra=_meta(
         help="Soruda süre belirtilmediğinde analiz penceresi", unit="dk"))
     baseline_minutes: int = Field(15, ge=5, le=180, json_schema_extra=_meta(
@@ -86,14 +88,15 @@ class AgentSettings(_Section):
     llm_max_tokens_per_run: int = Field(400_000, ge=10_000, le=4_000_000, json_schema_extra=_meta(
         help="Koşu başına LLM token (girdi + çıktı) sınırı; çağrıdan önce denetlenir", unit="token"))
     scheduled_llm: bool = Field(True, json_schema_extra=_meta(
-        env="SRE_HEALTH_CHECK_LLM", help="Zamanlanmış health check'te de LLM açıklaması yazılsın"))
+        env="SRE_HEALTH_CHECK_LLM", help="Periyodik incelemede de LLM açıklaması yazılsın"))
     incident_llm: bool = Field(True, json_schema_extra=_meta(
-        help="Watch incident investigation'ında LLM açıklaması yazılsın"))
+        help="Sağlık kontrolü incelemesinde LLM açıklaması yazılsın"))
     watch_confirm_windows: int = Field(3, ge=1, le=10, json_schema_extra=_meta(
         apply="restart", help="Incident açmak için art arda gereken ihlal penceresi (1 dk)"))
     watch_cooldown_minutes: int = Field(10, ge=0, le=240, json_schema_extra=_meta(
         apply="restart", help="Kapanan watch koşulunun yeniden açılmadan önce beklediği süre (dedup)", unit="dk"))
 
+    # Analiz penceresinin azami pencereyi aşmadığını doğrular.
     @model_validator(mode="after")
     def _windows(self):
         if self.analysis_window_minutes > self.max_window_minutes:
@@ -104,15 +107,15 @@ class AgentSettings(_Section):
 # ------------------------------------------------------------------------------------------------ scheduling
 class SchedulingSettings(_Section):
     health_check_enabled: bool = Field(True, json_schema_extra=_meta(
-        env="SRE_HEALTH_CHECK_MINUTES", apply="next_tick", help="Zamanlanmış health check (tam analiz)"))
+        env="SRE_HEALTH_CHECK_MINUTES", apply="next_tick", help="Periyodik inceleme (tam analiz)"))
     health_check_interval_minutes: int = Field(15, ge=5, le=1440, json_schema_extra=_meta(
-        env="SRE_HEALTH_CHECK_MINUTES", apply="next_tick", help="Health check aralığı", unit="dk"))
+        env="SRE_HEALTH_CHECK_MINUTES", apply="next_tick", help="Periyodik inceleme aralığı", unit="dk"))
     health_check_window_minutes: int = Field(15, ge=5, le=180, json_schema_extra=_meta(
-        env="SRE_HEALTH_CHECK_WINDOW_MINUTES", apply="next_tick", help="Her health check'in analiz penceresi", unit="dk"))
+        env="SRE_HEALTH_CHECK_WINDOW_MINUTES", apply="next_tick", help="Her periyodik incelemenin analiz penceresi", unit="dk"))
     watch_enabled: bool = Field(True, json_schema_extra=_meta(
-        env="SRE_WATCH_ENABLED", apply="next_tick", help="Watch durum makinesi (1 dk pencereler, incident açar)"))
+        env="SRE_WATCH_ENABLED", apply="next_tick", help="Sağlık kontrolü (1 dk pencereler; eşik aşılınca incident açar)"))
     watch_poll_seconds: int = Field(60, ge=30, le=600, json_schema_extra=_meta(
-        apply="next_tick", help="Watch kontrol aralığı", unit="sn"))
+        apply="next_tick", help="Sağlık kontrolü aralığı", unit="sn"))
     langsmith_sync_enabled: bool = Field(True, json_schema_extra=_meta(
         env="SRE_LANGSMITH_SYNC_MINUTES", apply="next_tick", help="LangSmith → LLM Monitoring özet senkronu"))
     langsmith_sync_minutes: int = Field(5, ge=1, le=120, json_schema_extra=_meta(
@@ -139,6 +142,7 @@ class RiskSettings(_Section):
         help="Missing-data politikası: ölçülebilen ağırlık bu oranın altındaysa risk score hesaplanmaz (null), "
              "0 kabul EDİLMEZ"))
 
+    # Risk ağırlıklarının bileşenlerini ve değer aralığını doğrular.
     @field_validator("weights")
     @classmethod
     def _w(cls, v: dict[str, float]) -> dict[str, float]:
@@ -150,6 +154,7 @@ class RiskSettings(_Section):
             raise ValueError(f"ağırlıkların toplamı 1.00 olmalı (şu an {sum(v.values()):.3f})")
         return {k: round(float(v[k]), 6) for k in RISK_COMPONENTS}
 
+    # Risk eşik (ramp) çiftlerinin signal'larını ve sırasını doğrular.
     @field_validator("ramps")
     @classmethod
     def _r(cls, v: dict[str, list[float]]) -> dict[str, list[float]]:
@@ -163,6 +168,7 @@ class RiskSettings(_Section):
                 raise ValueError(f"{k}: {lo_b} ≤ değer_sıfır < değer_bir ≤ {hi_b} olmalı")
         return {k: [float(x) for x in v[k]] for k in RAMPS}
 
+    # Risk bantlarının low < medium < high sırasında olduğunu doğrular.
     @field_validator("bands")
     @classmethod
     def _b(cls, v: dict[str, float]) -> dict[str, float]:
@@ -229,6 +235,7 @@ class NotificationSettings(_Section):
     alert_policy_denied: int = Field(5, ge=1, le=10000, json_schema_extra=_meta(
         apply="next_tick", help="Policy reddi threshold'u (tool / koşu / dış bağlantı / model / LLM bütçesi)"))
 
+    # Secret referansının biçimini doğrular.
     @field_validator("slack_webhook_ref", "siem_url_ref", "siem_signing_ref")
     @classmethod
     def _ref(cls, v):
@@ -236,6 +243,7 @@ class NotificationSettings(_Section):
             raise ValueError("secret referansı env:AD veya secret:ad biçiminde olmalı")
         return v
 
+    # Açık olan bildirim kanalı için secret referansı verildiğini doğrular.
     @model_validator(mode="after")
     def _need_ref(self):
         if self.slack_enabled and not self.slack_webhook_ref:
@@ -251,7 +259,7 @@ class RetentionSettings(_Section):
         env="SRE_RETENTION_DAYS", apply="next_tick",
         help="Analiz raporu + evidence (incident'a bağlı, RCA'lı, feedback'li veya sohbette olanlar saklanır)", unit="gün"))
     watch_events_days: int = Field(180, ge=7, le=3650, json_schema_extra=_meta(
-        env="SRE_RETENTION_DAYS", apply="next_tick", help="Watch olay günlüğü", unit="gün"))
+        env="SRE_RETENTION_DAYS", apply="next_tick", help="Sağlık kontrolü olay günlüğü", unit="gün"))
     llm_runs_days: int = Field(180, ge=7, le=3650, json_schema_extra=_meta(
         env="SRE_RETENTION_DAYS", apply="next_tick", help="LLM Monitoring özetleri", unit="gün"))
     job_runs_days: int = Field(30, ge=7, le=3650, json_schema_extra=_meta(
@@ -267,6 +275,7 @@ class RetentionSettings(_Section):
         apply="next_tick", help="Bu süredir güncellenmeyen Store öğelerini sil. 0 = kapalı; açılırsa en az 7. "
                                 "Süresi dolmuş (expires_at) öğeler her zaman silinir", unit="gün"))
 
+    # Saklama süresinin 0 ya da en az 7 gün olduğunu doğrular.
     @field_validator("checkpoints_days", "store_days")
     @classmethod
     def _zero_or_week(cls, v):
@@ -370,10 +379,10 @@ LABELS = {
     "query_timeout_s": "Query Timeout", "query_retries": "Query retry", "llm_enabled": "LLM kullan",
     "llm_max_calls_per_run": "Koşu başına LLM çağrısı", "llm_max_tokens_per_run": "Koşu başına LLM token",
     "scheduled_llm": "Zamanlanmış koşularda LLM", "incident_llm": "Incident koşularında LLM",
-    "watch_confirm_windows": "Watch onay penceresi", "watch_cooldown_minutes": "Watch cooldown",
-    "health_check_enabled": "Health check", "health_check_interval_minutes": "Health check aralığı",
-    "health_check_window_minutes": "Health check penceresi", "watch_enabled": "Watch",
-    "watch_poll_seconds": "Watch aralığı", "langsmith_sync_enabled": "LangSmith senkronu",
+    "watch_confirm_windows": "Sağlık kontrolü onay penceresi", "watch_cooldown_minutes": "Sağlık kontrolü cooldown",
+    "health_check_enabled": "Periyodik inceleme", "health_check_interval_minutes": "Periyodik inceleme aralığı",
+    "health_check_window_minutes": "Periyodik inceleme penceresi", "watch_enabled": "Sağlık kontrolü",
+    "watch_poll_seconds": "Sağlık kontrolü aralığı", "langsmith_sync_enabled": "LangSmith senkronu",
     "langsmith_sync_minutes": "Senkron aralığı", "weights": "Bileşen ağırlıkları", "ramps": "Normalizasyon aralıkları",
     "bands": "Risk bantları", "min_score_coverage": "Minimum coverage", "chat_profile": "Chat profili",
     "rca_profile": "RCA profili", "model_override": "Model seçimi (üst bar)", "langsmith_enabled": "LangSmith tracing",
@@ -384,7 +393,7 @@ LABELS = {
     "alert_window_minutes": "Alarm penceresi", "alert_login_failures": "Threshold: başarısız giriş",
     "alert_authz_denied": "Threshold: yetki reddi", "alert_apikey_rejected": "Threshold: API anahtarı reddi",
     "alert_policy_denied": "Threshold: policy reddi",
-    "investigations_days": "Investigation kayıtları", "watch_events_days": "Watch olayları",
+    "investigations_days": "İnceleme kayıtları", "watch_events_days": "Sağlık kontrolü olayları",
     "llm_runs_days": "LLM Monitoring özetleri", "job_runs_days": "İş geçmişi",
     "orphan_checkpoints_cleanup": "Sahipsiz checkpoint temizliği", "checkpoints_days": "Checkpoint TTL",
     "store_days": "Store TTL",
@@ -408,6 +417,7 @@ LABELS = {
 }
 
 
+# JSON schema özelliğini arayüz alan türüne çevirir.
 def _kind(p: dict) -> tuple[str, list | None]:
     """JSON schema özelliği → arayüz alan türü (+ seçenekler)."""
     opts = p.get("enum") or ([p["const"]] if "const" in p else None)
@@ -417,6 +427,7 @@ def _kind(p: dict) -> tuple[str, list | None]:
     return {"boolean": "bool", "integer": "int", "number": "float", "object": "object"}.get(typ, "string"), None
 
 
+# Bölümün alanları için arayüz metadata'sını (tür, sınırlar, yardım) üretir.
 def field_meta(section: str) -> dict[str, dict[str, Any]]:
     model = SECTIONS[section]
     props = model.model_json_schema()["properties"]
@@ -464,6 +475,7 @@ class ConnectorIn(BaseModel):
     analysis_source: bool = False
     allowed_tools: list[str] = Field(default_factory=list, max_length=200)
 
+    # Secret referansının biçimini doğrular.
     @field_validator("secret_ref")
     @classmethod
     def _ref(cls, v):
@@ -471,6 +483,7 @@ class ConnectorIn(BaseModel):
             raise ValueError("secret referansı env:AD veya secret:ad biçiminde olmalı")
         return v
 
+    # Connector'ın kimlik doğrulama ve analiz kaynağı kurallarını doğrular.
     @model_validator(mode="after")
     def _rules(self):
         if self.auth_type == "bearer" and not self.secret_ref:
@@ -510,6 +523,7 @@ class LlmProfileIn(BaseModel):
     monthly_budget_usd: float | None = Field(None, gt=0, le=100000)
     enabled: bool = True
 
+    # Provider'ın bilinen ve desteklenen bir provider olduğunu doğrular.
     @field_validator("provider")
     @classmethod
     def _prov(cls, v):
@@ -519,6 +533,7 @@ class LlmProfileIn(BaseModel):
             raise ValueError(f"{LLM_PROVIDERS[v]['label']} için bu deployment'ta doğrulanmış adapter yok")
         return v
 
+    # Secret referansının biçimini doğrular.
     @field_validator("secret_ref")
     @classmethod
     def _ref(cls, v):

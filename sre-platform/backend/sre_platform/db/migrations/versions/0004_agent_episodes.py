@@ -24,6 +24,7 @@ _DOC = ("coalesce(summary, '') || ' ' || coalesce(hypothesis, '') || ' ' || coal
 _ARR = sa.text("'{}'")
 
 
+# Episodic memory için agent_episodes tablosunu oluşturur.
 def upgrade() -> None:
     op.create_table(
         'agent_episodes',
@@ -62,5 +63,6 @@ def upgrade() -> None:
     op.create_index('ix_episodes_tsv', 'agent_episodes', ['tsv'], schema='sre', postgresql_using='gin')
 
 
+# agent_episodes tablosunu kaldırır.
 def downgrade() -> None:
     op.drop_table('agent_episodes', schema='sre')

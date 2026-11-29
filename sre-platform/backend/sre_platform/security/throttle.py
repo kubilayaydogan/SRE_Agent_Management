@@ -17,10 +17,12 @@ from ..db.models import AuditEvent, AuthLoginFailure
 MAX_FAILS, WINDOW_S = 5, 300
 
 
+# Kullanıcı adı ve IP'den login throttle anahtarını üretir.
 def key_for(username: str, ip: str | None) -> str:
     return f"{username.strip().lower()[:128]}|{ip or '-'}"
 
 
+# Anahtarın pencere içindeki başarısız giriş sınırını aşıp aşmadığını döner.
 async def login_throttled(s: AsyncSession, key: str, *, max_fails: int = MAX_FAILS, window_s: int = WINDOW_S) -> bool:
     since = datetime.now(timezone.utc) - timedelta(seconds=window_s)
     n = await s.scalar(select(func.count()).select_from(AuthLoginFailure)
@@ -28,6 +30,7 @@ async def login_throttled(s: AsyncSession, key: str, *, max_fails: int = MAX_FAI
     return (n or 0) >= max_fails
 
 
+# Başarısız giriş denemesini ayrı transaction'da kaydeder.
 async def login_failed(sm, key: str) -> None:
     """Ayrı transaction: başarısız isteğin 401 cevabı transaction'ı geri alsa da sayaç kalır."""
     async with sm() as s:
@@ -38,10 +41,12 @@ async def login_failed(sm, key: str) -> None:
                 AuthLoginFailure.ts < datetime.now(timezone.utc) - timedelta(days=1)))
 
 
+# Başarılı girişte anahtarın başarısız deneme kayıtlarını siler.
 async def login_succeeded(s: AsyncSession, key: str) -> None:
     await s.execute(delete(AuthLoginFailure).where(AuthLoginFailure.key == key))
 
 
+# Kullanıcının son 60 saniyede başlattığı çalıştırma sayısını döner.
 async def runs_last_minute(s: AsyncSession, username: str) -> int:
     since = datetime.now(timezone.utc) - timedelta(seconds=60)
     return int(await s.scalar(select(func.count()).select_from(AuditEvent).where(

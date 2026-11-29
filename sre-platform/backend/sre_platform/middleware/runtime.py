@@ -28,6 +28,7 @@ BATCH = 300
 _COLS = {c.key for c in MiddlewareExecution.__table__.columns}
 
 
+# Yürütme olayını tablo satırına çevirir.
 def _row(ev: dict) -> dict:
     r = {k: v for k, v in ev.items() if k in _COLS}
     r["id"] = uuid.UUID(ev["execution_id"])
@@ -42,6 +43,7 @@ def _row(ev: dict) -> dict:
 
 
 class MwSession:
+    # Çalıştırma bağlamını, kuyruğu ve yazma görevini başlatır.
     def __init__(self, rt, run: mw.RunMw, graph: str, token):
         self.rt, self.run, self.graph, self._token = rt, run, graph, token
         self.q: queue.SimpleQueue = queue.SimpleQueue()
@@ -50,6 +52,7 @@ class MwSession:
         self._stop = asyncio.Event()
         self._task = asyncio.get_running_loop().create_task(self._pump(), name=f"middleware-{run.run_id}")
 
+    # Durdurulana kadar kuyruğu periyodik olarak boşaltır.
     async def _pump(self) -> None:
         while not self._stop.is_set():
             try:
@@ -58,6 +61,7 @@ class MwSession:
                 pass
             await self.flush()
 
+    # Kuyruktaki yürütme kayıtlarını toplu olarak veritabanına yazar.
     async def flush(self) -> None:
         while True:
             rows = []
@@ -80,6 +84,7 @@ class MwSession:
                 self.write_lost += len(rows)
                 log.warning("middleware execution kaydı yazılamadı (%s kayıt): %s", len(rows), type(e).__name__)
 
+    # after_agent hook'larını çalıştırır, kayıtları yazar ve bağlamı kapatır.
     async def finish(self, status: str, error: str | None = None) -> None:
         try:
             mw.agent_end(self.run, graph=self.graph, status=status, error=error)
@@ -102,6 +107,7 @@ class MwSession:
             self._token = None
 
 
+# Çalıştırmayı middleware bağlamına alır ve before_agent hook'larını çalıştırır.
 async def start(rt, rc, *, run_id: str, kind: str, graph: str, thread_id: str | None = None,
                 trace_id: str | None = None, user_id: str | None = None) -> MwSession:
     """Run'ı middleware bağlamına alır ve before_agent'ı çalıştırır. Hata olsa bile run varsayılan (kod) yapılandırma

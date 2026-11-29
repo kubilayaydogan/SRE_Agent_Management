@@ -40,10 +40,12 @@ class AgentRuntime:
     settings_started: dict | None = None              # süreç açılışındaki etkili ayarlar ("restart gerekli" tespiti)
     _closers: list = field(default_factory=list)
 
+    # LLM bağlantısının tanımlı olup olmadığını döner.
     @property
     def llm_enabled(self) -> bool:
         return self.llm is not None
 
+    # Runtime'ın açtığı kaynakları ters sırayla kapatır.
     async def close(self) -> None:
         for c in reversed(self._closers):
             try:
@@ -55,10 +57,12 @@ class AgentRuntime:
         self._closers.clear()
 
 
+# Agent ayarlarından MCP gateway üreten fonksiyonu döner.
 def default_gateway_factory(agent: Settings) -> Callable[..., object]:
     from airlab_agent.mcp_gateway import McpGateway
     b = agent.cfg["budgets"]
 
+    # Bütçe ayarlarıyla yeni bir MCP gateway oluşturur.
     def make(on_event=None):
         return McpGateway(agent.mcp_url, agent.dt_token, timeout_s=b["query_timeout_seconds"], retries=b["query_retries"],
                           max_queries=b["max_queries_per_run"], on_event=on_event)
@@ -66,6 +70,7 @@ def default_gateway_factory(agent: Settings) -> Callable[..., object]:
     return make
 
 
+# LLM açıksa Claude bağlantısını (tracing ile) kurar; değilse None döner.
 def default_llm(agent: Settings) -> LlmPort | None:
     if not agent.llm_enabled:
         return None
@@ -78,6 +83,7 @@ def default_llm(agent: Settings) -> LlmPort | None:
         return None
 
 
+# DB engine, checkpointer, store, LLM, memory ve kayıt yazıcılarıyla runtime'ı kurar.
 async def create_runtime(ps: PlatformSettings, *, agent: Settings | None = None, gateway_factory=None,
                          llm: LlmPort | None | bool = True, application_name: str = "sre-backend") -> AgentRuntime:
     """`llm=True` → ortamdan Claude; `None/False` → LLM yok (deterministik); nesne → verilen bağlantı (test)."""
@@ -121,6 +127,7 @@ async def create_runtime(ps: PlatformSettings, *, agent: Settings | None = None,
     await rt.mem_events.start()
     mem_events.install(rt.mem_events)
 
+    # Memory event yayıncısını durdurur.
     async def _stop_events():
         await rt.mem_events.stop()
         if mem_events.publisher() is rt.mem_events:
@@ -130,6 +137,7 @@ async def create_runtime(ps: PlatformSettings, *, agent: Settings | None = None,
     from ..context_window import writer as cw_writer
     rt.cw_writer = await cw_writer.install(rt.sm, core)
 
+    # Context window yazıcısını kaldırır.
     async def _stop_cw():
         await cw_writer.uninstall(rt.cw_writer)
     rt._closers.append(_stop_cw)
@@ -137,11 +145,13 @@ async def create_runtime(ps: PlatformSettings, *, agent: Settings | None = None,
     from ..guardrails import runtime as g_rt
     rt.gr_writer = await g_rt.install(rt.sm)
 
+    # Guardrail yazıcısını kaldırır.
     async def _stop_gr():
         await g_rt.uninstall(rt.gr_writer)
     rt._closers.append(_stop_gr)
     return rt
 
 
+# Gateway üreticisine olay dinleyicisini bağlar.
 def partial_gateway(factory, on_event):
     return partial(factory, on_event=on_event)

@@ -89,7 +89,7 @@ describe("McpCallsPage", () => {
     expect(within(dlg).getByText('DQL syntax error near "…"')).toBeInTheDocument();
     expect(within(dlg).getByText("incelenen zaman aralığı")).toBeInTheDocument();
     expect(within(dlg).getByText('fetch logs, from:"…", to:"…" | limit 50')).toBeInTheDocument();
-    expect(within(dlg).getByRole("link", { name: /Investigation'ı aç/ })).toHaveAttribute("href", "/investigations/i1?tab=tools");
+    expect(within(dlg).getByRole("link", { name: /İncelemeyi aç/ })).toHaveAttribute("href", "/investigations/i1?tab=tools");
     expect(within(dlg).getByRole("link", { name: /LangSmith span/ })).toHaveAttribute("href", "https://ls.test/r/c2");
     expect(within(dlg).getByText("Denemeler (1)")).toBeInTheDocument();
   });

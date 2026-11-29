@@ -21,10 +21,12 @@ from .core.logging import setup_logging
 log = logging.getLogger("sre.cli")
 
 
+# Windows'ta psycopg ile uyumlu event loop sınıfını döner.
 def _loop_factory():
     return asyncio.SelectorEventLoop if sys.platform == "win32" else None
 
 
+# Migration'ları çalıştırır; istenirse downgrade ya da seed yapar.
 def cmd_migrate(a) -> int:
     from .db import migrate
     ps = load_platform_settings()
@@ -44,6 +46,7 @@ def cmd_migrate(a) -> int:
     return 0
 
 
+# API sunucusunu uvicorn ile başlatır.
 def cmd_serve(a) -> int:
     import uvicorn
 
@@ -53,11 +56,13 @@ def cmd_serve(a) -> int:
     return 0
 
 
+# Worker sürecini başlatır.
 def cmd_worker(a) -> int:
     from .worker import main as worker_main
     return asyncio.run(worker_main(load_platform_settings(), once=a.once), loop_factory=_loop_factory())
 
 
+# Ortam değişkenindeki parolayla yeni kullanıcı oluşturur.
 def cmd_create_user(a) -> int:
     from .db.models import Role
     from .db.session import make_engine, make_sessionmaker, transaction
@@ -68,6 +73,7 @@ def cmd_create_user(a) -> int:
         return 2
     ps = load_platform_settings()
 
+    # Kullanıcıyı veritabanına yazar ve kimliğini döner.
     async def go():
         eng = make_engine(ps, "sre-cli")
         try:
@@ -80,6 +86,7 @@ def cmd_create_user(a) -> int:
     return 0
 
 
+# Dizindeki eski raporları veritabanına içe aktarır.
 def cmd_import(a) -> int:
     from .seed import import_reports
     n = asyncio.run(import_reports(load_platform_settings(), a.dir), loop_factory=_loop_factory())
@@ -87,6 +94,7 @@ def cmd_import(a) -> int:
     return 0
 
 
+# Komut satırı argümanlarını ayrıştırır ve ilgili komutu çalıştırır.
 def main(argv: list[str] | None = None) -> int:
     setup_logging(os.getenv("SRE_LOG_LEVEL", "INFO"))
     p = argparse.ArgumentParser(prog="sre-platform")

@@ -42,6 +42,7 @@ SQL = {
 }
 
 
+# Sayısal değeri JSON'a uygun float ya da int'e çevirir.
 def _num(v):
     if v is None:
         return None
@@ -49,6 +50,7 @@ def _num(v):
     return int(f) if f.is_integer() and abs(f) < 1e15 else round(f, 6)
 
 
+# Veritabanı değerini JSON'a yazılabilir biçime çevirir.
 def _val(v):
     if v is None or isinstance(v, (str, bool)):
         return v
@@ -59,10 +61,12 @@ def _val(v):
     return _num(v)
 
 
+# Sorgu sonucunu sözlük listesine çevirir.
 def _rows(res) -> list[dict[str, Any]]:
     return [{k: _val(v) for k, v in m.items()} for m in res.mappings().all()]
 
 
+# Trace'leri trigger'a göre gruplayıp özetler.
 def _by_trigger(traces: list[dict]) -> list[dict]:
     groups: dict[str, list[dict]] = {}
     for t in traces:
@@ -76,6 +80,7 @@ def _by_trigger(traces: list[dict]) -> list[dict]:
     return sorted(out, key=lambda x: -x["cost_usd"])
 
 
+# Seçilen aralık için LLM kullanım özetini (çağrı, token, süre, maliyet) hesaplar.
 async def summary(s, range_: str, now: datetime | None = None) -> dict[str, Any]:
     span, bucket = RANGES[range_]
     end = now or datetime.now(timezone.utc)

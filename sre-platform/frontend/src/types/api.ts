@@ -346,7 +346,7 @@ export interface InvestigationDetail extends Investigation {
   explanation: string | null;
   explanation_source: string | null;
   report: Report | null;
-  /** Koşu başında dondurulan Settings (secret içermez). Settings modülünden önceki kayıtlarda yok. */
+  /** Run başında dondurulan Settings (secret içermez). Settings modülünden önceki kayıtlarda yok. */
   config_snapshot?: ConfigSnapshot | null;
 }
 
@@ -601,6 +601,17 @@ export interface SystemInfo {
   langsmith_tracing: boolean;
   limits: Record<string, number>;
   active_runs: number;
+  /** Son LLM çağrısının sonucu; LLM kapalıysa ya da son 24 saatte çağrı yoksa null. */
+  llm_health?: {
+    ok: boolean;
+    at: string | null;
+    since?: string | null;
+    failed_calls?: number;
+    error_code?: string | null;
+    http_status?: number | null;
+    message?: string | null;
+    model?: string | null;
+  } | null;
 }
 
 // ---------------------------------------------------------------- SSE
@@ -734,9 +745,34 @@ export interface TraceRunRow {
   recorded: boolean;
   problems: number;
   truncated_count: number;
+  /** Okunabilir başlık: danışma turunda soru, analizde investigation başlığı (maskeli). */
+  title?: string | null;
+  /** Bu run'ın içinde çalışan alt run'lar (danışma turunun analizi); listede ayrı satır olmazlar. */
+  child_count?: number;
+  child_run_ids?: string[];
   agent_id?: string | null;
   agent_version?: string | null;
   agent_mode?: string | null;
+  /** Özel agent run'ında agent'ın adı (gömülü agent'ta boş). */
+  agent_name?: string | null;
+  /** Aynı danışmadaki (conversation) üst düzey run sayısı; listede oturum tek satırdır (ilk tur). */
+  session_count?: number;
+  /** Oturumdaki son run'ın başlangıcı. */
+  session_last_at?: string | null;
+  /** Çalıştırmanın ait olduğu danışma (Danışma ID bundan üretilir); danışma dışı run'larda boş. */
+  conversation_id?: string | null;
+}
+
+/** Aynı danışmadaki bir tur (detay sayfasındaki oturum şeridi). */
+export interface TraceSessionRun {
+  trace_id: string;
+  run_id: string;
+  kind: TraceKind;
+  trigger: string | null;
+  status: string;
+  started_at: string;
+  duration_ms: number | null;
+  title: string | null;
 }
 
 export interface TraceRun {
@@ -762,6 +798,18 @@ export interface TraceRun {
   lost_events?: number;
   error?: string | null;
   capture: TraceCapture;
+  title?: string | null;
+  agent_id?: string | null;
+  agent_version?: string | null;
+  agent_mode?: string | null;
+  agent_name?: string | null;
+  /** Özel agent: node kimliği → tasarımdaki etiket ve tür. */
+  nodes?: Record<string, { label?: string | null; type?: string | null }>;
+}
+
+/** Alt run: olayları üst run'ın akışına yerleştirilir. */
+export interface TraceChildRun extends TraceRun {
+  events?: TraceEventMeta[];
 }
 
 export interface TraceEventMeta {
@@ -790,9 +838,11 @@ export interface TraceEventFull extends Omit<TraceEventMeta, "summary"> {
 export interface TraceDetail {
   run: TraceRun;
   events: TraceEventMeta[];
-  children: TraceRun[];
+  children: TraceChildRun[];
   parent: TraceRun | null;
   langsmith_url: string | null;
+  /** Aynı danışmadaki tüm turlar, başlangıç sırasıyla (bu run dahil). */
+  session?: TraceSessionRun[];
 }
 
 export interface Snapshot {

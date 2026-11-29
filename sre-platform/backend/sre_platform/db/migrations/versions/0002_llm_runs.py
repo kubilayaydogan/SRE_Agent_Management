@@ -13,6 +13,7 @@ branch_labels = None
 depends_on = None
 
 
+# LLM çalıştırma kayıtları için tablo ve kolonları ekler.
 def upgrade() -> None:
     op.create_table('llm_runs',
     sa.Column('id', sa.UUID(), nullable=False),
@@ -40,6 +41,7 @@ def upgrade() -> None:
     op.create_index('ix_llm_runs_trace', 'llm_runs', ['trace_id'], unique=False, schema='sre')
 
 
+# LLM çalıştırma kayıtlarıyla ilgili değişiklikleri geri alır.
 def downgrade() -> None:
     op.drop_index('ix_llm_runs_trace', table_name='llm_runs', schema='sre')
     op.drop_index('ix_llm_runs_kind_start', table_name='llm_runs', schema='sre')

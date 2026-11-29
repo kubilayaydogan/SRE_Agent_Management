@@ -7,6 +7,7 @@ import { Button, Input, Label, Select, Textarea } from "@/components/ui/primitiv
 import { cn } from "@/lib/utils";
 import { NO_VALUE_OPS, NODE_TR, OPERATOR_TR, type AgentMode, type Catalog, type Definition, type Issue, type ResolvedModel, type WfNode } from "./api";
 import { availableVars, NODE_GUIDE } from "./guide";
+import { isSreNode, SreNodeSettings } from "./SrePanels";
 
 /** Kullanılabilir değişkenler: tıklayınca alana eklenir. Yalnız bu node'a BAĞLI önceki adımların çıktıları listelenir. */
 export function VarChips({ def, nodeId, onPick, raw, disabled }: { def: Definition; nodeId: string; onPick: (v: string) => void; raw?: boolean; disabled?: boolean }) {
@@ -82,7 +83,7 @@ function GuideCard({ n, readOnly, onAddAfter, hasNext }: { n: WfNode; readOnly: 
 }
 
 // ---------------------------------------------------------------- küçük yardımcılar
-function Row({ label, hint, issue, children, htmlFor }: { label: ReactNode; hint?: ReactNode; issue?: Issue[]; children: ReactNode; htmlFor?: string }) {
+export function Row({ label, hint, issue, children, htmlFor }: { label: ReactNode; hint?: ReactNode; issue?: Issue[]; children: ReactNode; htmlFor?: string }) {
   return (
     <div className="mb-3">
       <Label htmlFor={htmlFor}>{label}</Label>
@@ -135,7 +136,7 @@ export function JsonField({ value, onChange, id, disabled, rows = 6 }: { value: 
   );
 }
 
-function ModelOverride({ n, cat, set, issues, resolved, readOnly }: { n: WfNode; cat: Catalog; set: (k: string, v: unknown) => void; issues: Issue[]; resolved: ResolvedModel | null; readOnly: boolean }) {
+export function ModelOverride({ n, cat, set, issues, resolved, readOnly }: { n: WfNode; cat: Catalog; set: (k: string, v: unknown) => void; issues: Issue[]; resolved: ResolvedModel | null; readOnly: boolean }) {
   const c = n.config;
   const pid = (c.llm_profile_id as string) ?? "";
   const prof = cat.llm_profiles.find((p) => p.id === (pid || resolved?.profile_id));
@@ -212,7 +213,7 @@ export function NodeSettings({ node: n, def, cat, issues, resolved, readOnly, on
     const cur = ((c[k] as string) ?? "").replace(/\s+$/, "");
     set(k, cur ? `${cur} ${v}` : v);
   };
-  const general = issues.filter((i) => !i.field || !["prompt", "instructions", "output_var", "tool", "args", "args.dqlQueryString", "query", "top_k", "field", "operator", "value", "template", "schema", "max_tokens", "effort", "temperature", "llm_profile_id", "timeout_s"].includes(i.field));
+  const general = issues.filter((i) => !i.field || !["prompt", "instructions", "output_var", "tool", "args", "args.dqlQueryString", "query", "top_k", "field", "operator", "value", "template", "schema", "max_tokens", "effort", "temperature", "llm_profile_id", "timeout_s", "input_var", "route_var", "analysis_var", "memory_var", "minutes", "start", "end", "baseline_minutes", "signals", "question", "use_llm"].includes(i.field));
   const con = cat.connectors.find((x) => x.id === def.settings.tools.connector_id);
   const ta = (k: string, label: string, hint?: string, rows = 4, chips = true) => (
     <Row label={label} htmlFor={`${n.id}-${k}`} hint={hint} issue={f(k)}>
@@ -246,6 +247,7 @@ export function NodeSettings({ node: n, def, cat, issues, resolved, readOnly, on
       <Row label="Etiket" htmlFor={`${n.id}-label`} hint="Canvas'ta görünen ad; ne yaptığını anlatan kısa bir ad verin (ör. 'Hata loglarını çek').">
         <Input id={`${n.id}-label`} disabled={readOnly} maxLength={80} value={n.label} onChange={(e) => onChange({ ...n, label: e.target.value })} />
       </Row>
+      {isSreNode(n.type) && <SreNodeSettings node={n} def={def} cat={cat} issues={issues} resolved={resolved} readOnly={readOnly} onChange={onChange} />}
       {n.type === "start" && (
         <p className="text-xs text-muted">
           Girdi <code>{"{{input}}"}</code> (soru-cevapta kullanıcı sorusu, zamanlanmış modda schedule girdisi), <code>{"{{now}}"}</code>, <code>{"{{agent}}"}</code>,{" "}

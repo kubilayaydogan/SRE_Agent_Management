@@ -87,6 +87,7 @@ class PreviewIn(_In):
     mapping: dict[str, str | None] = Field(default_factory=dict)
 
 
+# İstek gövdesinin paket boyut sınırını aşmadığını kontrol eder.
 def _size_guard(request: Request) -> None:
     n = int(request.headers.get("content-length") or 0)
     if n > package.MAX_BYTES:
@@ -94,6 +95,7 @@ def _size_guard(request: Request) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ liste / katalog
+# Agent'ları filtreleyerek ve varsayılan sohbet agent'ıyla birlikte listeler.
 @router.get("")
 async def list_agents(mode: Literal["chat", "scheduled"] | None = None, runnable: bool = False,
                       archived: bool = False, u: User = Depends(perm(P.AGENT_RUN)), s: AsyncSession = Depends(db)):
@@ -101,6 +103,7 @@ async def list_agents(mode: Literal["chat", "scheduled"] | None = None, runnable
             "default_chat_agent_id": str(await service.default_chat(s))}
 
 
+# Agent Builder için node paletini, policy'leri ve seçilebilir bağlantıları döner.
 @router.get("/catalog")
 async def catalog(request: Request, u: User = Depends(perm(P.AGENT_BUILD)), s: AsyncSession = Depends(db)):
     """Builder için node paleti, politikalar ve seçilebilir bağlantılar (secret yok)."""
@@ -108,7 +111,9 @@ async def catalog(request: Request, u: User = Depends(perm(P.AGENT_BUILD)), s: A
 
     from ...builder import validate as V
     env = await V.load_env(request.app.state.rt, s)
+    from airlab_agent.signals import CATALOG as SIGNALS, REQUIRED
     return {"nodes": D.CATALOG, "unavailable_nodes": D.UNAVAILABLE, "operators": list(D.OPERATORS),
+            "signals": [{"key": k, "required": k in REQUIRED} for k in SIGNALS],
             "efforts": list(D.EFFORTS),
             "llm_profiles": [{**{k: p[k] for k in ("id", "name", "provider", "model", "enabled", "max_tokens",
                                                    "timeout_s", "effort")},
@@ -138,22 +143,26 @@ async def catalog(request: Request, u: User = Depends(perm(P.AGENT_BUILD)), s: A
 
 
 # ------------------------------------------------------------------------------------------------ varsayılan / schedule
+# Varsayılan sohbet agent'ının kimliğini döner.
 @router.get("/default")
 async def get_default(u: User = Depends(perm(P.AGENT_RUN)), s: AsyncSession = Depends(db)):
     aid = await service.default_chat(s)
     return {"agent_id": str(aid)}
 
 
+# Varsayılan agent'ı ayarlar.
 @router.put("/default")
 async def put_default(body: DefaultIn, u: User = Depends(perm(P.AGENT_PUBLISH)), s: AsyncSession = Depends(db)):
     return await service.set_default(s, body.agent_id, actor=u.username)
 
 
+# Zamanlanmış agent çalıştırmalarını listeler.
 @router.get("/schedules")
 async def list_schedules(u: User = Depends(perm(P.SETTINGS_READ)), s: AsyncSession = Depends(db)):
     return {"items": await service.schedules(s)}
 
 
+# Yeni bir zamanlama oluşturur.
 @router.post("/schedules", status_code=201)
 async def create_schedule(body: ScheduleIn, u: User = Depends(perm(P.SETTINGS_WRITE)), s: AsyncSession = Depends(db)):
     return await service.upsert_schedule(s, name=body.name, agent_id=str(body.agent_id),
@@ -161,6 +170,7 @@ async def create_schedule(body: ScheduleIn, u: User = Depends(perm(P.SETTINGS_WR
                                          input_=body.input, variables=body.variables, actor=u.username, create=True)
 
 
+# Mevcut zamanlamayı günceller.
 @router.put("/schedules/{name}")
 async def update_schedule(name: str, body: ScheduleIn, u: User = Depends(perm(P.SETTINGS_WRITE)),
                           s: AsyncSession = Depends(db)):
@@ -169,12 +179,14 @@ async def update_schedule(name: str, body: ScheduleIn, u: User = Depends(perm(P.
                                          input_=body.input, variables=body.variables, actor=u.username, create=False)
 
 
+# Zamanlamayı siler.
 @router.delete("/schedules/{name}", status_code=204)
 async def delete_schedule(name: str, u: User = Depends(perm(P.SETTINGS_WRITE)), s: AsyncSession = Depends(db)):
     await service.delete_schedule(s, name, actor=u.username)
 
 
 # ------------------------------------------------------------------------------------------------ run kayıtları
+# Agent çalıştırmalarını filtre ve sayfalama ile listeler.
 @router.get("/runs")
 async def list_runs(agent_id: uuid.UUID | None = None, mode: Literal["chat", "scheduled", "test"] | None = None,
                     version: str | None = Query(None, max_length=32),
@@ -185,11 +197,13 @@ async def list_runs(agent_id: uuid.UUID | None = None, mode: Literal["chat", "sc
                               status=status, limit=limit, offset=offset)
 
 
+# Bir agent çalıştırmasının kaydını döner.
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     return service.run_out(await service.run(s, u, run_id))
 
 
+# Bir agent çalıştırmasını aynı girdiyle yeniden başlatır.
 @router.post("/runs/{run_id}/retry")
 async def retry_run(run_id: str, request: Request, u: User = Depends(perm(P.AGENT_RUN)), s: AsyncSession = Depends(db)):
     row = await service.run(s, u, run_id)
@@ -199,6 +213,7 @@ async def retry_run(run_id: str, request: Request, u: User = Depends(perm(P.AGEN
 
 
 # ------------------------------------------------------------------------------------------------ import
+# Agent paketinin içe aktarma önizlemesini döner.
 @router.post("/import/preview")
 async def import_preview(body: PreviewIn, request: Request, u: User = Depends(perm(P.AGENT_BUILD)),
                          s: AsyncSession = Depends(db)):
@@ -206,6 +221,7 @@ async def import_preview(body: PreviewIn, request: Request, u: User = Depends(pe
     return await package.preview(request.app.state.rt, s, body.package, mapping=body.mapping)
 
 
+# Dışa aktarılmış agent paketini içe aktarır.
 @router.post("/import", status_code=201)
 async def import_agent(body: ImportIn, request: Request, u: User = Depends(perm(P.AGENT_BUILD)),
                        s: AsyncSession = Depends(db)):
@@ -216,18 +232,21 @@ async def import_agent(body: ImportIn, request: Request, u: User = Depends(perm(
 
 
 # ------------------------------------------------------------------------------------------------ agent
+# Yeni custom agent oluşturur.
 @router.post("", status_code=201)
 async def create_agent(body: CreateIn, u: User = Depends(perm(P.AGENT_BUILD)), s: AsyncSession = Depends(db)):
     a = await service.create(s, name=body.name, description=body.description, modes=list(body.modes), actor=u.username)
     return await service.summary(s, a)
 
 
+# Agent'ın ayrıntısını (taslak, sürümler, doğrulama) döner.
 @router.get("/{agent_id}")
 async def get_agent(agent_id: str, request: Request, u: User = Depends(perm(P.AGENT_RUN)),
                     s: AsyncSession = Depends(db)):
     return await service.detail(request.app.state.rt, s, await service.get(s, agent_id))
 
 
+# Agent taslağını revizyon kontrolüyle kaydeder.
 @router.put("/{agent_id}/draft")
 async def save_draft(agent_id: str, body: DraftIn, request: Request, u: User = Depends(perm(P.AGENT_BUILD)),
                      s: AsyncSession = Depends(db)):
@@ -238,6 +257,7 @@ async def save_draft(agent_id: str, body: DraftIn, request: Request, u: User = D
     return {"draft_revision": a.draft_revision, "issues": issues}
 
 
+# Agent taslağını verilen aşama (save, test, publish) için doğrular.
 @router.post("/{agent_id}/validate")
 async def validate_agent(agent_id: str, request: Request, stage: Literal["save", "test", "publish"] = "publish",
                          u: User = Depends(perm(P.AGENT_BUILD)), s: AsyncSession = Depends(db)):
@@ -250,12 +270,14 @@ async def validate_agent(agent_id: str, request: Request, stage: Literal["save",
     return {"issues": issues}
 
 
+# Agent'ın kopyasını oluşturur.
 @router.post("/{agent_id}/copy", status_code=201)
 async def copy_agent(agent_id: str, body: CopyIn, u: User = Depends(perm(P.AGENT_BUILD)), s: AsyncSession = Depends(db)):
     a = await service.copy(s, await service.get(s, agent_id), name=body.name, actor=u.username)
     return await service.summary(s, a)
 
 
+# Taslağı yeni bir değiştirilemez sürüm olarak yayımlar.
 @router.post("/{agent_id}/publish")
 async def publish(agent_id: str, body: PublishIn, request: Request, u: User = Depends(perm(P.AGENT_PUBLISH)),
                   s: AsyncSession = Depends(db)):
@@ -264,6 +286,7 @@ async def publish(agent_id: str, body: PublishIn, request: Request, u: User = De
     return {"version": v.version, "checksum": v.checksum[:12]}
 
 
+# Agent'ın belirli bir sürümünü döner.
 @router.get("/{agent_id}/versions/{n}")
 async def get_version(agent_id: str, n: int, u: User = Depends(perm(P.AGENT_RUN)), s: AsyncSession = Depends(db)):
     a = await service.get(s, agent_id)
@@ -273,24 +296,28 @@ async def get_version(agent_id: str, n: int, u: User = Depends(perm(P.AGENT_RUN)
             "active": a.active_version == v.version}
 
 
+# Belirli bir sürümü aktif sürüm yapar.
 @router.post("/{agent_id}/versions/{n}/activate")
 async def activate(agent_id: str, n: int, u: User = Depends(perm(P.AGENT_PUBLISH)), s: AsyncSession = Depends(db)):
     a = await service.activate(s, await service.get(s, agent_id), n, actor=u.username)
     return {"active_version": a.active_version}
 
 
+# Agent'a bağımlı olan kayıtları (zamanlama, konuşma gibi) listeler.
 @router.get("/{agent_id}/dependencies")
 async def deps(agent_id: str, u: User = Depends(perm(P.AGENT_RUN)), s: AsyncSession = Depends(db)):
     a = await service.get(s, agent_id)
     return {"items": await service.dependencies(s, a.id)}
 
 
+# Agent'ı arşivler.
 @router.post("/{agent_id}/archive")
 async def archive(agent_id: str, u: User = Depends(perm(P.AGENT_PUBLISH)), s: AsyncSession = Depends(db)):
     a = await service.archive(s, await service.get(s, agent_id), actor=u.username)
     return {"status": a.status}
 
 
+# Agent'ı paket dosyası olarak dışa aktarır.
 @router.get("/{agent_id}/export")
 async def export(agent_id: str, request: Request, version: int | None = Query(None, ge=1),
                  u: User = Depends(perm(P.AGENT_BUILD)), s: AsyncSession = Depends(db)):
@@ -303,6 +330,7 @@ async def export(agent_id: str, request: Request, version: int | None = Query(No
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
 
+# Agent taslağını test olarak çalıştırır ve olayları stream eder.
 @router.post("/{agent_id}/test", response_model=RunOut, status_code=202)
 async def test(agent_id: str, body: TestIn, request: Request, u: User = Depends(perm(P.AGENT_BUILD)),
                s: AsyncSession = Depends(db)):
@@ -331,6 +359,7 @@ async def test(agent_id: str, body: TestIn, request: Request, u: User = Depends(
     await s.commit()
     uid, inp, var, sem = u.id, body.input, dict(body.variables), body.semantics
 
+    # Taslak test çalıştırmasını yürütür.
     async def go(run):
         await runs.test_run(rt, agent=a, input_=inp, variables=var, semantics=sem, user_id=uid, emit=run.emit,
                             cancel=run.cancel)

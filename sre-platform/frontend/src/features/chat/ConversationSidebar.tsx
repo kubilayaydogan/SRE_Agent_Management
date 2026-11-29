@@ -5,7 +5,7 @@ import { SearchInput } from "@/components/filters";
 import { Button, Input, Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState } from "@/components/ui/states";
 import { useConversationMutations, useConversations } from "@/hooks/queries";
-import { cn, fmtRelative } from "@/lib/utils";
+import { cn, danismaId, fmtRelative } from "@/lib/utils";
 
 export function ConversationSidebar({ onNew, activeId }: { onNew: () => void; activeId?: string }) {
   const [q, setQ] = useState("");
@@ -18,9 +18,9 @@ export function ConversationSidebar({ onNew, activeId }: { onNew: () => void; ac
     <div className="flex h-full flex-col">
       <div className="space-y-2 border-b border-line p-3">
         <Button variant="primary" size="sm" className="w-full" onClick={onNew}>
-          <MessageSquarePlus /> Yeni investigation
+          <MessageSquarePlus /> Yeni danışma
         </Button>
-        <SearchInput value={q} onChange={setQ} placeholder="Konuşmalarda ara" className="w-full" />
+        <SearchInput value={q} onChange={setQ} placeholder="Başlık ya da Danışma ID ile ara" className="w-full" />
       </div>
       <div className="flex-1 overflow-y-auto p-2">
         {isLoading && (
@@ -31,7 +31,7 @@ export function ConversationSidebar({ onNew, activeId }: { onNew: () => void; ac
           </div>
         )}
         {error && <ErrorState error={error} onRetry={() => refetch()} />}
-        {data && !data.items.length && <EmptyState title={q ? "Eşleşen konuşma yok" : "Henüz konuşma yok"} />}
+        {data && !data.items.length && <EmptyState title={q ? "Eşleşen danışma yok" : "Henüz danışma yok"} />}
         <ul className="space-y-0.5">
           {data?.items.map((c) => (
             <li key={c.id} className="group relative">
@@ -53,7 +53,9 @@ export function ConversationSidebar({ onNew, activeId }: { onNew: () => void; ac
                   }
                 >
                   <div className="truncate">{c.title}</div>
-                  <div className="text-2xs text-muted">{fmtRelative(c.updated_at)}</div>
+                  <div className="text-2xs text-muted">
+                    <span className="font-mono">{danismaId(c.id)}</span> · {fmtRelative(c.updated_at)}
+                  </div>
                 </NavLink>
               )}
               {editing !== c.id && (

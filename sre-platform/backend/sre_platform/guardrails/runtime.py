@@ -43,10 +43,12 @@ _CACHE: dict = {"rev": None, "engine": None}
 _KILL: dict = {"state": {}, "at": 0.0}
 
 
+# Önbellekteki kill switch durumunu döner.
 def kill_state() -> dict:
     return _KILL["state"]
 
 
+# Veritabanı policy kaydını engine'in Policy nesnesine çevirir.
 def _policy(p: GuardrailPolicy, asg: list[GuardrailPolicyAssignment]) -> Policy:
     return Policy(id=str(p.id), key=p.key, name=p.name, category=p.category, type=p.policy_type, severity=p.severity,
                   mode=p.mode, mandatory=p.mandatory, stages=tuple(p.stages or ()), action=p.action,
@@ -55,6 +57,7 @@ def _policy(p: GuardrailPolicy, asg: list[GuardrailPolicyAssignment]) -> Policy:
                   status=p.status, bound_to=p.bound_to)
 
 
+# Aktif policy snapshot'ını yükler; yapılandırma revizyonu değişmedikçe önbellekten döner.
 async def load_engine(sm, *, force: bool = False) -> Engine:
     """Aktif policy snapshot'ı (config revision değişmedikçe cache'ten)."""
     try:
@@ -82,6 +85,7 @@ async def load_engine(sm, *, force: bool = False) -> Engine:
         return _CACHE["engine"] or gr.fallback_engine()
 
 
+# Kill switch durumunu veritabanından yeniler.
 async def refresh_kill(sm) -> None:
     try:
         async with transaction(sm) as s:
@@ -94,10 +98,12 @@ async def refresh_kill(sm) -> None:
 
 
 # ================================================================================================= yazıcı
+# ISO metnini datetime'a çevirir; boşsa şu anki zamanı döner.
 def _ts(v) -> datetime:
     return datetime.fromisoformat(v) if isinstance(v, str) else (v or datetime.now(timezone.utc))
 
 
+# Değeri UUID'ye çevirir; geçersizse None döner.
 def _uuid(v):
     if v is None:
         return None
@@ -107,6 +113,7 @@ def _uuid(v):
         return None
 
 
+# Değerlendirme olayını tablo satırına çevirir.
 def to_eval_row(ev: dict) -> dict:
     r = {k: v for k, v in ev.items() if k in _EV_COLS}
     r["id"] = _uuid(ev["id"]) or uuid.uuid4()
@@ -124,6 +131,7 @@ def to_eval_row(ev: dict) -> dict:
 
 
 class GuardrailWriter:
+    # Sessionmaker'ı, kuyruğu ve kayıp sayacını başlatır.
     def __init__(self, sm):
         self.sm = sm
         self.q: queue.SimpleQueue = queue.SimpleQueue()
@@ -132,9 +140,11 @@ class GuardrailWriter:
         self._stop: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
 
+    # Kaydı yazılmak üzere kuyruğa ekler.
     def put(self, rec: dict) -> None:
         self.q.put(rec)
 
+    # Kuyruktaki kayıtları toplu olarak veritabanına yazar.
     async def flush(self) -> int:
         n = 0
         while True:
@@ -157,6 +167,7 @@ class GuardrailWriter:
                 self.lost += len(recs)
                 log.warning("guardrail: %d kayıt yazılamadı hata=%s", len(recs), type(e).__name__)
 
+    # Değerlendirmeleri, ihlalleri ve approval isteklerini veritabanına yazar.
     async def _write(self, recs: list[dict]) -> None:
         evals = [r for r in recs if r.get("_type", "evaluation") == "evaluation"]
         approvals = [r for r in recs if r.get("_type") == "approval"]
@@ -189,6 +200,7 @@ class GuardrailWriter:
                                 .values(last_triggered_at=func.greatest(
                                     func.coalesce(GuardrailPolicy.last_triggered_at, ts), ts)))
 
+    # Durdurulana kadar kuyruğu boşaltır ve kill switch'i yeniler.
     async def _pump(self) -> None:
         assert self._stop is not None
         while not self._stop.is_set():
@@ -200,10 +212,12 @@ class GuardrailWriter:
             if time.monotonic() - _KILL["at"] > KILL_POLL_S:
                 await refresh_kill(self.sm)
 
+    # Arka plan yazma görevini başlatır.
     async def start(self) -> None:
         self._stop = asyncio.Event()
         self._task = asyncio.get_running_loop().create_task(self._pump(), name="guardrails")
 
+    # Yazma görevini durdurur ve kalan kayıtları yazar.
     async def stop(self) -> None:
         if self._stop is not None:
             self._stop.set()
@@ -215,6 +229,7 @@ class GuardrailWriter:
         await self.flush()
 
 
+# Aynı fingerprint'li açık ihlal varsa sayacını artırır; yoksa yeni ihlal kaydı açar.
 async def upsert_violation(s, r: dict) -> uuid.UUID | None:
     """Açık (open / acknowledged / investigating) aynı fingerprint'li ihlal varsa sayaç artar; yoksa yeni kayıt."""
     from .service import fingerprint
@@ -242,6 +257,7 @@ async def upsert_violation(s, r: dict) -> uuid.UUID | None:
 _WRITER: GuardrailWriter | None = None
 
 
+# Yerleşik policy'leri seed eder, snapshot'ı yükler ve yazıcıyı başlatır.
 async def install(sm) -> GuardrailWriter:
     """Süreç açılışı: yerleşik policy'leri seed eder, snapshot'ı yükler ve yazıcıyı başlatır."""
     global _WRITER
@@ -258,6 +274,7 @@ async def install(sm) -> GuardrailWriter:
     return w
 
 
+# Yazıcıyı kaldırır ve durdurur.
 async def uninstall(w: GuardrailWriter) -> None:
     global _WRITER
     if _WRITER is w:
@@ -265,20 +282,24 @@ async def uninstall(w: GuardrailWriter) -> None:
     await w.stop()
 
 
+# Aktif guardrail yazıcısını döner.
 def writer() -> GuardrailWriter | None:
     return _WRITER
 
 
 # ================================================================================================= koşu bağlamı
 class GuardSession:
+    # Guardrail çalıştırmasını ve bağlam token'ını saklar.
     def __init__(self, run: gr.GuardRun, token):
         self.run, self._token = run, token
         self.closed = False
 
+    # Çalıştırmanın değerlendirme bağlamını döner.
     @property
     def ctx(self) -> EvalContext:
         return self.run.ctx
 
+    # After-agent değerlendirmesini yapar ve guardrail bağlamını kapatır.
     def finish(self, status: str = "completed", output: str | None = None) -> None:
         if self.closed:
             return
@@ -297,6 +318,7 @@ class GuardSession:
         self._token = None
 
 
+# Aynı agent'ın o an süren diğer çalıştırmalarının sayısını döner.
 async def concurrent_runs(sm, agent_id: str | None = None, *, self_counted: bool = False) -> int:
     """Aynı agent'ın şu an süren DİĞER koşuları (built-in SRE agent → RUNNING investigation; custom agent → agent_runs)."""
     try:
@@ -312,6 +334,7 @@ async def concurrent_runs(sm, agent_id: str | None = None, *, self_counted: bool
         return 0
 
 
+# Kullanıcının rolünü veritabanından okur.
 async def user_role(sm, user_id) -> str | None:
     if not user_id:
         return None
@@ -323,6 +346,7 @@ async def user_role(sm, user_id) -> str | None:
         return None
 
 
+# Çalıştırmayı guardrail bağlamına alır ve before_agent değerlendirmesini yapar.
 async def start(rt, *, kind: str, run_id: str, thread_id: str | None = None, trace_id: str | None = None,
                 user_id=None, user_role_: str | None = None, agent_id: str | None = None,
                 agent_key: str | None = None, agent_version: str | None = None, environment: str | None = None,
@@ -357,6 +381,7 @@ async def start(rt, *, kind: str, run_id: str, thread_id: str | None = None, tra
     return sess
 
 
+# Guardrail engelinden kullanıcıya gösterilecek mesajı çıkarır.
 def blocked_message(e: GuardrailBlocked) -> str:
     out = getattr(e, "outcome", None)
     return (getattr(out, "message", None) or str(e) or "guardrail engelledi")[:500]

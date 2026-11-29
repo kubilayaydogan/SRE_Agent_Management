@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from airlab_agent.errors import UserError
 
-from ..db.models import (Agent, AgentRun, AgentVersion, KeyValue, LlmProfile, ScheduledJob, SYSTEM_AGENT_ID, User)
+from ..db.models import (Agent, AgentRun, AgentVersion, KeyValue, LlmProfile, LlmUsage, ScheduledJob, SYSTEM_AGENT_ID,
+                         User)
 from ..repositories.base import Conflict, NotFound
 from ..security import audit
 from . import definition as D
@@ -32,6 +33,7 @@ AGENT_JOB_PREFIX = "agent:"
 class NotRunnable(Exception):
     """Agent seçilen modda çalıştırılamaz (yayımlanmamış / arşivlenmiş / mod desteklenmiyor / erişim yok)."""
 
+    # Hata kodunu ve mesajını saklar.
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code, self.message = code, message
@@ -40,21 +42,25 @@ class NotRunnable(Exception):
 class Invalid(Exception):
     """Doğrulama hataları (node / alan bazında)."""
 
+    # Doğrulama sorunlarını ve mesajı saklar.
     def __init__(self, issues: list[dict], message: str = "agent tanımı geçersiz"):
         super().__init__(message)
         self.issues, self.message = issues, message
 
 
+# Agent tanımının SHA-256 özetini hesaplar.
 def checksum(defn: dict) -> str:
     return hashlib.sha256(json.dumps(defn, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+# Agent adından benzersiz, URL'ye uygun anahtar üretir.
 def slug(name: str) -> str:
     tr = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
     s = re.sub(r"[^a-z0-9]+", "-", name.translate(tr).lower()).strip("-")[:40] or "agent"
     return f"{s}-{uuid.uuid4().hex[:6]}"
 
 
+# Agent'ı kimliğine göre getirir; yoksa NotFound yükseltir.
 async def get(s: AsyncSession, agent_id: uuid.UUID | str) -> Agent:
     try:
         aid = uuid.UUID(str(agent_id))
@@ -66,11 +72,13 @@ async def get(s: AsyncSession, agent_id: uuid.UUID | str) -> Agent:
     return a
 
 
+# Agent'ın custom olduğunu doğrular; gömülü SRE Agent düzenlenemez.
 def _custom(a: Agent) -> None:
     if a.kind != "custom":
         raise UserError("gömülü SRE Agent'ın davranışı platform kodunda tanımlıdır; düzenlenemez")
 
 
+# Agent adının başka bir aktif agent tarafından kullanılmadığını doğrular.
 async def _name_free(s: AsyncSession, name: str, exclude: uuid.UUID | None = None) -> None:
     q = select(Agent.id).where(func.lower(Agent.name) == name.strip().lower(), Agent.status != "archived")
     if exclude:
@@ -79,6 +87,7 @@ async def _name_free(s: AsyncSession, name: str, exclude: uuid.UUID | None = Non
         raise Conflict(f"'{name.strip()}' adında bir agent zaten var; farklı bir ad seçin")
 
 
+# Agent'ın kullandığı model ve profilin görünümünü üretir.
 def _model_view(a: Agent, defn: dict | None, profiles: dict[str, dict]) -> dict | None:
     if a.kind == "system":
         return {"model": None, "profile": "Settings › LLM (platform)", "provider": "anthropic"}
@@ -88,11 +97,13 @@ def _model_view(a: Agent, defn: dict | None, profiles: dict[str, dict]) -> dict 
             "provider": (p or {}).get("provider")}
 
 
+# LLM profillerini kimliğe göre sözlük olarak döner.
 async def _profiles(s: AsyncSession) -> dict[str, dict]:
     return {str(p.id): {"name": p.name, "model": p.model, "provider": p.provider}
             for p in (await s.execute(select(LlmProfile))).scalars()}
 
 
+# Verilen agent'ların son çalıştırma kayıtlarını döner.
 async def last_runs(s: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
     if not ids:
         return {}
@@ -104,6 +115,7 @@ async def last_runs(s: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, di
                          "version_label": r.version_label, "error": r.error} for r in rows}
 
 
+# Gömülü SRE Agent satırının var olmasını sağlar.
 async def ensure_system_agent(s: AsyncSession) -> None:
     """Gömülü SRE Agent satırı her zaman vardır (idempotent; mevcut satıra dokunmaz)."""
     from sqlalchemy.dialects.postgresql import insert
@@ -116,6 +128,7 @@ async def ensure_system_agent(s: AsyncSession) -> None:
                     .on_conflict_do_nothing(index_elements=["id"]))
 
 
+# Sohbet için varsayılan agent'ın kimliğini döner.
 async def default_chat(s: AsyncSession) -> uuid.UUID:
     kv = await s.get(KeyValue, DEFAULT_KEY)
     try:
@@ -124,6 +137,7 @@ async def default_chat(s: AsyncSession) -> uuid.UUID:
         return SYSTEM_AGENT_ID
 
 
+# Agent'ın liste görünümü için özetini üretir.
 async def summary(s: AsyncSession, a: Agent, *, profiles: dict | None = None, last: dict | None = None,
                   default_id: uuid.UUID | None = None) -> dict:
     profiles = profiles if profiles is not None else await _profiles(s)
@@ -147,6 +161,7 @@ async def summary(s: AsyncSession, a: Agent, *, profiles: dict | None = None, la
             "updated_at": a.updated_at.isoformat() if a.updated_at else None}
 
 
+# Agent'ları filtreleyerek özetleriyle listeler.
 async def list_(s: AsyncSession, *, include_archived: bool = False, mode: str | None = None,
                 runnable: bool = False) -> list[dict]:
     q = select(Agent).order_by(Agent.kind.desc(), Agent.name)
@@ -162,6 +177,7 @@ async def list_(s: AsyncSession, *, include_archived: bool = False, mode: str | 
     return [await summary(s, a, profiles=profiles, last=last, default_id=dflt) for a in agents]
 
 
+# Agent'ın ayrıntısını (taslak, sürümler, doğrulama sorunları) döner.
 async def detail(rt, s: AsyncSession, a: Agent) -> dict:
     out = await summary(s, a, last=await last_runs(s, [a.id]), default_id=await default_chat(s))
     vers = (await s.execute(select(AgentVersion).where(AgentVersion.agent_id == a.id)
@@ -182,6 +198,7 @@ async def detail(rt, s: AsyncSession, a: Agent) -> dict:
     return out
 
 
+# Taslaktaki LLM node'larının çözülmüş model bilgisini döner.
 def _resolved(raw: dict, env: V.Env) -> dict[str, dict]:
     try:
         d = D.parse(raw)
@@ -189,12 +206,13 @@ def _resolved(raw: dict, env: V.Env) -> dict[str, dict]:
         return {}
     out = {}
     for n in d.workflow.nodes:
-        if n.type in ("llm", "structured_output"):
+        if n.type in D.LLM_NODE_TYPES:
             r = V.resolve_model(d, n, env)
             out[n.id] = {k: r[k] for k in ("profile_id", "profile", "provider", "model", "source")}
     return out
 
 
+# Yeni custom agent'ı başlangıç taslağıyla oluşturur.
 async def create(s: AsyncSession, *, name: str, description: str | None, modes: list[str], actor: str,
                  definition: dict | None = None, source: dict | None = None) -> Agent:
     name = (name or "").strip()
@@ -215,6 +233,7 @@ async def create(s: AsyncSession, *, name: str, description: str | None, modes: 
     return a
 
 
+# Taslağı revizyon kontrolü ve doğrulamayla kaydeder.
 async def save_draft(rt, s: AsyncSession, a: Agent, *, revision: int, name: str, description: str | None,
                      modes: list[str], definition: dict, actor: str) -> tuple[Agent, list[dict]]:
     _custom(a)
@@ -237,6 +256,7 @@ async def save_draft(rt, s: AsyncSession, a: Agent, *, revision: int, name: str,
     return a, issues
 
 
+# Agent'ın taslağından yeni bir agent kopyalar.
 async def copy(s: AsyncSession, a: Agent, *, name: str | None, actor: str) -> Agent:
     _custom(a)
     nm = (name or f"{a.name} (kopya)").strip()
@@ -245,6 +265,7 @@ async def copy(s: AsyncSession, a: Agent, *, name: str | None, actor: str) -> Ag
                                                     "draft_revision": a.draft_revision})
 
 
+# Taslağı doğrulayıp yeni bir değiştirilemez sürüm olarak yayımlar.
 async def publish(rt, s: AsyncSession, a: Agent, *, revision: int, note: str | None, actor: str) -> AgentVersion:
     _custom(a)
     if a.status == "archived":
@@ -270,6 +291,7 @@ async def publish(rt, s: AsyncSession, a: Agent, *, revision: int, note: str | N
     return v
 
 
+# Agent'ın belirli numaralı sürümünü getirir.
 async def version(s: AsyncSession, a: Agent, n: int) -> AgentVersion:
     v = (await s.execute(select(AgentVersion).where(AgentVersion.agent_id == a.id, AgentVersion.version == n))
          ).scalar_one_or_none()
@@ -278,6 +300,7 @@ async def version(s: AsyncSession, a: Agent, n: int) -> AgentVersion:
     return v
 
 
+# Belirli bir sürümü agent'ın aktif sürümü yapar.
 async def activate(s: AsyncSession, a: Agent, n: int, *, actor: str) -> Agent:
     _custom(a)
     if a.status == "archived":
@@ -291,6 +314,7 @@ async def activate(s: AsyncSession, a: Agent, n: int, *, actor: str) -> Agent:
     return a
 
 
+# Agent'ı kullanan aktif seçimleri (varsayılan agent, zamanlamalar) listeler.
 async def dependencies(s: AsyncSession, agent_id: uuid.UUID) -> list[dict]:
     """Agent'ı kullanan aktif seçimler: varsayılan soru-cevap agent'ı ve schedule'lar."""
     out = []
@@ -308,6 +332,7 @@ async def dependencies(s: AsyncSession, agent_id: uuid.UUID) -> list[dict]:
     return out
 
 
+# Kullanımda olmayan agent'ı arşivler.
 async def archive(s: AsyncSession, a: Agent, *, actor: str) -> Agent:
     _custom(a)
     deps = await dependencies(s, a.id)
@@ -322,6 +347,7 @@ async def archive(s: AsyncSession, a: Agent, *, actor: str) -> Agent:
     return a
 
 
+# Sohbet için varsayılan agent'ı değiştirir.
 async def set_default(s: AsyncSession, agent_id: uuid.UUID, *, actor: str) -> dict:
     a = await get(s, agent_id)
     if a.kind == "custom":
@@ -339,6 +365,7 @@ async def set_default(s: AsyncSession, agent_id: uuid.UUID, *, actor: str) -> di
 
 
 # ------------------------------------------------------------------------------------------------ çalıştırma çözümü
+# Agent'ın seçilen modda çalıştırılabilir olduğunu doğrular.
 def _runnable(a: Agent, mode: str) -> None:
     if a.status == "archived":
         raise NotRunnable("agent_archived", f"'{a.name}' arşivlenmiş; çalıştırılamaz")
@@ -349,6 +376,7 @@ def _runnable(a: Agent, mode: str) -> None:
         raise NotRunnable("agent_unpublished", f"'{a.name}' yayımlanmamış; önce Agent Builder'da yayımlayın")
 
 
+# Çalıştırma başında agent'ı ve o an aktif yayımlanmış sürümünü çözer.
 async def resolve(s: AsyncSession, agent_id: uuid.UUID | str | None, mode: str, *,
                   pinned_version: int | None = None) -> tuple[Agent, AgentVersion | None]:
     """Koşu başında agent + o an aktif yayımlanmış sürüm (retry'da `pinned_version` korunur). Sistem → (agent, None)."""
@@ -363,6 +391,7 @@ async def resolve(s: AsyncSession, agent_id: uuid.UUID | str | None, mode: str, 
     return a, v
 
 
+# Zamanlamayı oluşturan kullanıcının hâlâ aktif ve yetkili olduğunu doğrular.
 async def check_actor(s: AsyncSession, username: str | None) -> None:
     """Schedule'ı oluşturan kullanıcının erişimi sürüyor mu (aktif + agent:run yetkisi)."""
     from ..security.permissions import P, has
@@ -374,6 +403,7 @@ async def check_actor(s: AsyncSession, username: str | None) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ schedule'lar
+# Agent zamanlama işini API sözlüğüne çevirir.
 def _job_out(j: ScheduledJob, names: dict[str, str]) -> dict:
     p = j.params or {}
     return {"name": j.name, "kind": "agent", "agent_id": p.get("agent_id"), "agent_name": names.get(str(p.get("agent_id"))),
@@ -383,6 +413,7 @@ def _job_out(j: ScheduledJob, names: dict[str, str]) -> dict:
             "last_run_at": j.last_run_at.isoformat() if j.last_run_at else None}
 
 
+# Zamanlanmış agent çalıştırmalarını listeler.
 async def schedules(s: AsyncSession) -> list[dict]:
     names = {str(a.id): a.name for a in (await s.execute(select(Agent))).scalars()}
     out = []
@@ -392,7 +423,7 @@ async def schedules(s: AsyncSession) -> list[dict]:
         aid = (kv.value or {}).get("agent_id") if kv else str(SYSTEM_AGENT_ID)
         out.append({"name": "health-check", "kind": "system", "agent_id": aid, "agent_name": names.get(str(aid)),
                     "interval_minutes": hc.interval_seconds // 60, "enabled": hc.enabled,
-                    "input": "Zamanlanmış sağlık kontrolü (Settings › Scheduling aralığı / penceresi)",
+                    "input": "Periyodik inceleme (Settings › Scheduling aralığı / penceresi)",
                     "variables": {}, "created_by": "system",
                     "next_run_at": hc.next_run_at.isoformat() if hc.next_run_at else None,
                     "last_run_at": hc.last_run_at.isoformat() if hc.last_run_at else None})
@@ -401,6 +432,7 @@ async def schedules(s: AsyncSession) -> list[dict]:
     return out + [_job_out(j, names) for j in jobs]
 
 
+# Agent'ın zamanlanabilir olduğunu doğrular.
 async def _schedulable(s: AsyncSession, agent_id: str) -> Agent:
     a = await get(s, agent_id)
     if a.status == "archived":
@@ -410,6 +442,7 @@ async def _schedulable(s: AsyncSession, agent_id: str) -> Agent:
     return a
 
 
+# Agent zamanlamasını oluşturur ya da günceller.
 async def upsert_schedule(s: AsyncSession, *, name: str | None, agent_id: str, interval_minutes: int,
                           enabled: bool, input_: str, variables: dict, actor: str, create: bool) -> dict:
     a = await _schedulable(s, agent_id)
@@ -455,6 +488,7 @@ async def upsert_schedule(s: AsyncSession, *, name: str | None, agent_id: str, i
     return {"name": j.name, "agent_id": str(a.id)}
 
 
+# Agent zamanlamasını siler.
 async def delete_schedule(s: AsyncSession, name: str, *, actor: str) -> None:
     j = (await s.execute(select(ScheduledJob).where(ScheduledJob.name == name,
                                                     ScheduledJob.job_type == AGENT_JOB_TYPE))).scalar_one_or_none()
@@ -465,6 +499,7 @@ async def delete_schedule(s: AsyncSession, name: str, *, actor: str) -> None:
                        before={"agent_id": (j.params or {}).get("agent_id")})
 
 
+# Health check işinin çalıştırdığı agent'ın kimliğini döner.
 async def health_check_agent(s: AsyncSession) -> uuid.UUID:
     kv = await s.get(KeyValue, HC_AGENT_KEY)
     try:
@@ -474,6 +509,7 @@ async def health_check_agent(s: AsyncSession) -> uuid.UUID:
 
 
 # ------------------------------------------------------------------------------------------------ run kayıtları
+# Agent çalıştırma kaydını API sözlüğüne çevirir.
 def run_out(r: AgentRun, names: dict[str, str] | None = None) -> dict:
     return {"run_id": r.run_id, "agent_id": str(r.agent_id) if r.agent_id else None,
             "agent_name": (names or {}).get(str(r.agent_id)), "agent_key": r.agent_key,
@@ -489,6 +525,7 @@ def run_out(r: AgentRun, names: dict[str, str] | None = None) -> dict:
                                                     "middleware": f"/agent-middleware?tab=timeline&run={r.run_id}"}}
 
 
+# Sorguyu kullanıcının görebileceği çalıştırmalarla sınırlar.
 def _visible(q, user):
     from ..db.models import Role
     if user is None or user.role == Role.ADMIN:
@@ -497,6 +534,7 @@ def _visible(q, user):
     return q.where((AgentRun.mode != "chat") | (AgentRun.user_id == user.id))
 
 
+# Agent çalıştırmalarını filtre ve sayfalama ile listeler.
 async def runs(s: AsyncSession, user, *, agent_id: str | None = None, mode: str | None = None,
                version: str | None = None, status: str | None = None, limit: int = 50, offset: int = 0) -> dict:
     q = _visible(select(AgentRun), user)
@@ -511,9 +549,30 @@ async def runs(s: AsyncSession, user, *, agent_id: str | None = None, mode: str 
     total = (await s.execute(select(func.count()).select_from(q.subquery()))).scalar() or 0
     rows = (await s.execute(q.order_by(AgentRun.started_at.desc()).limit(min(limit, 200)).offset(offset))).scalars()
     names = {str(a.id): a.name for a in (await s.execute(select(Agent))).scalars()}
-    return {"total": total, "items": [run_out(r, names) for r in rows]}
+    items = [run_out(r, names) for r in rows]
+    await _fill_usage(s, items)
+    return {"total": total, "items": items}
 
 
+# Token kullanımı kaydı olmayan çalıştırmaların (gömülü SRE Agent) kullanımını llm_usage kayıtlarından tamamlar.
+async def _fill_usage(s: AsyncSession, items: list[dict]) -> None:
+    # gömülü agent kendi usage'ını agent_runs'a yazmaz; çağrıları llm_usage'da run_id ile durur
+    # (sohbet turunda "chat-" öneki olmadan: kullanıcı mesajının kimliği)
+    need: dict[str, dict] = {}
+    for it in items:
+        if not it["usage"]:
+            need[it["run_id"]] = it
+            need[it["run_id"].removeprefix("chat-")] = it
+    if not need:
+        return
+    q = (select(LlmUsage.run_id, func.count(), func.sum(LlmUsage.input_tokens), func.sum(LlmUsage.output_tokens))
+         .where(LlmUsage.run_id.in_(list(need)), LlmUsage.denied.is_(False)).group_by(LlmUsage.run_id))
+    for rid, calls, tin, tout in (await s.execute(q)).all():
+        tin, tout = int(tin or 0), int(tout or 0)
+        need[rid]["usage"] = {"calls": int(calls), "input_tokens": tin, "output_tokens": tout, "tokens": tin + tout}
+
+
+# Tek bir agent çalıştırmasını run_id'sine göre getirir.
 async def run(s: AsyncSession, user, run_id: str) -> AgentRun:
     r = (await s.execute(_visible(select(AgentRun).where(AgentRun.run_id == run_id), user))).scalar_one_or_none()
     if r is None:
@@ -521,10 +580,12 @@ async def run(s: AsyncSession, user, run_id: str) -> AgentRun:
     return r
 
 
+# Şu anki UTC zamanını döner.
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Gömülü SRE Agent çalıştırmasının özet kaydını agent_runs tablosuna yazar.
 async def record_system_run(sm, *, run_id: str, mode: str, trigger: str, status: str, started_at: datetime,
                             user_id=None, conversation_id=None, investigation_id=None, schedule_name: str | None = None,
                             error: str | None = None, models: list | None = None) -> None:

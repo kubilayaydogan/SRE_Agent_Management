@@ -29,10 +29,12 @@ TRANSITIONS: dict[IncidentStatus, set[IncidentStatus]] = {
 }
 
 
+# Bir incident durumundan geçilebilecek durumları döner.
 def allowed_transitions(st: IncidentStatus) -> list[IncidentStatus]:
     return sorted(TRANSITIONS[st], key=list(S).index)
 
 
+# Yeni incident ve açılış olayını oluşturur.
 async def create(s: AsyncSession, *, title: str, source: IncidentSource, severity: Severity = Severity.UNKNOWN,
                  description: str | None = None, application_id: str | None = None,
                  investigation_id: uuid.UUID | None = None, dedup_key: str | None = None,
@@ -57,11 +59,13 @@ async def create(s: AsyncSession, *, title: str, source: IncidentSource, severit
     return inc
 
 
+# Aynı dedup anahtarına sahip açık incident'ı döner.
 async def open_by_dedup(s: AsyncSession, dedup_key: str) -> Incident | None:
     return (await s.execute(select(Incident).where(Incident.dedup_key == dedup_key, Incident.status != S.RESOLVED))
             ).scalar_one_or_none()
 
 
+# Incident'ı kimliğine göre (istenirse olaylarıyla) getirir.
 async def get(s: AsyncSession, inc_id: uuid.UUID, *, with_events: bool = False) -> Incident:
     stmt = select(Incident).where(Incident.id == inc_id)
     if with_events:
@@ -72,6 +76,7 @@ async def get(s: AsyncSession, inc_id: uuid.UUID, *, with_events: bool = False) 
     return inc
 
 
+# Incident'ın durumunu geçiş kurallarına göre değiştirir ve olay kaydı ekler.
 async def transition(s: AsyncSession, inc: Incident, to: IncidentStatus, *, user_id: uuid.UUID | None = None,
                      note: str | None = None, at: datetime | None = None) -> Incident:
     if to == inc.status:
@@ -103,6 +108,7 @@ async def transition(s: AsyncSession, inc: Incident, to: IncidentStatus, *, user
     return inc
 
 
+# Incident'ın alanlarını günceller ve değişikliği olay olarak kaydeder.
 async def update_fields(s: AsyncSession, inc: Incident, *, user_id: uuid.UUID | None = None, **fields) -> Incident:
     changed = []
     for k in ("title", "description", "severity", "root_cause", "recommended_actions", "application_id"):
@@ -124,6 +130,7 @@ async def update_fields(s: AsyncSession, inc: Incident, *, user_id: uuid.UUID | 
     return inc
 
 
+# Incident'ın zaman çizelgesine maskelenmiş not ekler.
 async def add_note(s: AsyncSession, inc_id: uuid.UUID, message: str, user_id: uuid.UUID | None = None,
                    kind: str = "note") -> IncidentEvent:
     ev = IncidentEvent(incident_id=inc_id, kind=kind, user_id=user_id, message=redact_text(message)[:4000])
@@ -132,6 +139,7 @@ async def add_note(s: AsyncSession, inc_id: uuid.UUID, message: str, user_id: uu
     return ev
 
 
+# Incident'a bir investigation bağlar.
 async def link_investigation(s: AsyncSession, inc_id: uuid.UUID, inv_id: uuid.UUID, *, relation: str = "related",
                              user_id: uuid.UUID | None = None, log: bool = True) -> None:
     stmt = insert(IncidentInvestigation).values(incident_id=inc_id, investigation_id=inv_id, relation=relation)
@@ -144,6 +152,7 @@ async def link_investigation(s: AsyncSession, inc_id: uuid.UUID, inv_id: uuid.UU
         await episodes.safe_refresh(s, inv_id=inv_id)
 
 
+# Incident'a bağlı investigation'ları ilişki türüyle döner.
 async def investigations_of(s: AsyncSession, inc_id: uuid.UUID) -> list[tuple[Investigation, str]]:
     stmt = (select(Investigation, IncidentInvestigation.relation).join(
         IncidentInvestigation, IncidentInvestigation.investigation_id == Investigation.id)
@@ -155,6 +164,7 @@ SORTS = {"detected_at": Incident.detected_at, "severity": Incident.severity, "st
          "updated_at": Incident.updated_at, "title": Incident.title}
 
 
+# Incident'ları filtre, arama ve sayfalama ile listeler.
 async def list_(s: AsyncSession, *, status: list[IncidentStatus] | None = None, severity: list[Severity] | None = None,
                 application_id: str | None = None, q: str | None = None, since: datetime | None = None,
                 until: datetime | None = None, page: int = 1, size: int = 25, sort: str | None = None) -> Page[Incident]:
@@ -178,6 +188,7 @@ async def list_(s: AsyncSession, *, status: list[IncidentStatus] | None = None, 
     return await paginate(s, stmt, page, size)
 
 
+# Incident sayılarını duruma göre döner.
 async def counts(s: AsyncSession) -> dict[str, int]:
     rows = (await s.execute(select(Incident.status, func.count()).group_by(Incident.status))).all()
     return {st.value: n for st, n in rows}

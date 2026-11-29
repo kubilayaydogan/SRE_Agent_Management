@@ -1,5 +1,9 @@
 """Agent Trace: graph çalıştırmalarının node / state / stream / LLM / Pydantic olayları.
 
+Tek akış: bir sohbet turunun başlattığı analiz (alt çalıştırma) listede ayrı satır olarak görünmez; detayda üst
+çalıştırmanın `children[].events` alanında döner ve arayüz onu `investigate` node'unun içine yerleştirir. Üst
+çalıştırmayı göremeyen kullanıcı (sohbet turu sahibine özeldir) analizi tek başına görmeye devam eder.
+
 Yetki: `observability:read`. Sohbet turu (chat_turn) trace'leri konuşma gibi yalnız sahibine ve admin'e açıktır;
 analiz (investigation) trace'leri investigation'lar gibi ekip geneli görünür. Yetkisiz kayıt 404 döner (varlığı
 sızdırılmaz). Tüm payload'lar kayıt anında maskelenmiştir; API ham veri üretmez (diff de maskeli kopyalardan).
@@ -13,12 +17,14 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import String, case, cast, false, func, literal, null, or_, select, true, union_all
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from airlab_agent.agent_trace import state_diff
 
-from ...db.models import SYSTEM_AGENT_ID, AgentTraceEvent, AgentTraceRun, Investigation, Role, User
+from ...db.models import (SYSTEM_AGENT_ID, Agent, AgentRun, AgentTraceEvent, AgentTraceRun, Investigation, Message,
+                          Role, User)
 from ...db.session import transaction
 from ...security import sessions as sec_sessions
 from ...security.permissions import P
@@ -34,14 +40,59 @@ CATEGORY = {"node": ("node_start", "node_end", "state_out", "transition", "routi
             "stream": ("stream",), "run": ("run_start", "run_end", "fallback")}
 
 
-def _visible(u: User):
-    """chat_turn: yalnız sahibi (admin hepsini görür)."""
+# Kullanıcının görebileceği trace'leri sınırlayan filtreyi üretir (sohbet turunu yalnız sahibi görür).
+def _visible(u: User, T=AgentTraceRun):
+    """chat_turn: yalnız sahibi (admin hepsini görür). `T`: alias (üst / alt çalıştırma sorguları için)."""
     if u.role == Role.ADMIN:
         return true()
-    return or_(AgentTraceRun.kind != "chat_turn", AgentTraceRun.user_id == u.id) & \
-        or_(AgentTraceRun.agent_mode.is_(None), AgentTraceRun.agent_mode != "chat", AgentTraceRun.user_id == u.id)
+    return or_(T.kind != "chat_turn", T.user_id == u.id) & \
+        or_(T.agent_mode.is_(None), T.agent_mode != "chat", T.user_id == u.id)
 
 
+# Çalıştırmanın okunabilir başlığını (sohbet sorusu ya da investigation başlığı) üreten SQL ifadesini döner.
+def _title_col(T=AgentTraceRun):
+    """Kayıtlar yazılırken maskelenmiştir (DLP); burada ham veri üretilmez."""
+    msg = select(func.left(Message.content, 200)).where(cast(Message.id, String) == T.platform_run_id) \
+        .correlate(T).limit(1).scalar_subquery()
+    inv = select(func.left(Investigation.title, 200)).where(Investigation.id == T.investigation_id) \
+        .correlate(T).limit(1).scalar_subquery()
+    # özel agent: çalıştırma kaydındaki girdi (agent_runs.inputs yazılırken maskelenir)
+    ag = select(func.left(AgentRun.inputs["input"].astext, 200)).where(AgentRun.run_id == T.run_id) \
+        .correlate(T).limit(1).scalar_subquery()
+    return case((T.kind == "chat_turn", msg), (T.kind == "custom_agent", ag), else_=inv)
+
+
+# Çalıştırmanın agent adını üreten SQL ifadesini döner (gömülü agent'ta NULL).
+def _agent_name_col(T=AgentTraceRun):
+    return select(Agent.name).where(Agent.id == T.agent_id).correlate(T).limit(1).scalar_subquery()
+
+
+# Oturum anahtarı: aynı sohbete (conversation) ait turlar tek oturumdur; sohbeti olmayan çalıştırma (manuel /
+# zamanlanmış analiz) kendi investigation'ı ile tek başına bir oturumdur.
+def _session_key(T=AgentTraceRun):
+    return func.coalesce(cast(T.conversation_id, String), cast(T.investigation_id, String))
+
+
+# Çalıştırmanın oturumundaki (aynı sohbet) üst düzey çalıştırmaları başlangıç sırasıyla döner.
+async def _session(s: AsyncSession, u: User, run: AgentTraceRun) -> list[dict]:
+    key = run.conversation_id or run.investigation_id
+    if key is None or run.parent_run_id:
+        return []
+    rows = (await s.execute(
+        select(AgentTraceRun, _title_col().label("title"))
+        .where(_session_key() == str(key), AgentTraceRun.parent_run_id.is_(None), _visible(u))
+        .order_by(AgentTraceRun.started_at, AgentTraceRun.run_id))).all()
+    return [{"trace_id": str(r.id), "run_id": r.run_id, "kind": r.kind, "trigger": r.trigger,
+             "status": svc.effective_status(r), "started_at": r.started_at, "duration_ms": r.duration_ms,
+             "title": title} for r, title in rows]
+
+
+# Run'ın başlığını tek sorguyla okur.
+async def _title(s: AsyncSession, r: AgentTraceRun) -> str | None:
+    return (await s.execute(select(_title_col()).where(AgentTraceRun.id == r.id))).scalar_one_or_none()
+
+
+# Trace run'ını kimliğine ya da run_id'sine göre, görünürlük filtresiyle getirir.
 async def _run(s: AsyncSession, u: User, key: str) -> AgentTraceRun:
     q = select(AgentTraceRun).where(_visible(u))
     try:
@@ -54,6 +105,7 @@ async def _run(s: AsyncSession, u: User, key: str) -> AgentTraceRun:
     return row
 
 
+# Trace run kaydını API yanıt sözlüğüne çevirir.
 def _run_out(r: AgentTraceRun) -> dict:
     st = svc.effective_status(r)
     return {"trace_id": str(r.id), "run_id": r.run_id, "kind": r.kind, "graph": r.graph, "trigger": r.trigger,
@@ -71,15 +123,31 @@ def _run_out(r: AgentTraceRun) -> dict:
 
 
 # ---------------------------------------------------------------- liste
+# Trace run'larını ve trace'i olmayan eski investigation'ları filtreleyerek listeler.
 @router.get("/agent-traces")
 async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_turn|custom_agent)$"),
                       status: str | None = Query(None, max_length=16), trigger: str | None = Query(None, max_length=16),
                       q: str | None = Query(None, max_length=160), recorded: bool | None = None,
                       agent_id: uuid.UUID | None = None, agent_version: str | None = Query(None, max_length=32),
                       agent_mode: str | None = Query(None, pattern="^(chat|scheduled|test|manual|watch|import)$"),
-                      page: int = 1, size: int = 50,
+                      include_children: bool = False, group: bool = True, page: int = 1, size: int = 50,
                       u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
-    """Kayıtlı trace run'ları + trace'i olmayan (eski) investigation'lar (`recorded: false`)."""
+    """Kayıtlı trace run'ları + trace'i olmayan (eski) investigation'lar (`recorded: false`). Üst çalıştırması
+    kullanıcıya görünen alt çalıştırmalar (sohbet turunun analizi) ayrı satır olmaz: üst satırda `child_count`,
+    `child_run_ids` olarak döner (`include_children=true` eski davranış). `q` run_id, başlık ve alt run_id'de arar.
+
+    Oturum: aynı sohbete (conversation) ait turlar tek satırda toplanır; satır oturumun İLK
+    çalıştırmasıdır, `session_count` çalıştırma sayısı, `session_last_at` son çalıştırmanın başlangıcıdır (sıralama
+    buna göredir). Tür / durum / tetikleyici / metin filtresi verildiğinde ya da `group=false` ile her çalıştırma
+    ayrı satırdır (filtre tek tek çalıştırmalara uygulanır); `session_count` yine döner."""
+    par, kid, sib = aliased(AgentTraceRun), aliased(AgentTraceRun), aliased(AgentTraceRun)
+    same = (_session_key(sib) == _session_key()) & sib.parent_run_id.is_(None) & _visible(u, sib)
+    earlier = select(sib.id).where(same, or_(sib.started_at < AgentTraceRun.started_at,
+                                             (sib.started_at == AgentTraceRun.started_at)
+                                             & (sib.run_id < AgentTraceRun.run_id))).exists()
+    grouped = group and not (kind or status or trigger or q)
+    has_parent = select(par.id).where(par.run_id == AgentTraceRun.parent_run_id, _visible(u, par)).exists()
+    kids = select(kid.run_id).where(kid.parent_run_id == AgentTraceRun.run_id).correlate(AgentTraceRun)
     t = select(cast(AgentTraceRun.id, String).label("trace_id"), AgentTraceRun.run_id, AgentTraceRun.kind,
                AgentTraceRun.trigger, AgentTraceRun.status, AgentTraceRun.started_at, AgentTraceRun.duration_ms,
                AgentTraceRun.event_count, cast(AgentTraceRun.investigation_id, String).label("investigation_id"),
@@ -90,8 +158,21 @@ async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_tu
                func.coalesce(cast(AgentTraceRun.agent_id, String), str(SYSTEM_AGENT_ID)).label("agent_id"),
                func.coalesce(AgentTraceRun.agent_version, "builtin").label("agent_version"),
                func.coalesce(AgentTraceRun.agent_mode, case((AgentTraceRun.kind == "chat_turn", "chat"),
-                                                            else_=func.lower(AgentTraceRun.trigger))).label("agent_mode")
+                                                            else_=func.lower(AgentTraceRun.trigger))).label("agent_mode"),
+               _title_col().label("title"),
+               select(func.count()).select_from(kids.subquery()).scalar_subquery().label("child_count"),
+               select(func.string_agg(kids.subquery().c.run_id, ",")).scalar_subquery().label("child_run_ids"),
+               _agent_name_col().label("agent_name"),
+               func.greatest(select(func.count()).select_from(sib).where(same).correlate(AgentTraceRun)
+                             .scalar_subquery(), 1).label("session_count"),
+               func.coalesce(select(func.max(sib.started_at)).where(same).correlate(AgentTraceRun)
+                             .scalar_subquery(), AgentTraceRun.started_at).label("session_last_at"),
+               cast(AgentTraceRun.conversation_id, String).label("conversation_id"),
                ).where(_visible(u))
+    if grouped:
+        t = t.where(or_(_session_key().is_(None), AgentTraceRun.parent_run_id.isnot(None), ~earlier))
+    if not include_children:
+        t = t.where(or_(AgentTraceRun.parent_run_id.is_(None), ~has_parent))
     legacy = select(null().cast(String).label("trace_id"), Investigation.run_id, literal("analysis").label("kind"),
                     cast(Investigation.trigger, String).label("trigger"),
                     func.lower(cast(Investigation.status, String)).label("status"),
@@ -100,7 +181,11 @@ async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_tu
                     Investigation.run_id.label("thread_id"), null().cast(String).label("parent_run_id"),
                     false().label("recorded"), literal(0).label("problems"), literal(0).label("truncated_count"),
                     literal(str(SYSTEM_AGENT_ID)).label("agent_id"), literal("builtin").label("agent_version"),
-                    func.lower(cast(Investigation.trigger, String)).label("agent_mode")
+                    func.lower(cast(Investigation.trigger, String)).label("agent_mode"),
+                    func.left(Investigation.title, 200).label("title"), literal(0).label("child_count"),
+                    null().cast(String).label("child_run_ids"), null().cast(String).label("agent_name"),
+                    literal(1).label("session_count"), Investigation.created_at.label("session_last_at"),
+                    null().cast(String).label("conversation_id")
                     ).where(~select(AgentTraceRun.id).where(AgentTraceRun.investigation_id == Investigation.id)
                             .exists())
     u_all = union_all(t, legacy).subquery()
@@ -112,7 +197,9 @@ async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_tu
     if trigger:
         stmt = stmt.where(func.lower(u_all.c.trigger) == trigger.lower())
     if q:
-        stmt = stmt.where(u_all.c.run_id.ilike(f"%{q}%"))
+        like = f"%{q}%"
+        stmt = stmt.where(or_(u_all.c.run_id.ilike(like), u_all.c.title.ilike(like),
+                              u_all.c.child_run_ids.ilike(like), u_all.c.agent_name.ilike(like)))
     if recorded is not None:
         stmt = stmt.where(u_all.c.recorded == recorded)
     if agent_id:
@@ -123,7 +210,8 @@ async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_tu
         stmt = stmt.where(u_all.c.agent_mode == agent_mode)
     page, size = max(1, page), max(1, min(size, 200))
     total = (await s.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
-    rows = (await s.execute(stmt.order_by(u_all.c.started_at.desc(), u_all.c.run_id.desc())
+    order = u_all.c.session_last_at if grouped else u_all.c.started_at
+    rows = (await s.execute(stmt.order_by(order.desc(), u_all.c.run_id.desc())
                             .limit(size).offset((page - 1) * size))).mappings().all()
     now = datetime.now(timezone.utc)
     items = []
@@ -132,11 +220,14 @@ async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_tu
         if d["recorded"] and d["status"] == "running" and \
                 (now - d["started_at"]).total_seconds() > svc.STALE_AFTER_S:
             d["status"] = "interrupted"
+        d["child_run_ids"] = [x for x in (d.get("child_run_ids") or "").split(",") if x]
         items.append(d)
-    return {"items": items, "total": total, "page": page, "size": size, "pages": (total + size - 1) // size}
+    return {"items": items, "total": total, "page": page, "size": size, "pages": (total + size - 1) // size,
+            "grouped": grouped}
 
 
 # ---------------------------------------------------------------- run detayı
+# Olay payload'ından liste için kısa özet üreten SQL ifadesini döner.
 def _summary_col():
     p = AgentTraceEvent.payload
     errs = case((func.jsonb_typeof(p["errors"]) == "array", func.jsonb_array_length(p["errors"])), else_=null())
@@ -146,21 +237,26 @@ def _summary_col():
         "mode", p["mode"], "type", p["type"], "parser", p["parser"], "finish_reason", p["finish_reason"],
         "source", p["source"], "combined", p["combined"], "node_error", p["error"]["error_type"],
         "nodes", p["nodes"], "capture_failed", p["_capture_failed"], "streamed", p["streamed"],
-        "provider_response_status", p["provider_response_status"]))
+        "provider_response_status", p["provider_response_status"],
+        "input_tokens", p["usage"]["input_tokens"], "output_tokens", p["usage"]["output_tokens"],
+        "skip_reason", p["node_update"]["extra_decision"]["reason"]))
 
 
+# Olay listesinde dönülecek (payload'sız) kolonları döner.
 def _meta_cols():
     e = AgentTraceEvent
     return (e.id, e.sequence, e.ts, e.event_type, e.node, e.node_exec_id, e.step, e.attempt, e.call_id,
             e.related_call_id, e.status, e.duration_ms, e.truncated, e.size_bytes, _summary_col().label("summary"))
 
 
+# Olay satırını API yanıt sözlüğüne çevirir.
 def _meta(r) -> dict:
     d = dict(r._mapping)
     d["event_id"] = str(d.pop("id"))
     return d
 
 
+# Trace run'ını ve olay listesini (payload'sız) döner.
 @router.get("/agent-traces/{key}")
 async def trace_detail(key: str, request: Request, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                        s: AsyncSession = Depends(db)) -> dict:
@@ -175,8 +271,8 @@ async def trace_detail(key: str, request: Request, u: User = Depends(perm(P.OBSE
                         "trigger": getattr(inv.trigger, "value", str(inv.trigger)),
                         "status": getattr(inv.status, "value", str(inv.status)).lower(),
                         "investigation_id": str(inv.id), "thread_id": inv.run_id, "started_at": inv.created_at,
-                        "duration_ms": inv.duration_ms, "capture": "none"},
-                "events": [], "children": [], "parent": None, "langsmith_url": None}
+                        "duration_ms": inv.duration_ms, "capture": "none", "title": inv.title},
+                "events": [], "children": [], "parent": None, "langsmith_url": None, "session": []}
     evs = (await s.execute(select(*_meta_cols()).where(AgentTraceEvent.trace_run_id == run.id)
                            .order_by(AgentTraceEvent.sequence))).all()
     kids = (await s.execute(select(AgentTraceRun).where(AgentTraceRun.parent_run_id == run.run_id, _visible(u))
@@ -193,11 +289,33 @@ async def trace_detail(key: str, request: Request, u: User = Depends(perm(P.OBSE
                                           5))["url"]
         except Exception:  # noqa: BLE001
             url = None
-    return {"run": _run_out(run), "events": [_meta(r) for r in evs],
-            "children": [_run_out(k) for k in kids], "parent": _run_out(parent) if parent else None,
-            "langsmith_url": url}
+    # Tek akış: alt çalıştırmaların olayları da döner (arayüz üst akışın ilgili node'una yerleştirir)
+    children = []
+    for k in kids:
+        kev = (await s.execute(select(*_meta_cols()).where(AgentTraceEvent.trace_run_id == k.id)
+                               .order_by(AgentTraceEvent.sequence))).all()
+        children.append({**_run_out(k), "title": await _title(s, k), "events": [_meta(r) for r in kev]})
+    return {"run": {**_run_out(run), "title": await _title(s, run), **await _agent_info(s, run)},
+            "events": [_meta(r) for r in evs],
+            "children": children, "parent": _run_out(parent) if parent else None, "langsmith_url": url,
+            "session": await _session(s, u, run)}
 
 
+# Özel agent çalıştırması için agent adını ve node etiket / tür sözlüğünü döner.
+async def _agent_info(s: AsyncSession, run: AgentTraceRun) -> dict:
+    """`nodes`: {node_id: {label, type}} — adım listesinde kimlik yerine tasarımdaki ad gösterilir. Çalıştırma kaydı
+    node'lar çalıştıkça dolar; kayıt yoksa (eski / silinmiş) boş döner ve arayüz node kimliğini gösterir."""
+    if run.kind != "custom_agent":
+        return {}
+    name = (await s.execute(select(Agent.name).where(Agent.id == run.agent_id))).scalar_one_or_none() \
+        if run.agent_id else None
+    rows = (await s.execute(select(AgentRun.nodes).where(AgentRun.run_id == run.run_id))).scalar_one_or_none()
+    nodes = {str(n["node_id"]): {"label": n.get("label"), "type": n.get("type")}
+             for n in (rows or []) if isinstance(n, dict) and n.get("node_id")}
+    return {"agent_name": name, "nodes": nodes}
+
+
+# Tek bir trace olayını payload'ıyla döner.
 @router.get("/agent-traces/{key}/events/{event_id}")
 async def event_detail(key: str, event_id: uuid.UUID, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                        s: AsyncSession = Depends(db)) -> dict:
@@ -209,6 +327,7 @@ async def event_detail(key: str, event_id: uuid.UUID, u: User = Depends(perm(P.O
     return _full(e)
 
 
+# Trace olayını tüm alanlarıyla sözlüğe çevirir.
 def _full(e: AgentTraceEvent) -> dict:
     return {"event_id": str(e.id), "sequence": e.sequence, "ts": e.ts, "event_type": e.event_type, "node": e.node,
             "node_exec_id": e.node_exec_id, "step": e.step, "attempt": e.attempt, "call_id": e.call_id,
@@ -216,11 +335,13 @@ def _full(e: AgentTraceEvent) -> dict:
             "truncated": e.truncated, "size_bytes": e.size_bytes, "payload": e.payload}
 
 
+# Run'ın verilen koşullara uyan olaylarını sıra numarasına göre getirir.
 async def _events(s, run_id, *conds) -> list[AgentTraceEvent]:
     return list((await s.execute(select(AgentTraceEvent).where(AgentTraceEvent.trace_run_id == run_id, *conds)
                                  .order_by(AgentTraceEvent.sequence))).scalars())
 
 
+# Bir node çalıştırmasının State In, Node Update, State Out ve diff bilgisini döner.
 @router.get("/agent-traces/{key}/node-execs/{exec_id}")
 async def node_exec(key: str, exec_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                     s: AsyncSession = Depends(db)) -> dict:
@@ -268,6 +389,7 @@ async def node_exec(key: str, exec_id: str, u: User = Depends(perm(P.OBSERVABILI
     }
 
 
+# Bir LLM çağrısının istek, yanıt ve ona bağlı parser olaylarını döner.
 @router.get("/agent-traces/{key}/calls/{call_id}")
 async def call_detail(key: str, call_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                       s: AsyncSession = Depends(db)) -> dict:
@@ -290,6 +412,7 @@ async def call_detail(key: str, call_id: str, u: User = Depends(perm(P.OBSERVABI
     return {"call_id": llm_id or call_id, "events": out}
 
 
+# Hatadan sonra aynı node'da gelen retry isteğini ya da fallback işaretini bulur.
 async def _followup(s, run_id, err: AgentTraceEvent) -> dict:
     """Hatadan sonra aynı node çalıştırmasındaki ilk LLM isteği (retry) ya da açık fallback işareti."""
     nxt = await _events(s, run_id, AgentTraceEvent.node_exec_id == err.node_exec_id,
@@ -304,6 +427,7 @@ async def _followup(s, run_id, err: AgentTraceEvent) -> dict:
 
 
 # ---------------------------------------------------------------- canlı takip (SSE)
+# Trace olaylarının metadata'sını SSE ile canlı stream eder.
 @router.get("/agent-traces/{key}/stream")
 async def stream(key: str, request: Request, after: int = Query(0, ge=0),
                  last_event_id: str | None = Header(None, alias="Last-Event-ID"),
@@ -314,6 +438,7 @@ async def stream(key: str, request: Request, after: int = Query(0, ge=0),
     rid, start = run.id, int(last_event_id) if last_event_id and last_event_id.isdigit() else after
     sm, sid = request.app.state.rt.sm, getattr(request.state, "session_id", None)
 
+    # Yeni trace olaylarını periyodik sorgulayıp SSE olarak gönderir.
     async def gen():
         last, idle = start, 0
         while True:

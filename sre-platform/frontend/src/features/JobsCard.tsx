@@ -8,7 +8,7 @@ import { useAuth } from "@/services/auth";
 import { cn, fmtDuration, fmtRelative } from "@/lib/utils";
 import type { Job, JobRun } from "@/types/api";
 
-const JOB_TR: Record<string, string> = { watch: "Watch (sürekli monitoring)", health_check: "Health check", retention: "Retention / cleanup" };
+const JOB_TR: Record<string, string> = { watch: "Sağlık kontrolü (sürekli monitoring)", health_check: "Periyodik inceleme", retention: "Retention / cleanup" };
 
 /** Zamanlanmış işler (sre-worker). Kiralama sayesinde bir iş aynı anda tek worker'da çalışır. */
 export function JobsCard() {
@@ -56,13 +56,14 @@ export function JobsCard() {
                     <>
                       son: {fmtRelative(r.finished_at ?? r.started_at)} ·{" "}
                       <span className={r.status === "FAILED" ? "text-st-critical-ink" : r.status === "RUNNING" ? "text-accent-text" : "text-ink-2"}>
-                        {r.status === "SUCCEEDED" ? "başarılı" : r.status === "FAILED" ? "başarısız" : "çalışıyor"}
+                        {r.status === "SUCCEEDED" ? (r.result?.skipped ? "atlandı" : "başarılı") : r.status === "FAILED" ? "başarısız" : "çalışıyor"}
                       </span>
+                      {typeof r.result?.skipped === "string" && <span className="text-st-warning-ink"> · {r.result.skipped}</span>}
                       {invId && (
                         <>
                           {" · "}
                           <Link to={`/investigations/${invId}`} className="hover:text-ink">
-                            investigation →
+                            inceleme →
                           </Link>
                         </>
                       )}

@@ -8,7 +8,7 @@ const play = (events: AgentEvent[], s: RunState = runReducer(initialRun, { type:
   events.reduce((acc, e) => runReducer(acc, { type: "event", event: e }), s);
 
 describe("runReducer", () => {
-  it("tam bir sohbet turunu adımlara, araçlara ve metne dönüştürür", () => {
+  it("tam bir danışma turunu adımlara, araçlara ve metne dönüştürür", () => {
     const s = play([
       ev("agent_thinking", { step: "start", message: "Güncel telemetri analizi yapılacak." }),
       ev("investigation_started", { investigation_id: "inv-1" }),

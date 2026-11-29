@@ -35,6 +35,7 @@ THRESHOLD: contextvars.ContextVar[float] = contextvars.ContextVar("episode_simil
 MAX_LOCK_PAIRS = 5
 
 
+# Metni azami uzunluğa kırpar.
 def _t(s: str | None, n: int) -> str | None:
     if not s:
         return None
@@ -43,6 +44,7 @@ def _t(s: str | None, n: int) -> str | None:
 
 
 # ---------------------------------------------------------------- parmak izi
+# Rapordan deterministik belirti etiketlerini (parmak izi) üretir.
 def fingerprint(report: dict[str, Any] | None) -> dict[str, Any]:
     """Rapordan deterministik belirti etiketleri. Aynı rapor → aynı etiketler (sıralı, tekrarsız)."""
     report = report or {}
@@ -70,6 +72,7 @@ def fingerprint(report: dict[str, Any] | None) -> dict[str, Any]:
             "mechanism": caus.get("primary_mechanism")}
 
 
+# İki episode parmak izi arasındaki benzerlik skorunu ve ortak belirtileri hesaplar.
 def similarity(a: dict[str, Any], b: dict[str, Any]) -> tuple[float, list[str]]:
     """0..1 skor + ortak belirtiler. Belirti örtüşmesi (Jaccard) 0.5, mechanism 0.35, uygulama örtüşmesi 0.15."""
     sa_, sb = set(a.get("symptoms") or []), set(b.get("symptoms") or [])
@@ -87,6 +90,7 @@ def similarity(a: dict[str, Any], b: dict[str, Any]) -> tuple[float, list[str]]:
 
 
 # ---------------------------------------------------------------- sonuç
+# Geri bildirim verdict'lerinden episode outcome'unu ve sayılarını belirler.
 def outcome_of(verdicts: list[Verdict]) -> tuple[str, dict[str, int]]:
     c = {"correct": verdicts.count(Verdict.CORRECT), "partial": verdicts.count(Verdict.PARTIALLY_CORRECT),
          "incorrect": verdicts.count(Verdict.INCORRECT)}
@@ -99,6 +103,7 @@ def outcome_of(verdicts: list[Verdict]) -> tuple[str, dict[str, int]]:
     return "partially_confirmed", c
 
 
+# Investigation ile ilişkili en son incident'ı bulur.
 async def _incident_for(s: AsyncSession, inv_id: uuid.UUID) -> Incident | None:
     """Doğrudan (incidents.investigation_id) ya da bağlantıyla ilişkili en son incident."""
     linked = select(IncidentInvestigation.incident_id).where(IncidentInvestigation.investigation_id == inv_id)
@@ -107,6 +112,7 @@ async def _incident_for(s: AsyncSession, inv_id: uuid.UUID) -> Incident | None:
     return (await s.execute(stmt)).scalar_one_or_none()
 
 
+# Incident'ın root cause ve önerilen eylemlerinden çözüm metnini üretir.
 def _resolution(inc: Incident | None) -> str | None:
     if inc is None or not (inc.root_cause or inc.recommended_actions):
         return None
@@ -120,6 +126,7 @@ def _resolution(inc: Incident | None) -> str | None:
 
 
 # ---------------------------------------------------------------- yazma
+# Episode'u kaynak kayıtlardan (rapor, incident, feedback) yeniden hesaplar.
 async def refresh(s: AsyncSession, inv_id: uuid.UUID, *, inv: Investigation | None = None) -> AgentEpisode | None:
     """Episode'u kaynak kayıtlardan yeniden hesaplar (idempotent). Kayda değer değilse yazmaz / varsa siler."""
     inv = inv or await s.get(Investigation, inv_id)
@@ -158,6 +165,7 @@ async def refresh(s: AsyncSession, inv_id: uuid.UUID, *, inv: Investigation | No
     return ep
 
 
+# Episodic memory yazımı için MEMORY_WRITE olayı yayınlar.
 def _observe(ep: AgentEpisode, inv: Investigation) -> None:
     """Episodic memory yazımı → MEMORY_WRITE (gözlem; hata akışı etkilemez)."""
     from ..memory import events
@@ -167,6 +175,7 @@ def _observe(ep: AgentEpisode, inv: Investigation) -> None:
                             "trigger": ep.trigger, "has_resolution": bool(ep.resolution)})
 
 
+# Ayar açıksa doğrulanmış episode'dan unverified semantic memory kaydı çıkarır.
 async def _extract(s: AsyncSession, ep: AgentEpisode, inv: Investigation) -> None:
     """Settings: auto_extraction_enabled (varsayılan KAPALI). Doğrulanmış episode → unverified semantic olgu."""
     from ..memory import events
@@ -178,6 +187,7 @@ async def _extract(s: AsyncSession, ep: AgentEpisode, inv: Investigation) -> Non
     await manager.extract_from_episode(s, ep, inv, cfg)
 
 
+# Incident'a bağlı investigation'ların episode'larını yeniler.
 async def refresh_for_incident(s: AsyncSession, inc: Incident) -> int:
     ids = {inc.investigation_id} - {None}
     ids |= set((await s.execute(select(IncidentInvestigation.investigation_id)
@@ -188,6 +198,7 @@ async def refresh_for_incident(s: AsyncSession, inc: Incident) -> int:
     return n
 
 
+# Episode yenilemesini, hata olsa da çağıran akışı bozmayacak şekilde çalıştırır.
 async def safe_refresh(s: AsyncSession, *, inv_id: uuid.UUID | None = None, incident: Incident | None = None) -> None:
     """Kaynak kaydı yazan akışın (incident geçişi, feedback, investigation tamamlanması) bozulmaması için:
     episode hatası savepoint içinde kalır ve loglanır; asıl işlem sürer."""
@@ -203,6 +214,7 @@ async def safe_refresh(s: AsyncSession, *, inv_id: uuid.UUID | None = None, inci
                                                        "error": f"{type(e).__name__}: {str(e)[:200]}"})
 
 
+# Episode'u olmayan tamamlanmış investigation'lar için episode oluşturur.
 async def backfill(s: AsyncSession, *, limit: int = 5000) -> int:
     """Episode'u olmayan tamamlanmış investigation'lar için (en yeni önce). Tekrar çalıştırmak güvenlidir."""
     has = select(AgentEpisode.investigation_id)
@@ -217,6 +229,7 @@ async def backfill(s: AsyncSession, *, limit: int = 5000) -> int:
 
 
 # ---------------------------------------------------------------- okuma
+# Episode'u memory sonucunda kullanılacak kısa sözlüğe çevirir.
 def brief(e: AgentEpisode, *, score: float | None = None, shared: list[str] | None = None) -> dict[str, Any]:
     out = {"ref": f"inv:{e.investigation_id}", "at": e.created_at.astimezone(timezone.utc).isoformat(
                timespec="seconds").replace("+00:00", "Z"),
@@ -231,6 +244,7 @@ def brief(e: AgentEpisode, *, score: float | None = None, shared: list[str] | No
     return out
 
 
+# Parmak izine göre benzer episode'ları benzerlik skoruyla sıralı döner.
 async def similar(s: AsyncSession, fp: dict[str, Any], *, apps: list[str], exclude_id: uuid.UUID | None = None,
                   since_days: int | None = 180, limit: int = 5) -> list[dict[str, Any]]:
     """Parmak izine göre benzer episode'lar (skor ≥ MIN_SIMILARITY), skora göre; reddedilenler de döner
@@ -262,6 +276,7 @@ async def similar(s: AsyncSession, fp: dict[str, Any], *, apps: list[str], exclu
     return [brief(e, score=sc, shared=sh) for sc, _, e, sh in scored[:limit]]
 
 
+# Episode'larda metin, mechanism ve uygulamaya göre arama yapar.
 async def search(s: AsyncSession, *, q: str | None = None, mechanism: str | None = None, apps: list[str] | None = None,
                  since: datetime | None = None, outcomes: list[str] | None = None,
                  limit: int = 5) -> list[dict[str, Any]]:
@@ -282,6 +297,7 @@ async def search(s: AsyncSession, *, q: str | None = None, mechanism: str | None
     return [brief(e) for e in (await s.execute(stmt.limit(limit))).scalars()]
 
 
+# Episode sayılarını outcome'a göre özetler.
 async def stats(s: AsyncSession) -> dict[str, Any]:
     rows = (await s.execute(select(AgentEpisode.outcome, func.count()).group_by(AgentEpisode.outcome))).all()
     by = {o: 0 for o in OUTCOMES} | {o: n for o, n in rows}

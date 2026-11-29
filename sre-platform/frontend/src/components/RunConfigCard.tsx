@@ -4,15 +4,15 @@ import { Card, Disclosure, Field } from "@/components/ui/primitives";
 import { llmRunText, reasonLabel, sourceLabel } from "@/lib/runconfig";
 import type { InvestigationDetail } from "@/types/api";
 
-/** "Bu çalıştırmada kullanılanlar": agent, model (+ seçimin kaynağı), MCP connector. Değerler koşu başında dondurulan
+/** "Bu run'da kullanılanlar": agent, model (+ seçimin kaynağı), MCP connector. Değerler run başında dondurulan
  *  yapılandırma kaydından gelir (investigations.config_snapshot); kayıtta olmayan alan "kaydedilmedi" yazar. */
 export function RunConfigCard({ inv, canOpenSettings }: { inv: InvestigationDetail; canOpenSettings?: boolean }) {
   const snap = inv.config_snapshot;
   if (!snap) {
     return (
       <Card className="p-3">
-        <div className="text-xs font-medium text-ink">Bu çalıştırmada kullanılanlar</div>
-        <p className="mt-1 text-xs text-muted">Bu çalıştırma için yapılandırma kaydı yok (kayıt özelliğinden önce çalışmış).</p>
+        <div className="text-xs font-medium text-ink">Bu run'da kullanılanlar</div>
+        <p className="mt-1 text-xs text-muted">Bu run için yapılandırma kaydı yok (kayıt özelliğinden önce çalışmış).</p>
       </Card>
     );
   }
@@ -23,7 +23,7 @@ export function RunConfigCard({ inv, canOpenSettings }: { inv: InvestigationDeta
   const writer = inv.explanation_source;
   return (
     <Card className="p-3">
-      <div className="text-xs font-medium text-ink">Bu çalıştırmada kullanılanlar</div>
+      <div className="text-xs font-medium text-ink">Bu run'da kullanılanlar</div>
       <dl className="mt-2 divide-y divide-line border-t border-line">
         <Field label="Agent">Gömülü SRE Agent</Field>
         <Field label={<span title="Model: analiz açıklamasını yazan dil modeli. Risk score ve evidence modelden bağımsız, kuralla hesaplanır.">Model</span>}>
@@ -59,7 +59,7 @@ export function RunConfigCard({ inv, canOpenSettings }: { inv: InvestigationDeta
         </p>
       )}
       {llm.model_override_ignored && (
-        <p className="mt-2 text-2xs text-st-warning-ink">Üst bardaki model seçimi izinli model listesinde olmadığı için bu çalıştırmada uygulanmadı.</p>
+        <p className="mt-2 text-2xs text-st-warning-ink">Üst bardaki model seçimi izinli model listesinde olmadığı için bu run'da uygulanmadı.</p>
       )}
       {llm.run?.stage === "answer" && llm.effective?.rca && !llm.effective.rca.model && (
         <p className="mt-2 text-2xs text-muted">Yanıt deterministik özetle üretildi: {reasonLabel(llm.effective.rca.reason)}.</p>
@@ -82,7 +82,7 @@ export function RunConfigCard({ inv, canOpenSettings }: { inv: InvestigationDeta
         <JsonView value={snap} open={1} maxH="max-h-64" />
         {canOpenSettings && (
           <p className="mt-2 text-2xs text-muted">
-            Ayar değişikliği süren çalıştırmayı etkilemez; bir sonraki çalıştırmadan itibaren geçerlidir.{" "}
+            Ayar değişikliği süren run'ı etkilemez; bir sonraki run'dan itibaren geçerlidir.{" "}
             <Link to="/settings/llm" className="text-accent-text hover:underline">
               Model ayarlarını aç
             </Link>

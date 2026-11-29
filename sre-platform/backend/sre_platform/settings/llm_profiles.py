@@ -30,6 +30,7 @@ from .schemas import LLM_PROVIDERS
 TASKS = ("chat", "rca")
 
 
+# Ortamdaki Claude yapılandırmasını bir kez iki LLM profili olarak kaydeder.
 async def seed(s: AsyncSession, rt) -> None:
     """Ortamdaki Claude yapılandırmasını iki profil olarak bir kez kaydeder. Görev yönlendirmesi boş kalır (= ortam);
     yani tohumlama davranışı DEĞİŞTİRMEZ."""
@@ -52,17 +53,20 @@ async def seed(s: AsyncSession, rt) -> None:
     await s.flush()
 
 
+# İçinde bulunulan ayın başlangıç zamanını döner.
 def month_start() -> datetime:
     n = datetime.now(timezone.utc)
     return n.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
+# Modelin bu ayki toplam LLM maliyetini döner.
 async def month_cost(s: AsyncSession, model: str) -> Decimal | None:
     v = await s.scalar(select(func.sum(LlmRun.cost_usd)).where(LlmRun.kind == "llm", LlmRun.model == model,
                                                                LlmRun.start_time >= month_start()))
     return v
 
 
+# LLM profilini secret değeri içermeyen API sözlüğüne çevirir.
 def out(p: LlmProfile, usage: Decimal | None = None) -> dict[str, Any]:
     lc = p.last_check or {}
     return {"id": str(p.id), "name": p.name, "provider": p.provider,
@@ -75,12 +79,14 @@ def out(p: LlmProfile, usage: Decimal | None = None) -> dict[str, Any]:
             "updated_at": p.updated_at.isoformat() if p.updated_at else None}
 
 
+# Profil için kısa timeout'lu Anthropic istemcisi oluşturur.
 def _client(p: LlmProfile, key: str):
     import anthropic
     kw = {"base_url": p.base_url} if p.base_url else {}
     return anthropic.Anthropic(api_key=key, timeout=min(p.timeout_s, 30), max_retries=0, **kw)
 
 
+# Hatayı maskeleyip tür ve mesaj olarak sınıflandırır.
 def _err(e: BaseException, key: str | None) -> tuple[str, str]:
     msg = redact_text(f"{type(e).__name__}: {e}")
     if key:
@@ -92,6 +98,7 @@ def _err(e: BaseException, key: str | None) -> tuple[str, str]:
     return kind, msg[:500]
 
 
+# LLM profilinin bağlantısını küçük bir çağrıyla test eder ve sonucu kaydeder.
 async def test(s: AsyncSession, p: LlmProfile) -> dict[str, Any]:
     if not LLM_PROVIDERS.get(p.provider, {}).get("supported"):
         res = {"ok": False, "kind": "unsupported", "message": "bu provider için doğrulanmış adapter yok"}
@@ -129,17 +136,20 @@ async def test(s: AsyncSession, p: LlmProfile) -> dict[str, Any]:
     return res
 
 
+# Profilin provider'ında kullanılabilir modelleri listeler.
 async def list_models(s: AsyncSession, p: LlmProfile) -> list[dict]:
     if p.base_url:
         await asyncio.to_thread(netguard.check_url, p.base_url)
     key = await secrets.resolve(s, p.secret_ref)
 
+    # Models API'den model listesini okur.
     def go():
         page = _client(p, key).models.list(limit=100)
         return [{"id": m.id, "display_name": m.display_name} for m in page.data]
     return await asyncio.to_thread(go)
 
 
+# LLM profilini adına göre getirir.
 async def by_name(s: AsyncSession, name: str | None) -> LlmProfile | None:
     if not name:
         return None
@@ -149,6 +159,7 @@ async def by_name(s: AsyncSession, name: str | None) -> LlmProfile | None:
 KNOWN_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
 
 
+# İzinli model listesini (allowlist) döner.
 def allowed_models(rt) -> frozenset[str]:
     """Model allowlist (P1.6): SRE_LLM_MODEL_ALLOWLIST verilmişse yalnız o; yoksa bilinen Claude 5 modelleri +
     ortamda (CLAUDE_MODEL / CLAUDE_RCA_MODEL) yapılandırılmış modeller."""
@@ -161,6 +172,7 @@ def allowed_models(rt) -> frozenset[str]:
                                       if m}
 
 
+# Etkili yönlendirmeden görev başına LLM profillerini secret'ları çözülmüş olarak hazırlar.
 async def task_profiles(s: AsyncSession, llm_eff: dict, *, allowed: frozenset[str] | None = None
                         ) -> tuple[dict[str, dict], dict[str, Any], list[str]]:
     """Etkili yönlendirmeden görev profilleri (secret çözülmüş) + snapshot bilgisi + notlar.

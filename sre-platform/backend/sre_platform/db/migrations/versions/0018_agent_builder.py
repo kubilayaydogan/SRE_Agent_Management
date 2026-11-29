@@ -22,6 +22,7 @@ depends_on = None
 SYSTEM_AGENT_ID = '5be00000-0000-4000-8000-000000000001'
 
 
+# Agent Builder tablolarını (agent'lar, sürümler, çalıştırmalar) oluşturur.
 def upgrade() -> None:
     op.create_table(
         'agents',
@@ -109,6 +110,7 @@ def upgrade() -> None:
                            'system', 'system')""")
 
 
+# Agent Builder tablolarını kaldırır.
 def downgrade() -> None:
     op.drop_constraint('ck_agent_trace_runs_kind', 'agent_trace_runs', schema='sre')
     op.execute("DELETE FROM sre.agent_trace_runs WHERE kind = 'custom_agent'")

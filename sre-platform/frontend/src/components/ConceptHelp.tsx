@@ -20,16 +20,16 @@ export const CONCEPTS: Record<ConceptKey, Concept> = {
       ["Kapasite", "Modelin bir çağrıda kabul ettiği en fazla girdi token'ı."],
       ["Çıktı bütçesi", "Yanıt için ayrılan token; girdi alanından düşülür."],
     ],
-    links: [{ label: "Bir çalıştırmanın LLM çağrılarını aç (Agent Trace)", to: "/agent-trace" }],
+    links: [{ label: "Bir run'ın LLM çağrılarını aç (Agent Trace)", to: "/agent-trace" }],
   },
   memory: {
-    what: "Memory, agent'ın önceki konuşmalardan ve çalıştırmalardan hatırladığı bilgidir. Güncel ölçümün yerine geçmez: geçmiş kayıt evidence sayılmaz, risk score'u değiştirmez.",
+    what: "Memory, agent'ın önceki danışmalardan ve run'lardan hatırladığı bilgidir. Güncel ölçümün yerine geçmez: geçmiş kayıt evidence sayılmaz, risk score'u değiştirmez.",
     why: "Agent bir yanıtta geçmiş bir incident'a ya da runbook'a atıf yaptıysa, bu bilginin nereden geldiğini buradan görürsünüz.",
     terms: [
-      ["Working memory", "Tek bir konuşma boyunca tutulan odak: hangi servis, hangi zaman aralığı."],
-      ["Short-term memory", "Aynı konuşmanın önceki mesajları."],
-      ["Long-term memory", "Konuşmalar arasında kalıcı kayıtlar: benzer geçmiş analizler, onaylı runbook'lar."],
-      ["Checkpoint", "Yarıda kalan bir turu sürdürmek için saklanan ara durum; uzun vadeli hafıza değildir."],
+      ["Working memory", "Tek bir danışma boyunca tutulan odak: hangi servis, hangi zaman aralığı."],
+      ["Short-term memory", "Aynı danışmanın önceki mesajları."],
+      ["Long-term memory", "Danışmalar arasında kalıcı kayıtlar: benzer geçmiş analizler, onaylı runbook'lar."],
+      ["Checkpoint", "Yarıda kalan bir soruyu sürdürmek için saklanan ara durum; uzun vadeli hafıza değildir."],
     ],
     links: [{ label: "Bilgi bankasını aç", to: "/knowledge" }],
   },
@@ -54,12 +54,12 @@ export const CONCEPTS: Record<ConceptKey, Concept> = {
     links: [{ label: "Bekleyen onayları aç", to: "/approvals" }],
   },
   trace: {
-    what: "Agent Trace, bir çalıştırmanın adım adım kaydıdır: agent hangi adımı (node) çalıştırdı, o adıma ne girdi, ne çıktı, hangi LLM çağrısı yapıldı.",
+    what: "Agent Trace, bir run'ın adım adım kaydıdır: agent hangi adımı (node) çalıştırdı, o adıma ne girdi, ne çıktı, hangi LLM çağrısı yapıldı.",
     why: "“Agent bu sonuca nasıl vardı?” sorusunun en ayrıntılı yanıtı buradadır. Önce Agent Activity'deki adım özetine, ayrıntı gerekince buraya bakın.",
     terms: [
       ["Node", "Workflow'un tek bir adımı; örneğin veri toplama ya da açıklama yazma."],
       ["State", "Adımlar arasında taşınan veri. Her adım state'in bir bölümünü değiştirir."],
-      ["Run", "Bir sorunun ya da zamanlanmış kontrolün baştan sona tek çalıştırması."],
+      ["Run", "Bir sorunun ya da zamanlanmış kontrolün baştan sona tek run'ı."],
     ],
     links: [{ label: "Adım özetini aç (Agent Activity)", to: "/activity" }],
   },
@@ -71,7 +71,7 @@ export const CONCEPTS: Record<ConceptKey, Concept> = {
       ["Evidence", "Bir çağrının döndürdüğü veriden çıkarılan, kimliği olan bulgu."],
       ["Sonuç durumu", "OK: veri geldi. EMPTY: yanıt geldi, kayıt yok. TIMEOUT / ERROR: yanıt alınamadı; bu veri 0 sayılmaz."],
     ],
-    links: [{ label: "Investigation geçmişini aç", to: "/investigations" }],
+    links: [{ label: "İncelemeleri aç", to: "/investigations" }],
   },
 };
 

@@ -147,7 +147,7 @@ export default function AgentMemoryPage() {
     <Page wide>
       <PageHeader
         title="Agent Memory"
-        description="Agent'ın önceki konuşma ve çalıştırmalardan ne hatırladığı ve bu bilgiyi ne zaman kullandığı"
+        description="Agent'ın önceki danışma ve run'lardan ne hatırladığı ve bu bilgiyi ne zaman kullandığı"
         meta={<ConceptHelp k="memory" />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -585,7 +585,7 @@ function ThreadDetailView({ id }: { id: string }) {
               ["Execution type", d.execution_type],
               ["Checkpoints", d.checkpoint_count],
               ["Active", d.active ? "evet" : "hayır"],
-              ["Investigation", d.investigation_id ? <Link className="text-accent hover:underline" to={`/investigations/${d.investigation_id}`}>{short(d.investigation_id, 8)}</Link> : "—"],
+              ["İnceleme", d.investigation_id ? <Link className="text-accent hover:underline" to={`/investigations/${d.investigation_id}`}>{short(d.investigation_id, 8)}</Link> : "—"],
             ]}
           />
           {d.context_window && (
@@ -643,7 +643,7 @@ function ThreadDetailView({ id }: { id: string }) {
       )}
       <div className="grid gap-4 xl:grid-cols-2">
         <Card>
-          <CardHeader title="Conversation Summary" description="Digest'ler (LLM çağrısız tur özetleri)" />
+          <CardHeader title="Conversation Summary" description="Digest'ler (LLM çağrısız soru özetleri)" />
           <CardBody>{d.conversation_summary?.length ? <JsonView value={d.conversation_summary} open={1} maxH="max-h-80" /> : <div className="text-xs text-muted">Özet yok</div>}</CardBody>
         </Card>
         <Card>

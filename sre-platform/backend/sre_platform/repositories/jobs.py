@@ -32,6 +32,7 @@ RETURNING j.id
 """)
 
 
+# Zamanlanmış iş tanımını oluşturur ya da yapılandırmadan günceller.
 async def ensure(s: AsyncSession, name: str, job_type: str, interval_seconds: int, params: dict | None = None,
                  enabled: bool = True) -> None:
     """Tanımı oluşturur; varsa aralık/parametre/etkinlik yapılandırmadan güncellenir (çalışma durumu korunur)."""
@@ -44,6 +45,7 @@ async def ensure(s: AsyncSession, name: str, job_type: str, interval_seconds: in
                                                      "enabled": stmt.excluded.enabled}))
 
 
+# Zamanı gelen işleri lease ile bu worker'a alır.
 async def claim(s: AsyncSession, worker: str, lease_seconds: int, n: int = 1) -> list[ScheduledJob]:
     ids = [r[0] for r in (await s.execute(CLAIM_SQL, {"worker": worker, "lease": lease_seconds, "n": n})).all()]
     if not ids:
@@ -52,6 +54,7 @@ async def claim(s: AsyncSession, worker: str, lease_seconds: int, n: int = 1) ->
                                  .execution_options(populate_existing=True))).scalars())
 
 
+# İşin lease süresini yeniler; lease başka worker'a geçtiyse False döner.
 async def renew(s: AsyncSession, job_id: uuid.UUID, worker: str, lease_seconds: int) -> bool:
     """Kirayı işin başlama anından itibaren yeniler. Kira başka worker'a geçtiyse False döner: iş çalıştırılmaz.
 
@@ -64,6 +67,7 @@ async def renew(s: AsyncSession, job_id: uuid.UUID, worker: str, lease_seconds: 
     return bool(res.rowcount)
 
 
+# İş için çalışıyor durumunda yeni bir çalıştırma kaydı açar.
 async def start_run(s: AsyncSession, job_id: uuid.UUID, worker: str) -> JobRun:
     r = JobRun(job_id=job_id, worker_id=worker, status=JobStatus.RUNNING)
     s.add(r)
@@ -71,6 +75,7 @@ async def start_run(s: AsyncSession, job_id: uuid.UUID, worker: str) -> JobRun:
     return r
 
 
+# Çalıştırma kaydını kapatır, lease'i bırakır ve sonraki çalışma zamanını ayarlar.
 async def finish_run(s: AsyncSession, run_id: uuid.UUID, job_id: uuid.UUID, worker: str, *, ok: bool,
                      result: dict[str, Any] | None = None, error: str | None = None) -> None:
     await s.execute(update(JobRun).where(JobRun.id == run_id).values(
@@ -81,10 +86,12 @@ async def finish_run(s: AsyncSession, run_id: uuid.UUID, job_id: uuid.UUID, work
                     .values(locked_by=None, locked_until=None))
 
 
+# Zamanlanmış işleri listeler.
 async def list_jobs(s: AsyncSession) -> list[ScheduledJob]:
     return list((await s.execute(select(ScheduledJob).order_by(ScheduledJob.name))).scalars())
 
 
+# Son iş çalıştırmalarını döner.
 async def recent_runs(s: AsyncSession, job_id: uuid.UUID | None = None, limit: int = 20) -> list[JobRun]:
     stmt = select(JobRun).order_by(JobRun.started_at.desc()).limit(limit)
     if job_id:
@@ -92,10 +99,12 @@ async def recent_runs(s: AsyncSession, job_id: uuid.UUID | None = None, limit: i
     return list((await s.execute(stmt)).scalars())
 
 
+# İşi açar ya da kapatır.
 async def set_enabled(s: AsyncSession, name: str, enabled: bool) -> None:
     await s.execute(update(ScheduledJob).where(ScheduledJob.name == name).values(enabled=enabled))
 
 
+# Belirtilen günden eski iş çalıştırma kayıtlarını siler.
 async def prune_runs(s: AsyncSession, keep_days: int) -> int:
     cut = datetime.now(timezone.utc) - timedelta(days=keep_days)
     res = await s.execute(text("DELETE FROM sre.job_runs WHERE started_at < :cut"), {"cut": cut})

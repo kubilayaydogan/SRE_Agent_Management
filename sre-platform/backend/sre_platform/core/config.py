@@ -6,11 +6,13 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 
+# Ortam değişkenini tam sayı olarak okur; yoksa varsayılanı döner.
 def _int(name: str, default: int) -> int:
     v = os.getenv(name)
     return int(v) if v not in (None, "") else default
 
 
+# Virgülle ayrılmış ortam değişkenini listeye çevirir.
 def _list(name: str, default: str = "") -> list[str]:
     return [x.strip() for x in os.getenv(name, default).split(",") if x.strip()]
 
@@ -51,11 +53,13 @@ class PlatformSettings:
     api_docs: bool = False                        # /api/docs ve /api/openapi.json (varsayılan kapalı)
     llm_model_allowlist: tuple[str, ...] = ()     # boş → bilinen Claude 5 modelleri + ortam modelleri (P1.6)
 
+    # LangGraph için sürücü öneki olmayan bağlantı dizesini döner.
     @property
     def libpq_url(self) -> str:
         """LangGraph (psycopg) için SQLAlchemy sürücü öneki olmadan bağlantı dizesi."""
         return self.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
+    # Log ve çıktılarda maskelenecek secret değerlerini listeler.
     def secrets(self) -> list[str]:
         out = [self.jwt_secret, self.admin_password, self.slack_webhook_url]
         if "@" in self.database_url and ":" in self.database_url.split("@", 1)[0]:
@@ -63,6 +67,7 @@ class PlatformSettings:
         return [s for s in out if s and len(s) >= 6]
 
 
+# Platform ayarlarını ortam değişkenlerinden yükler ve doğrular.
 def load_platform_settings() -> PlatformSettings:
     url = os.getenv("SRE_DATABASE_URL", "")
     if not url:
@@ -108,6 +113,7 @@ def load_platform_settings() -> PlatformSettings:
     )
 
 
+# Platform ayarlarını döner.
 @lru_cache(maxsize=1)
 def get_settings() -> PlatformSettings:
     return load_platform_settings()

@@ -1,4 +1,4 @@
-/** Bir çalıştırmada geçerli olan model ve seçim kaynağı metinleri (backend: settings/runtime.py effective_models).
+/** Bir run'da geçerli olan model ve seçim kaynağı metinleri (backend: settings/runtime.py effective_models).
  *  Öncelik (gömülü SRE Agent): üst bar seçimi > görev LLM profili > ortam değişkeni. Özel agent'lar kendi model
  *  ayarını kullanır (node > agent > profil). */
 import type { EffectiveModel, LlmRunInfo } from "@/types/api";
@@ -22,11 +22,11 @@ export const LLM_REASON_LABEL: Record<string, string> = {
   profile_secret_error: "LLM profilinin API anahtarı çözülemedi",
   profile_egress_denied: "LLM profilinin adresi ağ kuralına takıldı",
   profile_unavailable: "LLM profili kullanılamıyor",
-  run_choice: "bu çalıştırmada “Claude ile açıklama üret” seçilmedi",
-  scheduled_llm_off: "zamanlanmış koşularda LLM kapalı (Settings › Agent)",
-  incident_llm_off: "incident koşularında LLM kapalı (Settings › Agent)",
-  not_requested: "bu çalıştırma LLM istemedi",
-  unavailable: "LLM bu çalıştırmada kullanılamadı",
+  run_choice: "bu run'da “Claude ile açıklama üret” seçilmedi",
+  scheduled_llm_off: "zamanlanmış run'larda LLM kapalı (Settings › Agent)",
+  incident_llm_off: "incident run'larında LLM kapalı (Settings › Agent)",
+  not_requested: "bu run LLM istemedi",
+  unavailable: "LLM bu run'da kullanılamadı",
 };
 
 export function sourceLabel(e: Pick<EffectiveModel, "source" | "profile"> | null | undefined): string {
@@ -41,7 +41,7 @@ export const reasonLabel = (r: string | null | undefined) => (r ? (LLM_REASON_LA
 export function llmRunText(run: LlmRunInfo | null | undefined, rca: EffectiveModel | null | undefined): { model: string | null; detail: string } {
   if (run && run.stage === "explain" && run.used === false) return { model: null, detail: reasonLabel(run.reason) };
   const e = rca ?? null;
-  if (!e) return { model: null, detail: "bu çalıştırmada model seçimi kaydedilmedi" };
+  if (!e) return { model: null, detail: "bu run'da model seçimi kaydedilmedi" };
   if (!e.model) return { model: null, detail: reasonLabel(e.reason) };
   return { model: e.model, detail: sourceLabel(e) };
 }

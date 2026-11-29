@@ -70,7 +70,7 @@ export default function McpCallsPage() {
     <Page>
       <PageHeader
         title="MCP Çağrıları"
-        description="Agent'ın veri okumak için gönderdiği her istek, aldığı yanıtın özeti ve ait olduğu çalıştırma"
+        description="Agent'ın veri okumak için gönderdiği her istek, aldığı yanıtın özeti ve ait olduğu run"
         meta={<ConceptHelp k="mcp" />}
       />
       <Card>
@@ -302,7 +302,7 @@ export function CallDetail({ d }: { d: McpCallDetail }) {
         <Row k="Agent adımı">{stepLabel(d.related.step)}</Row>
         <Row k="Run detayı">
           <Link className="text-accent-text hover:underline" to={`/investigations/${d.related.investigation_id}?tab=tools`}>
-            Investigation'ı aç →
+            İncelemeyi aç →
           </Link>
           {d.related.langsmith_span_url && (
             <a href={d.related.langsmith_span_url} target="_blank" rel="noreferrer" className="ml-3 inline-flex items-center gap-1 text-accent-text hover:underline">

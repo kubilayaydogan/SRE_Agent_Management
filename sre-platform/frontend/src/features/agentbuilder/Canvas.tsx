@@ -23,10 +23,11 @@ import {
   applyNodeChanges,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Brain, Braces, CircleHelp, Flag, GitBranch, Link2Off, Play, Plug, Sparkles, X, XCircle } from "lucide-react";
+import { Activity, AlertTriangle, Brain, Braces, CalendarClock, CircleHelp, Database, FileText, Flag, GitBranch, History, Link2Off, MessageCircle, MessageSquareText, Microscope, Play, Plug, Route, Sparkles, X, XCircle, ZoomIn } from "lucide-react";
 import { useCallback, useMemo, useState, type DragEvent } from "react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { useTheme } from "@/lib/theme";
+import { cn, fmtDuration } from "@/lib/utils";
 import { NODE_TR, type Definition, type Issue, type ResolvedModel, type WfEdge, type WfNode } from "./api";
 import { connectionProblem, structureHints, type Hint } from "./guide";
 
@@ -38,6 +39,16 @@ export const NODE_ICON: Record<string, typeof Play> = {
   memory_retrieval: Brain,
   structured_output: Braces,
   result: Flag,
+  sre_plan: CalendarClock,
+  sre_collect: Database,
+  sre_analyze: Activity,
+  sre_extra_evidence: ZoomIn,
+  sre_explain: MessageSquareText,
+  sre_finalize: FileText,
+  sre_route: Route,
+  sre_investigate: Microscope,
+  sre_recall: History,
+  sre_respond: MessageCircle,
 };
 
 export interface NodeData extends Record<string, unknown> {
@@ -65,7 +76,13 @@ function summary(n: WfNode): string {
       return c.field ? `${String(c.field)} ${String(c.operator ?? "")} ${c.value != null ? String(c.value) : ""}`.trim() : "";
     case "result":
       return typeof c.template === "string" ? c.template.slice(0, 40) : "";
+    case "sre_plan":
+    case "sre_investigate":
+      return [c.route_var ? `${String(c.route_var)} /` : "", c.start ? "mutlak pencere" : c.minutes ? `son ${String(c.minutes)} dk` : "varsayılan pencere", c.output_var && `→ ${String(c.output_var)}`].filter(Boolean).join(" ");
+    case "sre_respond":
+      return [c.analysis_var, c.memory_var && `+ ${String(c.memory_var)}`, c.output_var && `→ ${String(c.output_var)}`].filter(Boolean).join(" ");
     default:
+      if (n.type.startsWith("sre_")) return [c.input_var && c.input_var !== c.output_var ? String(c.input_var) : "", c.output_var && `→ ${String(c.output_var)}`].filter(Boolean).join(" ");
       return "";
   }
 }
@@ -83,6 +100,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
         "w-56 rounded-md border bg-surface text-left shadow-sm",
         selected ? "border-accent ring-2 ring-accent/30" : "border-line-strong",
         errors.length ? "border-st-critical" : warns.length ? "border-st-warning" : "",
+        n.type.startsWith("sre_") && "border-l-2 border-l-accent",
       )}
       title={issues.map((i) => `${i.severity === "error" ? "Hata" : "Uyarı"}: ${i.message}`).join("\n") || undefined}
     >
@@ -105,7 +123,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
         {run && (
           <div className={cn("text-2xs", run.status === "failed" ? "text-st-critical-ink" : run.status === "ok" ? "text-st-good-ink" : "text-st-warning-ink")}>
             {run.status === "ok" ? "✓ çalıştı" : run.status === "failed" ? "✗ hata" : "… çalışıyor"}
-            {run.duration_ms != null && ` · ${run.duration_ms} ms`}
+            {run.duration_ms != null && ` · ${fmtDuration(run.duration_ms)}`}
           </div>
         )}
         {errors.length > 0 && (
@@ -173,6 +191,7 @@ function toFlowEdge(e: WfEdge): Edge {
 
 function Inner(p: CanvasProps) {
   const rf = useReactFlow();
+  const { theme } = useTheme();
   const byNode = useMemo(() => {
     const m: Record<string, Issue[]> = {};
     for (const i of p.issues) if (i.node_id) (m[i.node_id] ??= []).push(i);
@@ -188,7 +207,7 @@ function Inner(p: CanvasProps) {
         type: "agent",
         position: n.position ?? { x: 0, y: 0 },
         selected: p.selected === n.id,
-        deletable: !p.readOnly,
+        deletable: !p.readOnly && n.type !== "start",
         data: { node: n, issues: byNode[n.id] ?? [], hints: p.readOnly ? [] : (hints[n.id] ?? []), model: p.models[n.id] ?? null, run: p.runState?.[n.id] ?? null, readOnly: p.readOnly },
       })),
     [p.nodes, p.selected, p.readOnly, byNode, p.models, p.runState, hints],
@@ -260,6 +279,7 @@ function Inner(p: CanvasProps) {
         nodes={flowNodes}
         edges={flowEdges}
         nodeTypes={nodeTypes}
+        colorMode={theme}
         defaultViewport={p.viewport}
         onMoveEnd={(_, v) => p.onViewport({ x: Math.round(v.x), y: Math.round(v.y), zoom: Math.round(v.zoom * 100) / 100 })}
         onNodesChange={onNodesChange}
@@ -275,7 +295,7 @@ function Inner(p: CanvasProps) {
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-        <Controls showInteractive={false} />
+        <Controls showInteractive={false} aria-label="canvas kontrolleri" />
         <MiniMap pannable zoomable className="!bg-surface" />
         <Panel position="top-left">
           {help && !p.readOnly ? (

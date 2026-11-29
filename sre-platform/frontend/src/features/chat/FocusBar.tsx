@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { useClearFocus, useWorkingMemory } from "@/hooks/queries";
 import { fmtTime } from "@/lib/utils";
 
-/** Working memory göstergesi: konuşmanın odağı (sonraki eksik soru bunu devralır) ve tur özeti sayısı. */
+/** Working memory göstergesi: danışmanın odağı (sonraki eksik soru bunu devralır) ve tur özeti sayısı. */
 export function FocusBar({ conversationId, busy, canEdit }: { conversationId?: string; busy: boolean; canEdit: boolean }) {
   const wm = useWorkingMemory(conversationId);
   const clear = useClearFocus(conversationId);
@@ -15,12 +15,12 @@ export function FocusBar({ conversationId, busy, canEdit }: { conversationId?: s
   if (f.window) parts.push(`${fmtTime(f.window.start)} – ${fmtTime(f.window.end, false)}`);
   if (f.mechanism) parts.push(f.mechanism);
   const title =
-    "Konuşma odağı (working memory): uygulama veya zaman belirtmeyen takip soruları bu odağı devralır. " +
-    `Hafızada ${wm.data?.digests.length ?? 0} tur özeti var.`;
+    "Danışma odağı (working memory): uygulama veya zaman belirtmeyen takip soruları bu odağı devralır. " +
+    `Hafızada ${wm.data?.digests.length ?? 0} soru özeti var.`;
   return (
     <div className="ml-auto flex min-w-0 items-center gap-1.5 text-xs text-ink-2" title={title}>
       <Crosshair className="size-3.5 shrink-0 text-muted" aria-hidden />
-      <span className="sr-only">Konuşma odağı:</span>
+      <span className="sr-only">Danışma odağı:</span>
       <span className="truncate">{parts.join(" · ")}</span>
       {inv && (
         <Link to={`/investigations/${inv}`} className="shrink-0 font-mono text-accent-text hover:underline">

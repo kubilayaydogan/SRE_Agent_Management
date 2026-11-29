@@ -46,12 +46,14 @@ SMALLTALK = ("Ben airlab SRE asistanıyım. Uygulamaların durumunu Dynatrace ve
              "araştırma/incident/RCA kayıtlarını arayabilirim. Örnek: \"Son 30 dakikada reservation neden yavaşladı?\"")
 
 
+# Veriyi maskeleyip LLM veri bloğu için güvenli JSON'a çevirir.
 def dump(obj) -> str:
     """Veri bloğu: DLP (llm sink) + `<` JSON kaçışı → telemetri içindeki metin `</analysis_data>` gibi bir etiketle
     veri bloğunu kapatıp talimat bölgesine taşamaz (P1.9). JSON anlamı değişmez."""
     return data_json(redact(obj, "llm"))
 
 
+# Analiz yanıtı için soru, analiz verisi ve geçmişten oluşan human mesajını kurar.
 def analysis_human(question: str, payload: dict, history: dict | None) -> str:
     s = f"Kullanıcı sorusu: {redact_text(question, 'llm')}\n\n<analysis_data>\n{dump(payload)}\n</analysis_data>\n"
     if history:
@@ -59,14 +61,17 @@ def analysis_human(question: str, payload: dict, history: dict | None) -> str:
     return s + "\nBulguları açıkla."
 
 
+# Geçmiş kayıt yanıtı için soru ve memory verisinden oluşan human mesajını kurar.
 def history_human(question: str, memory: dict) -> str:
     return f"Kullanıcı sorusu: {redact_text(question, 'llm')}\n\n<memory_data>\n{dump(memory)}\n</memory_data>\n\nYanıtla."
 
 
+# Takip sorusu yanıtı için soru ve bağlam verisinden oluşan human mesajını kurar.
 def followup_human(question: str, ctx: dict) -> str:
     return f"Kullanıcı sorusu: {redact_text(question, 'llm')}\n\n<context_data>\n{dump(ctx)}\n</context_data>\n\nYanıtla."
 
 
+# Rapordan LLM'e gönderilecek alanları seçer.
 def analysis_payload(report: dict) -> dict:
     keys = ("windows", "risk", "data_coverage", "causality", "impacted", "mechanisms", "alternatives", "data_gaps",
             "true_zero_signals", "human_review", "extra_evidence", "notes", "features_summary", "status", "errors")

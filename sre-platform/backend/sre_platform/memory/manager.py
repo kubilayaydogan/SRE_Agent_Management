@@ -32,15 +32,18 @@ KINDS = {"mem": "memory_record", "ki": "known_issue", "rb": "runbook", "ep": "ep
 
 
 class MemoryError_(Exception):
+    # HTTP durumunu, mesajı ve ayrıntıları saklar.
     def __init__(self, status: int, message: str, details: list | None = None):
         super().__init__(message)
         self.status, self.message, self.details = status, message, details or []
 
 
+# Zamanı UTC ISO metnine çevirir.
 def _iso(d: datetime | None) -> str | None:
     return d.astimezone(timezone.utc).isoformat() if d else None
 
 
+# Memory kimliğini tür önekine (mem, ki, rb, ep, st) ve kayıt kimliğine ayırır.
 def parse_id(mid: str) -> tuple[str, str]:
     kind, _, rest = mid.partition(":")
     if kind not in KINDS or not rest:
@@ -54,6 +57,7 @@ def parse_id(mid: str) -> tuple[str, str]:
 
 
 # ------------------------------------------------------------------------------------------------ görünüm
+# Ortak memory görünümünün varsayılan alanlarını verilen değerlerle doldurur.
 def _base(**kw) -> dict:
     out = {"tenant_id": DEFAULT_TENANT, "agent_id": EMBEDDED_AGENT, "structured_data": {}, "source_run_id": None,
            "source_thread_id": None, "source_trace_id": None, "evidence_references": [], "confidence_score": None,
@@ -63,6 +67,7 @@ def _base(**kw) -> dict:
     return out
 
 
+# memory_records satırını ortak memory görünümüne çevirir.
 def view_record(r: MemoryRecord) -> dict:
     acts = ["update", "archive", "verify", "reject_verification", "delete"] if r.status == "active" else \
         ["restore", "delete"]
@@ -79,6 +84,7 @@ def view_record(r: MemoryRecord) -> dict:
                  embedding_status=r.embedding_status, metadata=r.meta, actions=acts)
 
 
+# Known issue kaydını semantic memory görünümüne çevirir.
 def view_known_issue(k: KnownIssue) -> dict:
     parts = [("Açıklama", k.description), ("Belirtiler", k.symptoms), ("Root cause", k.root_cause),
              ("Çözüm", k.resolution)]
@@ -94,6 +100,7 @@ def view_known_issue(k: KnownIssue) -> dict:
                           else ["restore"]))
 
 
+# Runbook kaydını procedural memory görünümüne çevirir.
 def view_runbook(r: Runbook, pending: int = 0) -> dict:
     return _base(memory_id=f"rb:{r.id}", backing="sre.runbooks",
                  namespace=default_namespace(EMBEDDED_AGENT, "procedural", "runbook"), memory_type="procedural",
@@ -114,6 +121,7 @@ OUTCOME_VERIFY = {"confirmed": "verified", "partially_confirmed": "unverified", 
                   "unverified": "unverified"}
 
 
+# Agent episode kaydını episodic memory görünümüne çevirir.
 def view_episode(e: AgentEpisode) -> dict:
     return _base(memory_id=f"ep:{e.investigation_id}", backing="sre.agent_episodes",
                  namespace=default_namespace(EMBEDDED_AGENT, "episodic", "investigation"), memory_type="episodic",
@@ -139,10 +147,12 @@ def view_episode(e: AgentEpisode) -> dict:
                  actions=["archive"] if not e.archived_at else ["restore"])
 
 
+# LangGraph store namespace önekinden memory türünü belirler.
 def _store_type(prefix: str) -> str:
     return {"app": "episodic", "user": "semantic", "conversation": "short_term"}.get(prefix.split(".")[0], "semantic")
 
 
+# LangGraph store satırını salt okunur memory görünümüne çevirir.
 def view_store(row) -> dict:
     prefix, key, value = row["prefix"], row["key"], row["value"] or {}
     head = prefix.split(".")[0]
@@ -160,6 +170,7 @@ def view_store(row) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ okuma
+# LangGraph store'daki notları türe ve aramaya göre getirir.
 async def _store_rows(s: AsyncSession, *, types: set[str], q: str | None, limit: int, user_id=None, admin=True):
     heads = [h for h, t in (("app", "episodic"), ("user", "semantic")) if t in types]
     if not heads:
@@ -180,6 +191,7 @@ async def _store_rows(s: AsyncSession, *, types: set[str], q: str | None, limit:
     return [view_store(r) for r in rows], int(total or 0)
 
 
+# Tüm memory kaynaklarındaki kayıtları filtre, arama ve sayfalama ile birleşik listeler.
 async def list_records(s: AsyncSession, *, agent_id: str, memory_type: str | None = None, q: str | None = None,
                        status: str | None = None, verification: str | None = None, backing: str | None = None,
                        page: int = 1, size: int = 50, user=None, admin: bool = True) -> dict:
@@ -190,9 +202,11 @@ async def list_records(s: AsyncSession, *, agent_id: str, memory_type: str | Non
     if agent_id != EMBEDDED_AGENT:
         types = set()                              # mevcut kaynaklar yalnız gömülü agent'a aittir
 
+    # Verilen kaynağın filtreye dahil olup olmadığını döner.
     def want_backing(b: str) -> bool:
         return backing in (None, "", b)
 
+    # Durum filtresine göre arşiv koşulunu üretir.
     def active_filter(col_archived):
         if status == "archived":
             return col_archived.is_not(None)
@@ -262,6 +276,7 @@ async def list_records(s: AsyncSession, *, agent_id: str, memory_type: str | Non
             "note": "Kaynaklar ayrık tablolardır; toplam kayıt sayısı kaynak sayılarının toplamıdır."}
 
 
+# Türüne göre ilgili tablodan memory kaydını getirir.
 async def _row(s: AsyncSession, kind: str, rid: str, agent_id: str):
     if kind == "mem":
         r = await s.get(MemoryRecord, uuid.UUID(rid))
@@ -279,10 +294,12 @@ async def _row(s: AsyncSession, kind: str, rid: str, agent_id: str):
     return r
 
 
+# Kaydı türüne uygun görünüm fonksiyonuyla sözlüğe çevirir.
 def _view(kind: str, r) -> dict:
     return {"mem": view_record, "ki": view_known_issue, "rb": view_runbook, "ep": view_episode}[kind](r)
 
 
+# Tek bir memory kaydının ayrıntısını erişim kontrolüyle döner.
 async def get_record(s: AsyncSession, mid: str, *, agent_id: str, user=None, admin: bool = True) -> dict:
     kind, rid = parse_id(mid)
     if kind == "st":
@@ -310,12 +327,14 @@ async def get_record(s: AsyncSession, mid: str, *, agent_id: str, user=None, adm
     return out
 
 
+# Memory sürüm kaydını sözlüğe çevirir.
 def _ver(v: MemoryVersion) -> dict:
     return {"id": str(v.id), "version": v.version, "change": v.change, "status": v.status, "actor": v.actor,
             "reason": v.reason, "decided_by": v.decided_by, "decided_at": _iso(v.decided_at),
             "created_at": _iso(v.created_at), "snapshot": v.snapshot}
 
 
+# Bir memory kaydının sürüm geçmişini döner.
 async def versions(s: AsyncSession, mid: str, *, agent_id: str) -> list[dict]:
     kind, rid = parse_id(mid)
     if kind == "st":
@@ -328,6 +347,7 @@ async def versions(s: AsyncSession, mid: str, *, agent_id: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------------ yazma
+# Kaydın sürüm geçmişine yazılacak anlık görüntüsünü üretir.
 def _snap(kind: str, r) -> dict:
     v = _view(kind, r)
     return {k: v.get(k) for k in ("title", "content", "structured_data", "category", "tags", "status",
@@ -335,12 +355,14 @@ def _snap(kind: str, r) -> dict:
                                   "namespace", "source", "evidence_references")}
 
 
+# Kayıt için bir sonraki sürüm numarasını hesaplar.
 async def _next_version(s: AsyncSession, kind: str, rid: str) -> int:
     cur = await s.scalar(select(func.max(MemoryVersion.version)).where(MemoryVersion.record_kind == KINDS[kind],
                                                                       MemoryVersion.record_id == rid))
     return int(cur or 0) + 1
 
 
+# Kayıt için yeni bir sürüm satırı ekler.
 async def _add_version(s, kind: str, rid: str, version: int, change: str, snapshot: dict, actor: str,
                        status: str = "applied", reason: str | None = None, agent_id: str = EMBEDDED_AGENT) -> None:
     s.add(MemoryVersion(tenant_id=DEFAULT_TENANT, agent_id=agent_id, record_kind=KINDS[kind], record_id=rid,
@@ -349,6 +371,7 @@ async def _add_version(s, kind: str, rid: str, version: int, change: str, snapsh
     await s.flush()
 
 
+# Memory işlemini audit log'a yazar; reddedilenleri ayrı transaction'da.
 async def _audit(s, actor: str, action: str, target: str, before=None, after=None, result="ok", detail=None):
     """Başarılı işlem: aynı transaction'da. Red / ret: ayrı transaction'da (istek geri alınsa da audit kalır)."""
     if result != "ok":
@@ -363,6 +386,7 @@ async def _audit(s, actor: str, action: str, target: str, before=None, after=Non
                         after=after, result=result, detail=detail)
 
 
+# Write policy'nin reddettiği yazmayı olay ve audit olarak kaydeder, hata yükseltir.
 async def _reject(s, *, actor, target, memory_type, namespace, res: policy.PolicyResult, op: str):
     codes = [v["code"] for v in res.violations]
     et = "MEMORY_POLICY_VIOLATION" if any(c in ("secret_detected", "prompt_injection", "untrusted_procedural",
@@ -373,6 +397,7 @@ async def _reject(s, *, actor, target, memory_type, namespace, res: policy.Polic
     raise MemoryError_(422, "memory policy reddetti", res.violations)
 
 
+# Write policy'den geçirerek yeni semantic ya da procedural memory kaydı oluşturur.
 async def create(s: AsyncSession, *, agent_id: str, actor: str, cfg: dict, data: dict) -> dict:
     mt = data["memory_type"]
     if mt == "episodic":
@@ -426,6 +451,7 @@ async def create(s: AsyncSession, *, agent_id: str, actor: str, cfg: dict, data:
     return view_record(r)
 
 
+# Memory kaydını policy ve sürüm kontrolüyle günceller.
 async def update_record(s: AsyncSession, mid: str, *, agent_id: str, actor: str, cfg: dict, data: dict,
                         expected_version: int | None) -> dict:
     kind, rid = parse_id(mid)
@@ -477,6 +503,7 @@ async def update_record(s: AsyncSession, mid: str, *, agent_id: str, actor: str,
     return _view(kind, r)
 
 
+# Kaydı arşivler, geri yükler, doğrular ya da doğrulamasını reddeder.
 async def set_status(s: AsyncSession, mid: str, *, agent_id: str, actor: str, op: str, reason: str | None = None
                      ) -> dict:
     """archive | restore | verify | reject_verification"""
@@ -516,6 +543,7 @@ async def set_status(s: AsyncSession, mid: str, *, agent_id: str, actor: str, op
     return v
 
 
+# memory_records kaydını kalıcı olarak siler.
 async def delete_record(s: AsyncSession, mid: str, *, agent_id: str, actor: str) -> dict:
     kind, rid = parse_id(mid)
     if kind != "mem":
@@ -532,6 +560,7 @@ async def delete_record(s: AsyncSession, mid: str, *, agent_id: str, actor: str)
 
 
 # ------------------------------------------------------------------------------------------------ procedural
+# Yeni runbook ya da runbook değişikliği için onay bekleyen öneri oluşturur.
 async def propose_runbook(s: AsyncSession, *, actor: str, cfg: dict, data: dict, runbook_id: str | None = None
                           ) -> dict:
     """Procedural memory önerisi. Yeni runbook 'pending' oluşturulur (agent görmez); mevcut runbook için öneri
@@ -579,6 +608,7 @@ async def propose_runbook(s: AsyncSession, *, actor: str, cfg: dict, data: dict,
     return out
 
 
+# Bekleyen runbook değişikliğini four-eyes kuralıyla onaylar ya da reddeder.
 async def decide(s: AsyncSession, mid: str, *, actor: str, approve: bool, version_id: str | None = None,
                  reason: str | None = None) -> dict:
     """Procedural onay (four-eyes: öneren onaylayamaz)."""
@@ -627,6 +657,7 @@ async def decide(s: AsyncSession, mid: str, *, actor: str, approve: bool, versio
     return out
 
 
+# Onay bekleyen procedural memory değişikliklerini listeler.
 async def approvals(s: AsyncSession) -> list[dict]:
     rows = (await s.execute(select(MemoryVersion, Runbook.title).join(
         Runbook, cast(Runbook.id, Text) == MemoryVersion.record_id).where(
@@ -636,6 +667,7 @@ async def approvals(s: AsyncSession) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------------ export
+# Agent'ın memory kayıtlarını dışa aktarır ve audit'e yazar.
 async def export(s: AsyncSession, *, agent_id: str, actor: str, memory_type: str | None, user=None) -> dict:
     data = await list_records(s, agent_id=agent_id, memory_type=memory_type, status="all", page=1, size=5000,
                               user=user, admin=True)
@@ -656,6 +688,7 @@ NOT_IMPLEMENTED = {"semantic": "Semantic Search (vector) — embedding modeli/pg
                    "hybrid": "Hybrid Search — vector bileşeni yok"}
 
 
+# Salt okunur deneme retrieval'ı çalıştırır; state ve sayaçları değiştirmez.
 async def playground(s: AsyncSession, *, agent_id: str, query: str, strategy: str, memory_types: list[str],
                      top_k: int, threshold: float | None, since_days: int | None, namespace: str | None,
                      apps: list[str], user=None) -> dict:
@@ -740,6 +773,7 @@ async def playground(s: AsyncSession, *, agent_id: str, query: str, strategy: st
 
 
 # ------------------------------------------------------------------------------------------------ otomatik extraction
+# Doğrulanmış episode'dan unverified semantic memory olgusu çıkarır.
 async def extract_from_episode(s: AsyncSession, ep: AgentEpisode, inv, cfg: dict) -> str | None:
     """Feedback ile DOĞRULANMIŞ (outcome=confirmed) episode'dan servis bağımlılığı olgusu çıkarır.
     Kaynak 'agent_extraction' (güvenilmeyen) → unverified; insan doğrulayana kadar retrieval dışı."""
@@ -784,6 +818,7 @@ async def extract_from_episode(s: AsyncSession, ep: AgentEpisode, inv, cfg: dict
 
 
 # ------------------------------------------------------------------------------------------------ retention
+# Süresi dolan kayıtları arşivler; eski kayıt, olay ve retrieval'ları siler.
 async def retention(s: AsyncSession, cfg: dict, *, dry_run: bool = False) -> dict:
     now = datetime.now(timezone.utc)
     out = {"expired": 0, "purged_records": 0, "purged_events": 0, "purged_retrievals": 0}

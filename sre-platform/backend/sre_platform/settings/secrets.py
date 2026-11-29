@@ -33,15 +33,18 @@ class SecretError(UserError):
     pass
 
 
+# Secret olarak kullanılabilecek ortam değişkeni adlarını döner.
 def env_allowlist() -> set[str]:
     extra = {x.strip() for x in os.getenv("SRE_SECRET_ENV_ALLOWLIST", "").split(",") if x.strip()}
     return set(KNOWN_ENV) | extra
 
 
+# Ortam değişkeninin secret allowlist'inde olup olmadığını döner.
 def env_allowed(name: str) -> bool:
     return name in env_allowlist() or bool(SECRET_ENV_RE.match(name))
 
 
+# SRE_SETTINGS_KEY'den şifreleme nesnesini üretir; anahtar yoksa None döner.
 def _fernet():
     key = os.getenv("SRE_SETTINGS_KEY", "")
     if len(key) < 32:
@@ -51,10 +54,12 @@ def _fernet():
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()))
 
 
+# Şifreli secret deposunun kullanılabilir olup olmadığını döner.
 def store_available() -> bool:
     return _fernet() is not None
 
 
+# Secret değeri yerine gösterilecek ipucunu (uzunluk) üretir.
 def hint(value: str) -> str:
     return f"{len(value)} karakter"
 
@@ -64,6 +69,7 @@ DEFAULT_ROTATION_DAYS = 90
 _UNSET: Any = object()
 
 
+# Secret'ın yaşam döngüsü durumunu (expired, expiring, rotation_due, ok) hesaplar.
 def lifecycle(row: StoredSecret, now: datetime | None = None) -> dict:
     """Yaşam döngüsü durumu (değer YOK). Öncelik: expired > expiring > rotation_due > ok."""
     now = now or datetime.now(timezone.utc)
@@ -81,6 +87,7 @@ def lifecycle(row: StoredSecret, now: datetime | None = None) -> dict:
             "last_changed_at": last.isoformat() if last else None, "description": row.description}
 
 
+# Yaşam döngüsü metadata değerlerini doğrular.
 def _check_meta(expires_at, rotation_days, description) -> None:
     if expires_at is not _UNSET and expires_at is not None:
         if expires_at.tzinfo is None:
@@ -93,6 +100,7 @@ def _check_meta(expires_at, rotation_days, description) -> None:
         raise SecretError("açıklama en çok 256 karakter")
 
 
+# Secret'ın metadata'sını günceller ve değişen alanları döner.
 def set_meta(row: StoredSecret, *, expires_at=_UNSET, rotation_days=_UNSET, description=_UNSET) -> dict:
     """Metadata günceller; değişenleri {alan: (eski, yeni)} döner. Gönderilmeyen alan değişmez, None temizler."""
     _check_meta(expires_at, rotation_days, description)
@@ -104,6 +112,7 @@ def set_meta(row: StoredSecret, *, expires_at=_UNSET, rotation_days=_UNSET, desc
     return changed
 
 
+# Secret'ı şifreleyerek oluşturur ya da değerini değiştirir (rotate).
 async def put(s: AsyncSession, name: str, value: str, actor: str, *, expires_at=_UNSET, rotation_days=_UNSET,
               description=_UNSET) -> tuple[StoredSecret, bool]:
     """Oluşturur ya da döndürür (rotate). (kayıt, yeni_mi). Süresi dolmuş secret, yeni bir süre sonu verilmeden
@@ -134,6 +143,7 @@ async def put(s: AsyncSession, name: str, value: str, actor: str, *, expires_at=
     return row, False
 
 
+# Secret referansını (env ya da saklanan) gerçek değere çevirir.
 async def resolve(s: AsyncSession | None, ref: str | None) -> str | None:
     """Referansı değere çevirir. Çözülemezse SecretError. `None` → None."""
     if not ref:
@@ -167,12 +177,14 @@ async def resolve(s: AsyncSession | None, ref: str | None) -> str | None:
     raise SecretError("secret referansı env:AD veya secret:ad olmalı")
 
 
+# Kaydetmeden önce env referansının allowlist'te olduğunu doğrular.
 def check_ref(ref: str | None) -> None:
     """Kaydetmeden önce: env referansı yalnız izin listesindeki değişkenler. (Henüz tanımlı olmaması kabul edilir.)"""
     if ref and ref.startswith("env:") and not env_allowed(ref[4:]):
         raise SecretError(f"{ref}: ortam değişkeni secret izin listesinde değil (SRE_SECRET_ENV_ALLOWLIST)")
 
 
+# Referansın türünü ve çözülebilir olup olmadığını, değer olmadan döner.
 def describe(ref: str | None) -> dict:
     """Arayüz için: referansın türü ve çözülebilir olup olmadığı (değer YOK)."""
     if not ref:

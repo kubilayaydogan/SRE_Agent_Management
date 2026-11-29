@@ -51,8 +51,8 @@ describe("streamRun", () => {
   });
 
   it("4xx kalıcı hatadır: tekrar denemez ve sunucu mesajını iletir", async () => {
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ message: "çalıştırma bulunamadı" }), { status: 404 })) as unknown as typeof fetch;
-    await expect(streamRun("/x", { fetchImpl, onEvent: () => {}, retryDelayMs: () => 0 })).rejects.toThrow("çalıştırma bulunamadı");
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ message: "run bulunamadı" }), { status: 404 })) as unknown as typeof fetch;
+    await expect(streamRun("/x", { fetchImpl, onEvent: () => {}, retryDelayMs: () => 0 })).rejects.toThrow("run bulunamadı");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 

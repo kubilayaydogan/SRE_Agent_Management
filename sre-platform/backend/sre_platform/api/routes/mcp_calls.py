@@ -58,12 +58,14 @@ class McpCallPage(BaseModel):
     pages: int
 
 
+# MCP çağrı kayıtlarını investigation'la birleştiren temel sorguyu üretir.
 def _base() -> Select:
     return (select(ToolExecution, Investigation.run_id)
             .join(Investigation, Investigation.id == ToolExecution.investigation_id)
             .where(ToolExecution.mcp_method.is_not(None)))
 
 
+# Çağrının güvenli istek önizlemesini döner; eski kayıtta ham DQL'den üretir.
 def _preview(t: ToolExecution) -> dict[str, Any]:
     """Kayıtlı güvenli önizleme; eski satırda ham DQL'den sunucu tarafında üretilir (ham DQL dönmez)."""
     if t.request_preview:
@@ -75,6 +77,7 @@ def _preview(t: ToolExecution) -> dict[str, Any]:
     return p
 
 
+# Tool kaydını liste satırı sözlüğüne çevirir.
 def _row(t: ToolExecution, run_id: str) -> dict:
     return {"id": t.id, "started_at": t.started_at or t.created_at, "connector": t.connector, "tool": t.tool_name,
             "step": t.step, "query_key": t.signal, "outcome": t.outcome, "failed": t.outcome in FAILED,
@@ -82,6 +85,7 @@ def _row(t: ToolExecution, run_id: str) -> dict:
             "attempts": max(1, len(t.attempts or [])), "investigation_id": t.investigation_id, "run_id": run_id}
 
 
+# Query'nin incident, baseline ya da özel pencereye ait olduğunu belirler.
 def _window(prev: dict, inv: Investigation) -> str | None:
     """Sorgu penceresi: incident (analiz aralığıyla kesişir), baseline (baseline aralığında) ya da custom."""
     try:
@@ -95,6 +99,7 @@ def _window(prev: dict, inv: Investigation) -> str | None:
     return "custom"
 
 
+# MCP çağrılarını filtre ve sayfalama ile listeler.
 @router.get("/mcp-calls", response_model=McpCallPage)
 async def list_calls(since: datetime | None = None, until: datetime | None = None,
                      connector: str | None = Query(None, max_length=64), tool: str | None = Query(None, max_length=64),
@@ -124,6 +129,7 @@ async def list_calls(since: datetime | None = None, until: datetime | None = Non
             "pages": p.pages}
 
 
+# Filtre için kayıtlı connector ve tool adlarını döner.
 @router.get("/mcp-calls/facets")
 async def facets(_: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
     """Filtre seçenekleri: kayıtlı connector ve tool adları."""
@@ -133,6 +139,7 @@ async def facets(_: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession 
     return {"connectors": sorted(conns), "tools": sorted(tools), "statuses": list(OUTCOMES)}
 
 
+# Tek bir MCP çağrısının ayrıntısını döner.
 @router.get("/mcp-calls/{call_id}")
 async def call_detail(call_id: uuid.UUID, request: Request, _: User = Depends(perm(P.OBSERVABILITY_READ)),
                       s: AsyncSession = Depends(db)) -> dict:

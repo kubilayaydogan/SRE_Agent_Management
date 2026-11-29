@@ -28,23 +28,28 @@ _SHIFT = re.compile(r"\b(\d+|bir|iki|üç|yarım)\s*(saat|dakika|dk|gün)\s+(ön
 _WORDS = {"bir": 1, "iki": 2, "üç": 3, "yarım": 0.5}
 
 
+# Tur özetlerini birleştirir ve yalnız son N özeti tutar.
 def append_digests(a: list | None, b: list | None) -> list:
     return ((a or []) + (b or []))[-MAX_DIGESTS:]
 
 
+# Bir sonraki tur numarasını hesaplar.
 def next_turn(state: dict) -> int:
     d = state.get("digests") or []
     return (d[-1].get("turn") or len(d)) + 1 if d else 1
 
 
+# Zamanı UTC ISO-8601 metnine çevirir.
 def _iso(d: datetime) -> str:
     return d.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+# ISO metnini UTC datetime'a çevirir.
 def _dt(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+# Sorudaki "X dakika önce" gibi kaydırma ifadesini dakikaya çevirir.
 def _shift_minutes(q: str) -> float | None:
     m = _SHIFT.search(q)
     if not m:
@@ -54,6 +59,7 @@ def _shift_minutes(q: str) -> float | None:
     return n * (1440 if unit == "gün" else 60 if unit == "saat" else 1)
 
 
+# Route'un boş alanlarını konuşma odağından (uygulama, pencere, mechanism) tamamlar.
 def resolve(route: dict, focus: dict | None, question: str, *, explicit_window: bool) -> tuple[dict, list[str]]:
     """Router çıktısını odakla tamamlar. Yalnız boş alanlar doldurulur. (route, kullanıcıya gösterilecek notlar)."""
     d = dict(route)
@@ -83,6 +89,7 @@ def resolve(route: dict, focus: dict | None, question: str, *, explicit_window: 
     return d, notes
 
 
+# Route'taki uygulama ve mechanism bilgisiyle konuşma odağını günceller.
 def focus_from_route(prev: dict | None, route: dict, turn: int) -> dict:
     f = dict(prev or {})
     if route.get("focus_apps"):
@@ -93,6 +100,7 @@ def focus_from_route(prev: dict | None, route: dict, turn: int) -> dict:
     return f
 
 
+# Investigation sonucuyla (pencere, mechanism, uygulamalar) konuşma odağını günceller.
 def focus_from_investigation(prev: dict | None, inv: dict) -> dict:
     f = dict(prev or {})
     w = inv.get("window") or []
@@ -107,6 +115,7 @@ def focus_from_investigation(prev: dict | None, inv: dict) -> dict:
     return f
 
 
+# Bir turun kısa özetini (soru, intent, investigation, yanıt başı) üretir.
 def digest(turn: int, question: str, route: dict, inv: dict | None, answer: str) -> dict[str, Any]:
     head = " ".join((answer or "").split())
     return {"turn": turn, "at": _iso(datetime.now(timezone.utc)), "question": question[:300],
@@ -116,6 +125,7 @@ def digest(turn: int, question: str, route: dict, inv: dict | None, answer: str)
             "answer_head": head[:DIGEST_ANSWER_CHARS] + ("…" if len(head) > DIGEST_ANSWER_CHARS else "")}
 
 
+# LLM router'a verilecek konuşma odağı özetini üretir.
 def router_hint(focus: dict | None) -> str | None:
     """LLM router'a verilen odak özeti (yalnız sınıflandırma bağlamı)."""
     if not focus:
@@ -133,6 +143,7 @@ def router_hint(focus: dict | None) -> str | None:
     return "; ".join(parts) or None
 
 
+# Working memory'nin arayüze gösterilecek görünümünü döner.
 def public_view(state: dict, max_messages: int) -> dict[str, Any]:
     msgs = state.get("messages") or []
     return {"focus": state.get("focus") or None, "digests": list(reversed(state.get("digests") or [])),

@@ -41,11 +41,13 @@ class Decision:
     action: str
     facts: dict = field(default_factory=dict)
 
+    # Kararın izin olup olmadığını döner.
     @property
     def allowed(self) -> bool:
         return self.outcome is Outcome.ALLOW
 
 
+# Kural sürümü ve girdilerin özetinden policy sürüm etiketini üretir.
 def version(inputs: dict) -> str:
     h = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()[:12]
     return f"{RULES_VERSION}:{h}"
@@ -55,6 +57,7 @@ def version(inputs: dict) -> str:
 _RUN_KEYS = ("enabled", "execution_mode", "incident_triggered")
 
 
+# Agent çalıştırmasının başlatılabilir olup olmadığına karar verir.
 def _run_start(ctx: dict) -> tuple[Outcome, str, str, dict]:
     a = ctx["agent"]
     trigger = ctx["trigger"]
@@ -73,6 +76,7 @@ def _run_start(ctx: dict) -> tuple[Outcome, str, str, dict]:
     return Outcome.ALLOW, "ok", "izin verildi", {}
 
 
+# Connector ve tool çağrısına izin verilip verilmeyeceğine karar verir.
 def _tool_call(ctx: dict) -> tuple[Outcome, str, str, dict]:
     c, tool = ctx["connector"], ctx["tool"]
     if c is None:
@@ -98,6 +102,7 @@ def _tool_call(ctx: dict) -> tuple[Outcome, str, str, dict]:
 _RULES = {"run.start": _run_start, "tool.call": _tool_call}
 
 
+# Karara giren girdilerin kayda yazılacak özetini üretir.
 def _inputs(action: str, ctx: dict) -> dict:
     if action == "run.start":
         return {"trigger": ctx.get("trigger"), "agent": {k: ctx["agent"].get(k) for k in _RUN_KEYS}}
@@ -108,6 +113,7 @@ def _inputs(action: str, ctx: dict) -> dict:
     return {}
 
 
+# Verilen eylem için policy kararını üretir; hata olursa fail-closed reddeder.
 def decide(action: str, ctx: dict) -> Decision:
     """Saf karar. Hiçbir zaman exception fırlatmaz: hata → DENY (fail-closed)."""
     try:
@@ -126,6 +132,7 @@ def decide(action: str, ctx: dict) -> Decision:
                         f"{RULES_VERSION}:error", action)
 
 
+# Connector yetkilendirme kararını Guardrails kaydına yansıtır.
 def _guardrail_observe(d: Decision, ctx: dict) -> None:
     """Guardrails: connector yetkilendirme kararı (bound policy) koşu kaydına eklenir; karar burada verilir."""
     try:
@@ -138,6 +145,7 @@ def _guardrail_observe(d: Decision, ctx: dict) -> None:
         log.debug("guardrail observe başarısız", exc_info=True)
 
 
+# Connector kaydını secret içermeyen policy girdisine çevirir.
 def connector_view(c) -> dict | None:
     """ORM Connector → policy girdisi (secret içermez)."""
     if c is None:
@@ -149,6 +157,7 @@ def connector_view(c) -> dict | None:
             "needs_review": list(caps.get("needs_review") or [])}
 
 
+# Policy kararını yapılandırılmış log olarak yazar.
 def log_decision(d: Decision, **extra: Any) -> None:
     log.info("policy decision", extra={"policy_action": d.action, "outcome": d.outcome.value,
                                        "reason_code": d.reason_code, "policy_version": d.policy_version, **extra})

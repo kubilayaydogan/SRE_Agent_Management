@@ -30,6 +30,7 @@ LOCAL = ZoneInfo("Europe/Istanbul")
 MAX_TEXT = 2500          # Slack section bloğu 3000 karakter sınırı; altında kal
 
 
+# Markdown metnini Slack mrkdwn biçimine çevirir.
 def to_mrkdwn(md: str) -> str:
     """Markdown → Slack mrkdwn (kalın, başlık, link)."""
     s = re.sub(r"^#{1,6}\s*(.+)$", r"*\1*", md, flags=re.M)
@@ -38,6 +39,7 @@ def to_mrkdwn(md: str) -> str:
     return s
 
 
+# Özeti maskeler, mrkdwn'a çevirir ve uzunluk sınırına kırpar.
 def _summary(text: str) -> str:
     t = to_mrkdwn(redact_text(text or "", "notify").strip())
     if len(t) <= MAX_TEXT:
@@ -46,6 +48,7 @@ def _summary(text: str) -> str:
     return t[: cut if cut > MAX_TEXT // 2 else MAX_TEXT].rstrip() + "\n…"
 
 
+# Investigation için Slack mesaj gövdesini oluşturur.
 def build_message(inv: Investigation, public_url: str) -> dict:
     score = float(inv.risk_score)
     sev = inv.severity.value if inv.severity else "unknown"
@@ -71,11 +74,13 @@ def build_message(inv: Investigation, public_url: str) -> dict:
     return {"text": f"{head}: {inv.title[:200]} ({link})", "blocks": blocks}
 
 
+# Investigation'ın bildirim eşiğini aşıp aşmadığını döner.
 def should_notify(inv: Investigation, threshold: float) -> bool:
     return (inv.status in (InvestigationStatus.COMPLETED, InvestigationStatus.PARTIAL) and inv.risk_score is not None
             and float(inv.risk_score) >= threshold)
 
 
+# Mesajı SSRF kontrolü ve retry ile Slack webhook'una gönderir.
 async def _post(url: str, payload: dict, attempts: int = 3) -> None:
     from ..settings import netguard
     await netguard.check_runtime(url)               # P0.5: her gönderimde SSRF kontrolü (redirect takip edilmez)
@@ -99,6 +104,7 @@ async def _post(url: str, payload: dict, attempts: int = 3) -> None:
         raise RuntimeError(err)
 
 
+# Koşullar sağlanıyorsa yüksek riskli investigation'ı Slack'e bildirir.
 async def notify_rca(rt, inv_id: uuid.UUID) -> bool:
     """Koşullar sağlanıyorsa Slack'e gönderir. Gönderildiyse True. Asla exception fırlatmaz."""
     ps = rt.ps

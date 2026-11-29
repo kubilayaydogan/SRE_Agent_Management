@@ -14,7 +14,7 @@ export const SOURCE_LABEL: Record<FieldSource, { label: string; title: string; c
 };
 
 export const APPLY_LABEL: Record<ApplyMode, { label: string; title: string }> = {
-  next_run: { label: "Sonraki koşu", title: "Kaydedildikten sonra başlayan investigation'larda geçerli; süren koşuyu etkilemez" },
+  next_run: { label: "Sonraki run", title: "Kaydedildikten sonra başlayan incelemelerde geçerli; süren run'ı etkilemez" },
   next_tick: { label: "Sonraki tur", title: "Worker'ın bir sonraki zamanlayıcı turunda (≤5 sn) geçerli" },
   restart: { label: "Restart gerekli", title: "Süreç yeniden başlatılınca geçerli olur" },
 };

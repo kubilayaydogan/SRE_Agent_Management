@@ -32,6 +32,7 @@ _PLACEHOLDER = "00000000-0000-0000-0000-00000000beef"
 _templates: dict[str, str] = {}
 
 
+# Runtime'daki LangSmith tracer'ını döner; yoksa None.
 def tracer(rt):
     """Runtime'daki LangSmith tracer'ı (yoksa None)."""
     for cb in getattr(rt, "callbacks", None) or []:
@@ -40,12 +41,14 @@ def tracer(rt):
     return None
 
 
+# LangSmith run URL şablonunu üretir.
 def _template(t) -> str:
     pid = t.client.read_project(project_name=t.project_name).id
     url = t.client.get_run_url(run=types.SimpleNamespace(id=_PLACEHOLDER, session_id=pid))
     return url.replace(_PLACEHOLDER, "{run_id}")
 
 
+# Verilen run için LangSmith URL'sini döner.
 async def run_url(rt, run_id: uuid.UUID) -> str | None:
     t = tracer(rt)
     if t is None:
@@ -61,6 +64,7 @@ async def run_url(rt, run_id: uuid.UUID) -> str | None:
     return tmpl.format(run_id=run_id)
 
 
+# Investigation'ın LangSmith trace kaydı olup olmadığını döner.
 async def has_trace(s, inv_id: uuid.UUID) -> bool:
     if await s.scalar(select(TraceLink.id).where(TraceLink.investigation_id == inv_id).limit(1)):
         return True
@@ -68,6 +72,7 @@ async def has_trace(s, inv_id: uuid.UUID) -> bool:
                                                                ToolExecution.tool_name == TOOL).limit(1)))
 
 
+# Değeri UUID'ye çevirir; geçersizse None döner.
 def _uuid(v) -> uuid.UUID | None:
     try:
         return uuid.UUID(str(v)) if v else None
@@ -75,6 +80,7 @@ def _uuid(v) -> uuid.UUID | None:
         return None
 
 
+# Çalıştırma girişiminin platform run_id ile LangSmith trace eşlemesini kaydeder.
 async def record_link(rt, *, platform_run_id: str, kind: str, run_id, investigation_id: uuid.UUID | None = None,
                       conversation_id: uuid.UUID | None = None, thread_id: str | None = None,
                       trigger: str | None = None, mode: str | None = None, resumed: bool = False) -> dict | None:
@@ -101,11 +107,13 @@ async def record_link(rt, *, platform_run_id: str, kind: str, run_id, investigat
         return None
 
 
+# Bu platform run'ı için önceki girişim sayısını döner.
 async def previous_attempts(s, platform_run_id: str) -> int:
     return int(await s.scalar(select(TraceLink.attempt).where(TraceLink.platform_run_id == platform_run_id)
                               .order_by(TraceLink.attempt.desc()).limit(1)) or 0)
 
 
+# Investigation'ın trace linkini, run eşlemelerini ve MCP çağrısı link şablonunu döner.
 async def trace_info(rt, s, inv_id: uuid.UUID) -> dict:
     """Investigation'ın trace linki + platform run_id ↔ trace_id eşlemeleri + MCP çağrısı link şablonu."""
     empty = {"url": None, "platform_run_id": None, "links": [], "call_url_template": None}
@@ -124,6 +132,7 @@ async def trace_info(rt, s, inv_id: uuid.UUID) -> dict:
             "call_url_template": url.replace(str(rows[-1].langsmith_run_id if rows else inv_id), "{call_id}")}
 
 
+# Investigation sonucundan LangSmith'e yazılacak feedback değerlerini üretir.
 def outcome_feedback(inv) -> list[tuple[str, dict]]:
     """(key, kwargs) listesi. Değeri olmayan alan yazılmaz."""
     out: list[tuple[str, dict]] = []
@@ -141,6 +150,7 @@ def outcome_feedback(inv) -> list[tuple[str, dict]]:
     return out
 
 
+# Feedback değerlerini LangSmith'e gönderir.
 def _send(t, inv_id: uuid.UUID, items: list[tuple[str, dict]]) -> None:
     t.wait_for_futures()            # run kaydı LangSmith'e gitmeden feedback yazılmasın
     t.client.flush()
@@ -148,6 +158,7 @@ def _send(t, inv_id: uuid.UUID, items: list[tuple[str, dict]]) -> None:
         t.client.create_feedback(run_id=inv_id, key=key, **kw)
 
 
+# Biten investigation'ın sonuç değerlerini trace'ine feedback olarak yazar.
 async def record_outcome(rt, inv_id: uuid.UUID) -> bool:
     """Bitmiş investigation'ın sonuç değerlerini trace'ine feedback olarak yazar. Asla exception fırlatmaz."""
     t = tracer(rt)

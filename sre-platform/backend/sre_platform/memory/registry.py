@@ -28,6 +28,7 @@ class AgentDescriptor:
     shared_spaces: tuple[str, ...] = field(default_factory=tuple)   # açıkça izin verilen paylaşılan alanlar
     description: str = ""
 
+    # Namespace'in bu agent'a ait olup olmadığını döner.
     def owns(self, namespace: str) -> bool:
         return namespace == self.namespace_prefix or namespace.startswith(self.namespace_prefix + "/")
 
@@ -40,19 +41,23 @@ _AGENTS: dict[str, AgentDescriptor] = {
 }
 
 
+# Kullanıcının tenant kimliğini döner.
 def tenant_of(_user=None) -> str:
     return DEFAULT_TENANT
 
 
+# Tenant'taki kayıtlı agent'ları listeler.
 def agents(tenant_id: str = DEFAULT_TENANT) -> list[AgentDescriptor]:
     return [a for a in _AGENTS.values() if a.tenant_id == tenant_id]
 
 
+# Agent tanımını kimliğine ve tenant'ına göre döner.
 def get(agent_id: str, tenant_id: str = DEFAULT_TENANT) -> AgentDescriptor | None:
     a = _AGENTS.get(agent_id)
     return a if a is not None and a.tenant_id == tenant_id else None
 
 
+# Yeni bir agent tanımını kaydeder; kimlik ve namespace çakışmasını reddeder.
 def register(desc: AgentDescriptor) -> None:
     """Gelecekteki Agent Builder entegrasyonu için. Aynı kimlik ikinci kez kaydedilemez; namespace önekleri
     çakışamaz (bir agent diğerinin namespace'ini sahiplenemez)."""
@@ -64,12 +69,14 @@ def register(desc: AgentDescriptor) -> None:
     _AGENTS[desc.agent_id] = desc
 
 
+# Agent tanımını kayıttan çıkarır; gömülü agent kaldırılamaz.
 def unregister(agent_id: str) -> None:
     if agent_id == EMBEDDED_AGENT:
         raise ValueError("gömülü agent kaldırılamaz")
     _AGENTS.pop(agent_id, None)
 
 
+# Agent, memory türü ve kategoriden varsayılan namespace'i üretir.
 def default_namespace(agent_id: str, memory_type: str, category: str | None = None) -> str:
     a = _AGENTS[agent_id]
     return "/".join(x for x in (a.namespace_prefix, memory_type, category) if x)

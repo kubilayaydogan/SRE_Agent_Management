@@ -30,9 +30,12 @@ export function TimeSeriesChart({
   unit,
   minPoints = 2,
   step,
+  integer,
 }: {
   series: SeriesDef[];
   format: (v: number | null) => string;
+  /** adet gibi tam sayı serileri: eksende kesirli (yuvarlanınca tekrar eden) tick üretilmez */
+  integer?: boolean;
   height?: number;
   emptyText?: string;
   yMax?: number;
@@ -110,6 +113,7 @@ export function TimeSeriesChart({
               axisLine={false}
               width={52}
               tickFormatter={(v) => format(Number(v))}
+              allowDecimals={!integer}
               domain={[0, yMax ?? "auto"]}
               allowDataOverflow={yMax !== undefined}
             />

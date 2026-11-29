@@ -14,11 +14,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+# Saklama süresi dolan guardrail kayıtlarını siler.
 async def prune(s: AsyncSession, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     data = (await s.execute(text("SELECT data FROM sre.guardrail_config WHERE id = 1"))).scalar_one_or_none()
     r = merged_config(data or {}).get("retention") or {}
 
+    # Bir kayıt türü için saklama sınırı tarihini hesaplar.
     def cut(k: str, d: int) -> datetime:
         return now - timedelta(days=max(1, int(r.get(k) or d)))
     out = {}

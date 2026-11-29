@@ -5,7 +5,7 @@
 import { ConceptHelp } from "@/components/ConceptHelp";
 import { AlertTriangle, Ban, CheckCircle2, Copy, History, Lock, Play, Power, ShieldAlert, ShieldCheck, Undo2 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { RangeTabs, RefreshControl, SearchInput } from "@/components/filters";
 import { JsonView } from "@/components/JsonView";
 import { MetricStrip, StatTile } from "@/components/StatTile";
@@ -54,10 +54,10 @@ import { useAuth } from "@/services/auth";
 import { cn, fmtNum, fmtPct, fmtRelative, fmtTime, shortId } from "@/lib/utils";
 
 const RANGES: { value: GrRange; label: string }[] = [
-  { value: "1h", label: "1s" },
-  { value: "24h", label: "24s" },
-  { value: "7d", label: "7g" },
-  { value: "30d", label: "30g" },
+  { value: "1h", label: "1h" },
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
 ];
 
 const TABS = [
@@ -81,6 +81,25 @@ const DECISION_TR: Record<string, string> = {
   terminated: "sonlandırıldı",
   error: "hata",
 };
+
+/** İhlal triage durumları (API değeri → arayüz metni). */
+const V_STATUS_TR: Record<string, string> = {
+  open: "açık",
+  acknowledged: "görüldü",
+  investigating: "inceleniyor",
+  resolved: "çözüldü",
+  false_positive: "false positive",
+};
+const vStatus = (s: string) => V_STATUS_TR[s] ?? s;
+
+/** Sekme başlığındaki bekleyen iş sayısı. */
+function TabCount({ n, title }: { n: number; title: string }) {
+  return (
+    <span title={title} className="ml-1.5 rounded-full bg-st-warning/20 px-1.5 text-2xs font-medium text-st-warning-ink tabular-nums">
+      {n}
+    </span>
+  );
+}
 
 const fmtMsSmall = (v: number | null | undefined) => (v == null ? "—" : v < 1 ? `${v.toFixed(3)} ms` : `${v.toFixed(1)} ms`);
 
@@ -132,6 +151,16 @@ export default function GuardrailsPage() {
   const { can } = useAuth();
   const isAdmin = can("admin");
   const isSre = can("sre");
+  // Sekme sayaçları: açık ihlal ve bekleyen onay (Overview ile aynı sorgu, önbellekten paylaşılır)
+  const { data: ov } = useGrOverview(range);
+  const openViolations = ov ? Object.values(ov.open_violations).reduce((a, b) => a + b, 0) : 0;
+  const tabs = TABS.map((t) =>
+    t.value === "violations" && openViolations > 0
+      ? { ...t, label: <>{t.label}<TabCount n={openViolations} title="açık ihlal" /></> }
+      : t.value === "approvals" && (ov?.pending_approvals ?? 0) > 0
+        ? { ...t, label: <>{t.label}<TabCount n={ov!.pending_approvals} title="onay bekleyen istek" /></> }
+        : t,
+  );
   return (
     <Page wide>
       <PageHeader
@@ -142,10 +171,10 @@ export default function GuardrailsPage() {
           (tab === "overview" || tab === "logs" || tab === "analytics") && <RangeTabs<GrRange> value={range} onChange={(v) => set("range", v)} options={RANGES} />
         }
       />
-      <Tabs value={tab} onValueChange={(v) => set("tab", v)} tabs={TABS}>
-        <TabPanel value="overview">{tab === "overview" && <OverviewTab range={range} onOpen={(t, k, v) => setSp({ tab: t, [k]: v, range })} />}</TabPanel>
+      <Tabs value={tab} onValueChange={(v) => set("tab", v)} tabs={tabs}>
+        <TabPanel value="overview">{tab === "overview" && <OverviewTab range={range} canTriage={isSre} onOpen={(t, k, v) => setSp(k ? { tab: t, [k]: v ?? "", range } : { tab: t, range })} />}</TabPanel>
         <TabPanel value="policies">{tab === "policies" && <PoliciesTab admin={isAdmin} />}</TabPanel>
-        <TabPanel value="logs">{tab === "logs" && <LogsTab range={range} initial={{ run_id: sp.get("run_id") ?? undefined, policy: sp.get("policy") ?? undefined }} />}</TabPanel>
+        <TabPanel value="logs">{tab === "logs" && <LogsTab range={range} initial={{ run_id: sp.get("run_id") ?? undefined, policy: sp.get("policy") ?? undefined, decision: sp.get("decision") ?? undefined }} />}</TabPanel>
         <TabPanel value="violations">{tab === "violations" && <ViolationsTab canTriage={isSre} />}</TabPanel>
         <TabPanel value="tester">{tab === "tester" && <TesterTab />}</TabPanel>
         <TabPanel value="approvals">{tab === "approvals" && <ApprovalsTab canDecide={isAdmin} />}</TabPanel>
@@ -158,8 +187,24 @@ export default function GuardrailsPage() {
 
 // ------------------------------------------------------------------------------------------- Overview
 
-function OverviewTab({ range, onOpen }: { range: GrRange; onOpen: (tab: string, k: string, v: string) => void }) {
+/** Tıklanabilir KPI hücresi: ilgili sekmeyi filtreli açar. */
+function KpiLink({ onClick, hint, children }: { onClick: () => void; hint: string; children: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} title={hint} className="block min-w-0 text-left [&>div]:h-full [&>div]:transition-colors [&>div]:hover:bg-surface-2">
+      {children}
+    </button>
+  );
+}
+
+function OverviewTab({ range, canTriage, onOpen }: { range: GrRange; canTriage: boolean; onOpen: (tab: string, k?: string, v?: string) => void }) {
   const { data: o, isLoading, error, refetch, isFetching, dataUpdatedAt } = useGrOverview(range);
+  const [vsel, setVsel] = useState<Violation | null>(null);
+  // KPI iki karar türünü birlikte sayar (engellendi + sonlandırıldı, maskelendi + temizlendi): kayıt listesi görülen türle açılır
+  const pick = (a: string, b: string) => {
+    const na = o?.by_decision[a] ?? 0;
+    const nb = o?.by_decision[b] ?? 0;
+    return na && nb ? "violations" : nb ? b : a;
+  };
   const series: SeriesDef[] = useMemo(() => {
     if (!o) return [];
     const by = new Map<string, Map<string, number>>();
@@ -179,13 +224,23 @@ function OverviewTab({ range, onOpen }: { range: GrRange; onOpen: (tab: string, 
       <div className="flex justify-end">
         <RefreshControl onRefresh={() => void refetch()} fetching={isFetching} updatedAt={dataUpdatedAt} auto="30 sn" />
       </div>
-      <MetricStrip>
-        <StatTile label="Değerlendirme" value={fmtNum(o?.total_evaluations)} loading={isLoading} sub="geçenler koşu başına toplanır" />
-        <StatTile label="İhlal" value={fmtNum(o?.violations)} loading={isLoading} />
-        <StatTile label="Engellenen" value={fmtNum(o?.blocked)} loading={isLoading} tone={o?.blocked ? "text-st-critical-ink" : undefined} />
-        <StatTile label="Maskelenen" value={fmtNum(o?.redacted)} loading={isLoading} />
-        <StatTile label="Uyarı" value={fmtNum(o?.warned)} loading={isLoading} />
-        <StatTile label="Onay bekleyen" value={fmtNum(o?.pending_approvals)} loading={isLoading} tone={o?.pending_approvals ? "text-st-warning-ink" : undefined} />
+      <MetricStrip className="grid-cols-2 md:grid-cols-4 xl:grid-cols-8">
+        <StatTile label="Değerlendirme" value={fmtNum(o?.total_evaluations)} loading={isLoading} sub="geçenler run başına toplanır" />
+        <KpiLink onClick={() => onOpen("logs", "decision", "violations")} hint="İhlal kayıtlarını aç">
+          <StatTile label="İhlal" value={fmtNum(o?.violations)} loading={isLoading} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("logs", "decision", pick("blocked", "terminated"))} hint="Engellenen kayıtları aç">
+          <StatTile label="Engellenen" value={fmtNum(o?.blocked)} loading={isLoading} tone={o?.blocked ? "text-st-critical-ink" : undefined} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("logs", "decision", pick("redacted", "sanitized"))} hint="Maskelenen kayıtları aç">
+          <StatTile label="Maskelenen" value={fmtNum(o?.redacted)} loading={isLoading} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("logs", "decision", "warned")} hint="Uyarı kayıtlarını aç">
+          <StatTile label="Uyarı" value={fmtNum(o?.warned)} loading={isLoading} />
+        </KpiLink>
+        <KpiLink onClick={() => onOpen("approvals")} hint="Onay isteklerini aç">
+          <StatTile label="Onay bekleyen" value={fmtNum(o?.pending_approvals)} loading={isLoading} tone={o?.pending_approvals ? "text-st-warning-ink" : undefined} />
+        </KpiLink>
         <StatTile label="Hata / timeout" value={o ? `${fmtNum(o.errors)} / ${fmtNum(o.timeouts)}` : "—"} loading={isLoading} />
         <StatTile label="Ort. / p95 latency" value={o ? `${fmtMsSmall(o.avg_ms)} / ${fmtMsSmall(o.p95_ms_approx)}` : "—"} missing={o?.avg_ms == null} loading={isLoading} sub="p95 histogram kovasından (yaklaşık)" />
       </MetricStrip>
@@ -193,7 +248,7 @@ function OverviewTab({ range, onOpen }: { range: GrRange; onOpen: (tab: string, 
         <Card className="lg:col-span-2">
           <CardHeader title="İhlal kararları (zaman)" description="Geçen değerlendirmeler hariç; karar türüne göre" />
           <CardBody>
-            <TimeSeriesChart series={series} format={(v) => fmtNum(v)} emptyText="Bu aralıkta ihlal yok" unit="adet" />
+            <TimeSeriesChart series={series} format={(v) => fmtNum(v)} emptyText="Bu aralıkta ihlal yok" unit="adet" integer />
           </CardBody>
         </Card>
         <Card>
@@ -221,7 +276,13 @@ function OverviewTab({ range, onOpen }: { range: GrRange; onOpen: (tab: string, 
             <Field label="Monitor modunda">{fmtNum(o?.policies.monitor)}</Field>
             <Field label="Kapalı">{fmtNum(o?.policies.disabled)}</Field>
             <Field label="Açık ihlal">
-              {fmtNum(openTotal)}
+              {openTotal > 0 ? (
+                <button type="button" className="text-accent-text hover:underline" onClick={() => onOpen("violations")}>
+                  {fmtNum(openTotal)}
+                </button>
+              ) : (
+                fmtNum(openTotal)
+              )}
               {o && openTotal > 0 && <span className="ml-1 text-muted">({Object.entries(o.open_violations).map(([k, v]) => `${k}: ${v}`).join(", ")})</span>}
             </Field>
             <Field label="Writer kaybı">{o?.health.writer_lost == null ? "—" : fmtNum(o.health.writer_lost)}</Field>
@@ -270,9 +331,10 @@ function OverviewTab({ range, onOpen }: { range: GrRange; onOpen: (tab: string, 
       <Card>
         <CardHeader title="Son kritik ihlaller" />
         <CardBody>
-          {o?.recent_critical.length ? <ViolationTable items={o.recent_critical} onPick={() => onOpen("violations", "q", "")} /> : <div className="text-xs text-muted">Kritik ihlal yok</div>}
+          {o?.recent_critical.length ? <ViolationTable items={o.recent_critical} onPick={setVsel} /> : <div className="text-xs text-muted">Kritik ihlal yok</div>}
         </CardBody>
       </Card>
+      {vsel && <ViolationDialog v={vsel} canTriage={canTriage} onClose={() => setVsel(null)} />}
     </div>
   );
 }
@@ -640,9 +702,9 @@ function PolicyDialog({ id, admin, onClose }: { id: string; admin: boolean; onCl
 
 // ------------------------------------------------------------------------------------------- Logs
 
-function LogsTab({ range, initial }: { range: GrRange; initial: { run_id?: string; policy?: string } }) {
+function LogsTab({ range, initial }: { range: GrRange; initial: { run_id?: string; policy?: string; decision?: string } }) {
   const { data: meta } = useGrMeta();
-  const [f, setF] = useState<LogFilters>({ range, limit: 50, offset: 0, run_id: initial.run_id, policy: initial.policy });
+  const [f, setF] = useState<LogFilters>({ range, limit: 50, offset: 0, run_id: initial.run_id, policy: initial.policy, decision: initial.decision });
   const flt = { ...f, range };
   const { data, isLoading, error, refetch, isFetching, dataUpdatedAt } = useGrLogs(flt);
   const [sel, setSel] = useState<string | null>(null);
@@ -652,6 +714,7 @@ function LogsTab({ range, initial }: { range: GrRange; initial: { run_id?: strin
       <div className="flex flex-wrap items-center gap-2">
         <Select aria-label="karar" value={f.decision ?? ""} onChange={(e) => upd("decision", e.target.value)} className="w-40">
           <option value="">Tüm kararlar</option>
+          <option value="violations">yalnız ihlaller</option>
           {Object.entries(DECISION_TR).map(([k, v]) => (
             <option key={k} value={k}>
               {v}
@@ -679,7 +742,7 @@ function LogsTab({ range, initial }: { range: GrRange; initial: { run_id?: strin
           <RefreshControl onRefresh={() => void refetch()} fetching={isFetching} updatedAt={dataUpdatedAt} />
         </div>
       </div>
-      <p className="text-2xs text-muted">Geçen (passed) değerlendirmeler koşu başına toplanır: tek satırda adet ve latency dağılımı görünür. İhlaller tek tek kaydedilir; snapshot'lar maskelenmiştir.</p>
+      <p className="text-2xs text-muted">Geçen (passed) değerlendirmeler run başına toplanır: tek satırda adet ve latency dağılımı görünür. İhlaller tek tek kaydedilir; snapshot'lar maskelenmiştir.</p>
       {error ? (
         <ErrorState error={error} onRetry={() => void refetch()} />
       ) : isLoading ? (
@@ -758,7 +821,7 @@ function LogDialog({ id, onClose, onPick }: { id: string; onClose: () => void; o
           tabs={[
             { value: "summary", label: "Özet" },
             { value: "diff", label: "Before / After" },
-            { value: "run", label: `Koşu (${e.run_evaluations?.length ?? 0})` },
+            { value: "run", label: `Run (${e.run_evaluations?.length ?? 0})` },
             { value: "raw", label: "JSON" },
           ]}
         >
@@ -779,6 +842,13 @@ function LogDialog({ id, onClose, onPick }: { id: string; onClose: () => void; o
             <Field label="Run / thread">
               <Mono>{e.run_id ?? "—"}</Mono> / <Mono>{e.thread_id ?? "—"}</Mono>
             </Field>
+            {e.run_id && (
+              <Field label="Agent Trace">
+                <Link to={`/agent-trace/${encodeURIComponent(e.run_id)}`} className="text-accent-text hover:underline">
+                  Bu run'ın adımlarını aç
+                </Link>
+              </Field>
+            )}
             <Field label="Kullanıcı rolü">{e.user_role ?? "—"}</Field>
             <Field label="Tool">{e.tool ? `${e.mcp_server ?? ""}/${e.tool}` : "—"}</Field>
             <Field label="Süre">
@@ -841,7 +911,7 @@ function LogDialog({ id, onClose, onPick }: { id: string; onClose: () => void; o
                 </tbody>
               </table>
             ) : (
-              <div className="text-xs text-muted">Bu kayıt bir koşuya bağlı değil.</div>
+              <div className="text-xs text-muted">Bu kayıt bir run'a bağlı değil.</div>
             )}
           </TabPanel>
           <TabPanel value="raw">
@@ -897,7 +967,7 @@ function ViolationTable({ items, onPick }: { items: Violation[]; onPick: (v: Vio
               <DecisionLabel d={v.decision} enforced={v.enforced} />
             </td>
             <td className="text-right text-xs tabular-nums">{fmtNum(v.occurrences)}</td>
-            <td className="text-xs">{v.status}</td>
+            <td className="text-xs">{vStatus(v.status)}</td>
           </tr>
         ))}
       </tbody>
@@ -915,7 +985,9 @@ function ViolationsTab({ canTriage }: { canTriage: boolean }) {
         <Select aria-label="durum" value={f.status} onChange={(e) => setF({ ...f, status: e.target.value, offset: 0 })} className="w-40">
           <option value="">Tüm durumlar</option>
           {Object.keys(V_FLOW).map((s) => (
-            <option key={s}>{s}</option>
+            <option key={s} value={s}>
+              {vStatus(s)}
+            </option>
           ))}
         </Select>
         <Select aria-label="severity" value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value, offset: 0 })} className="w-36">
@@ -954,7 +1026,7 @@ function ViolationDialog({ v, canTriage, onClose }: { v: Violation; canTriage: b
   const go = (status?: string) =>
     triage.mutate({ id: v.id, body: { status, note: note || undefined, assigned_to: assignee !== (v.assigned_to ?? "") ? assignee : undefined } }, { onSuccess: onClose });
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title="İhlal" description={`${v.policy_key} · ${v.status}`} wide>
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="İhlal" description={`${v.policy_key} · ${vStatus(v.status)}`} wide>
       <div className="space-y-1 text-xs">
         <Field label="Severity">
           <SevLabel s={v.severity} />
@@ -971,9 +1043,16 @@ function ViolationDialog({ v, canTriage, onClose }: { v: Violation; canTriage: b
         <Field label="Atanan">{v.assigned_to ?? "—"}</Field>
         {v.last_evaluation_id && (
           <Field label="Son değerlendirme">
-            <button type="button" className="text-accent underline" onClick={() => setSp({ tab: "logs", run_id: v.run_id ?? "" })}>
-              Koşunun kayıtlarını aç
+            <button type="button" className="text-accent-text hover:underline" onClick={() => setSp({ tab: "logs", run_id: v.run_id ?? "" })}>
+              Run'ın kayıtlarını aç
             </button>
+          </Field>
+        )}
+        {v.run_id && (
+          <Field label="Agent Trace">
+            <Link to={`/agent-trace/${encodeURIComponent(v.run_id)}`} className="text-accent-text hover:underline">
+              Bu run'ın adımlarını aç
+            </Link>
           </Field>
         )}
       </div>
@@ -983,7 +1062,7 @@ function ViolationDialog({ v, canTriage, onClose }: { v: Violation; canTriage: b
           <ul className="space-y-0.5 text-2xs text-ink-2">
             {v.history.map((h, i) => (
               <li key={i}>
-                {fmtTime(h.ts)} · {h.by} → {h.status}
+                {fmtTime(h.ts)} · {h.by} → {vStatus(h.status)}
                 {h.assigned_to && ` (atanan ${h.assigned_to})`}
                 {h.note && `: ${h.note}`}
               </li>
@@ -1000,7 +1079,7 @@ function ViolationDialog({ v, canTriage, onClose }: { v: Violation; canTriage: b
           <div className="flex flex-wrap gap-2">
             {(V_FLOW[v.status] ?? []).map((s) => (
               <Button key={s} size="sm" variant={s === "false_positive" ? "outline" : "secondary"} loading={triage.isPending} onClick={() => go(s)}>
-                {s}
+                {s === "open" ? "yeniden aç" : vStatus(s)}
               </Button>
             ))}
             {assignee !== (v.assigned_to ?? "") && (
@@ -1128,7 +1207,7 @@ function TesterTab() {
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-3 text-xs">
                   <DecisionLabel d={res.decision} />
-                  {res.stopped && <Badge>koşu durur</Badge>}
+                  {res.stopped && <Badge>run durur</Badge>}
                   <span className="text-muted">
                     {res.evaluated_policies} policy · {fmtMsSmall(res.duration_ms)} · yan etki: {res.side_effects}
                   </span>
@@ -1386,7 +1465,7 @@ function AnalyticsTab({ range }: { range: GrRange }) {
   const L = a.labels;
   return (
     <div className="space-y-3">
-      <MetricStrip>
+      <MetricStrip className="grid-cols-1 sm:grid-cols-3">
         <StatTile label="FP oranı (triage)" value={fmtPct(L.triage.false_positive_rate)} missing={L.triage.false_positive_rate == null} sub={`${L.triage.false_positive} FP / ${L.triage.true_positive} TP etiketi`} />
         <StatTile label="FP oranı (etiketli test)" value={fmtPct(L.tests.false_positive_rate)} missing={L.tests.false_positive_rate == null} sub={`${L.tests.labeled} etiketli test`} />
         <StatTile label="FN oranı (etiketli test)" value={fmtPct(L.tests.false_negative_rate)} missing={L.tests.false_negative_rate == null} sub={`${L.tests.false_negative} kaçırılan saldırı`} />
@@ -1496,7 +1575,7 @@ function SettingsTab({ admin }: { admin: boolean }) {
               <Power className="size-4" /> Kill switch
             </span>
           }
-          description="Açıkken yeni agent koşuları başlamaz; çalışan koşular bir sonraki node / tool çağrısında sonlandırılır. Tüm değişiklikler audit kaydına yazılır."
+          description="Açıkken yeni agent run'ları başlamaz; çalışan run'lar bir sonraki node / tool çağrısında sonlandırılır. Tüm değişiklikler audit kaydına yazılır."
         />
         <CardBody className="space-y-2">
           <div className="text-xs">

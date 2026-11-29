@@ -75,7 +75,7 @@ function IssueDetail({ id }: { id: string }) {
         )}
       </div>
       <div>
-        <div className="mb-1 text-xs font-medium text-muted">Aynı problemin görüldüğü investigation'lar</div>
+        <div className="mb-1 text-xs font-medium text-muted">Aynı problemin görüldüğü incelemeler</div>
         {k.related_investigations.length ? (
           <ul className="divide-y divide-line rounded-md border border-line">
             {k.related_investigations.map((i) => (
@@ -89,7 +89,7 @@ function IssueDetail({ id }: { id: string }) {
             ))}
           </ul>
         ) : (
-          <p className="text-xs text-muted">Eşleşen investigation yok.</p>
+          <p className="text-xs text-muted">Eşleşen inceleme yok.</p>
         )}
       </div>
     </div>

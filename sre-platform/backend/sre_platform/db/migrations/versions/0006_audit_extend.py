@@ -23,6 +23,7 @@ _COLS = [('actor_type', sa.String(16)), ('source_ip', sa.String(64)), ('correlat
          ('session_id', sa.String(64)), ('run_id', sa.String(64)), ('reason_code', sa.String(48))]
 
 
+# Audit log tablosuna ek kolonları ekler.
 def upgrade() -> None:
     for name, typ in _COLS:
         op.add_column('audit_events', sa.Column(name, typ), schema='sre')
@@ -39,6 +40,7 @@ def upgrade() -> None:
                   FOR EACH STATEMENT EXECUTE FUNCTION sre.audit_events_append_only()""")
 
 
+# Audit log'a eklenen kolonları kaldırır.
 def downgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS audit_events_no_truncate ON sre.audit_events")
     op.execute("DROP TRIGGER IF EXISTS audit_events_no_update_delete ON sre.audit_events")

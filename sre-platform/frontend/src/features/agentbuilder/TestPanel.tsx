@@ -1,4 +1,4 @@
-/** Taslak testi: girdi → SSE ile çalıştırma; sonuç, süre, çalışan node'lar, token kullanımı ve hatalar.
+/** Taslak testi: girdi → SSE ile run; sonuç, süre, çalışan node'lar, token kullanımı ve hatalar.
  *  Test platform politikalarını, zorunlu middleware'leri ve tool yetkilerini aynen uygular. */
 import { ExternalLink, Play, Square } from "lucide-react";
 import { useState } from "react";
@@ -12,7 +12,7 @@ import { api, ApiError } from "@/services/api";
 import { errorToast } from "@/hooks/queries";
 import { cn, fmtDuration, fmtNum } from "@/lib/utils";
 import type { RunOut } from "@/types/api";
-import type { AgentResult, Issue, NodeRun } from "./api";
+import { STATUS_TR, type AgentResult, type Issue, type NodeRun } from "./api";
 
 export function TestPanel({ agentId, canTest, blocked, onNodes, onIssues }: {
   agentId: string;
@@ -70,7 +70,7 @@ export function TestPanel({ agentId, canTest, blocked, onNodes, onIssues }: {
           value={sem}
           onChange={setSem}
           options={[
-            { value: "chat", label: "Soru-Cevap gibi", title: "streaming ve konuşma semantiği" },
+            { value: "chat", label: "Soru-Cevap gibi", title: "streaming ve danışma semantiği" },
             { value: "scheduled", label: "Zamanlanmış gibi", title: "çıktı formatı ve şeması uygulanır" },
           ]}
         />
@@ -96,7 +96,7 @@ export function TestPanel({ agentId, canTest, blocked, onNodes, onIssues }: {
                 <span className="font-mono">{n.node_id}</span>
                 {n.model && <span className="font-mono text-2xs text-muted">{n.model}</span>}
                 {n.branch && <span className="text-2xs text-muted">dal: {n.branch}</span>}
-                <span className="ml-auto tabular-nums text-muted">{n.duration_ms != null ? `${n.duration_ms} ms` : ""}</span>
+                <span className="ml-auto tabular-nums text-muted">{n.duration_ms != null ? fmtDuration(n.duration_ms) : ""}</span>
               </li>
             ))}
           </ol>
@@ -111,7 +111,7 @@ export function TestPanel({ agentId, canTest, blocked, onNodes, onIssues }: {
         <div className="space-y-2 rounded-md border border-line p-2">
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
             <span>
-              Durum: <b className={result.status === "completed" ? "text-st-good-ink" : "text-st-critical-ink"}>{result.status}</b>
+              Durum: <b className={result.status === "completed" ? "text-st-good-ink" : "text-st-critical-ink"}>{STATUS_TR[result.status] ?? result.status}</b>
             </span>
             <span>Süre: {fmtDuration(result.duration_ms)}</span>
             <span>

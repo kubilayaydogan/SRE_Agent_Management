@@ -126,7 +126,7 @@ export function ApiKeysCard() {
     <Card>
       <CardHeader
         title="Service account API anahtarları"
-        description="Süre sonu zorunludur. Anahtar yalnız permission isteyen API uçlarında geçerlidir; oturum, parola ve sohbet uçlarına giremez. Her kullanım audit'te 'service' olarak görünür."
+        description="Süre sonu zorunludur. Anahtar yalnız permission isteyen API uçlarında geçerlidir; oturum, parola ve danışma uçlarına giremez. Her kullanım audit'te 'service' olarak görünür."
         actions={
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-1.5 text-xs text-muted">

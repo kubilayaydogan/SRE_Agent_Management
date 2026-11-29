@@ -25,19 +25,23 @@ STOPPED = ("blocked", "terminated", "approval_required")
 BUCKET_LABELS = [f"≤{b}ms" for b in BUCKETS] + [f">{BUCKETS[-1]}ms"]
 
 
+# Aralık anahtarını başlangıç zamanına çevirir.
 def since(range_: str) -> datetime:
     return datetime.now(timezone.utc) - RANGES.get(range_, RANGES["24h"])
 
 
+# Değerlendirme sayısını toplayan SQL ifadesini üretir.
 def _cnt():
     return func.coalesce(func.sum(E.count), 0)
 
 
+# Süreyi histogram kovasına eşleyen SQL ifadesini üretir.
 def _bucket_expr():
     cases = [(E.duration_ms <= b, i) for i, b in enumerate(BUCKETS)]
     return case(*cases, else_=len(BUCKETS))
 
 
+# Toplu ve tekil değerlendirme satırlarından tek bir süre histogramı üretir.
 async def histogram(s: AsyncSession, where: list) -> list[int]:
     """Toplu satırların histogramı + tekil satırların süresi → tek histogram."""
     h = [0] * (len(BUCKETS) + 1)
@@ -54,6 +58,7 @@ async def histogram(s: AsyncSession, where: list) -> list[int]:
     return h
 
 
+# Histogramdan verilen yüzdelik değeri yaklaşık olarak hesaplar.
 def percentile(h: list[int], q: float) -> float | None:
     total = sum(h)
     if not total:
@@ -66,6 +71,7 @@ def percentile(h: list[int], q: float) -> float | None:
     return float(BUCKETS[-1])
 
 
+# Guardrails genel bakış KPI'larını (karar sayıları, süreler, en çok tetiklenenler) hesaplar.
 async def overview(s: AsyncSession, range_: str = "24h") -> dict:
     t0 = since(range_)
     w = [E.ts >= t0]
@@ -119,6 +125,7 @@ async def overview(s: AsyncSession, range_: str = "24h") -> dict:
                        "snapshot_revision": (g_rt._CACHE or {}).get("rev")}}
 
 
+# Değerlendirme listesi için filtre koşullarını üretir.
 def _filters(range_: str | None, decision, policy, category, stage, agent, run_id, q, enforced, since_ts=None):
     w = [E.ts >= (since_ts or since(range_ or "24h"))]
     if decision:
@@ -142,6 +149,7 @@ def _filters(range_: str | None, decision, policy, category, stage, agent, run_i
     return w
 
 
+# Değerlendirme kaydını API sözlüğüne çevirir.
 def _row(e: E, full: bool = False) -> dict:
     d = {"id": str(e.id), "ts": e.ts.isoformat(), "run_id": e.run_id, "thread_id": e.thread_id, "run_kind": e.run_kind,
          "agent_id": e.agent_id, "agent_key": e.agent_key, "agent_version": e.agent_version, "user_id": e.user_id,
@@ -160,6 +168,7 @@ def _row(e: E, full: bool = False) -> dict:
     return d
 
 
+# Değerlendirme kayıtlarını filtre ve sayfalama ile listeler.
 async def logs(s: AsyncSession, *, range_: str = "24h", decision=None, policy=None, category=None, stage=None,
                agent=None, run_id=None, q=None, enforced=None, limit: int = 50, offset: int = 0) -> dict:
     w = _filters(range_, decision, policy, category, stage, agent, run_id, q, enforced)
@@ -168,6 +177,7 @@ async def logs(s: AsyncSession, *, range_: str = "24h", decision=None, policy=No
     return {"total": total, "items": [_row(e) for e in rows], "limit": limit, "offset": offset}
 
 
+# Tek bir değerlendirmenin ayrıntısını döner.
 async def log_detail(s: AsyncSession, eid: str) -> dict | None:
     try:
         e = await s.get(E, uuid.UUID(eid))
@@ -185,6 +195,7 @@ async def log_detail(s: AsyncSession, eid: str) -> dict | None:
     return d
 
 
+# Kategori, policy ve zaman bazında guardrail analitiğini hesaplar.
 async def analytics(s: AsyncSession, range_: str = "7d") -> dict:
     t0 = since(range_)
     w = [E.ts >= t0]

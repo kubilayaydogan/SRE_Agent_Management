@@ -30,6 +30,7 @@ class PageOut(BaseModel, Generic[T]):
     pages: int
 
 
+# Sayfalı sonucu verilen model ile API yanıt sözlüğüne çevirir.
 def page_of(p, model) -> dict:
     return {"items": [model.model_validate(x) for x in p.items], "total": p.total, "page": p.page, "size": p.size,
             "pages": p.pages}
@@ -145,6 +146,7 @@ class TimeRangeIn(In):
     start: datetime | None = None
     end: datetime | None = None
 
+    # Zaman aralığı alanlarının tutarlı olduğunu doğrular.
     @model_validator(mode="after")
     def _check(self):
         if (self.start is None) != (self.end is None):
@@ -259,6 +261,7 @@ class ToolOut(Out):
     connector: str | None = None
     request_preview: dict[str, Any] = {}
 
+    # Tool argümanlarındaki ham DQL'i güvenli şablonla değiştirir.
     @field_validator("tool_arguments", mode="before")
     @classmethod
     def _no_raw_dql(cls, v):
@@ -490,6 +493,7 @@ class JobRunOut(Out):
     result: dict[str, Any]
     error: str | None
 
+    # Enum durum değerini string'e çevirir.
     @field_validator("status", mode="before")
     @classmethod
     def _st(cls, v):

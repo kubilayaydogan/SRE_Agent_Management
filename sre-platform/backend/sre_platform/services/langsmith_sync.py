@@ -36,10 +36,12 @@ ROOT_TRIGGER = {"chat-turn": "chat", "route_question": "chat", "answer": "chat",
                 "explain_findings": "rca", "interpret_question": "ask"}
 
 
+# Run adının anlamsız, genel bir ad olup olmadığını döner.
 def _generic(name: str | None) -> bool:
     return not name or name.startswith(("ChatAnthropic", "Runnable", "ChannelWrite", "Branch"))
 
 
+# Değeri UUID'ye çevirir; geçersizse None döner.
 def _uuid(v) -> uuid.UUID | None:
     try:
         return uuid.UUID(str(v)) if v else None
@@ -47,10 +49,12 @@ def _uuid(v) -> uuid.UUID | None:
         return None
 
 
+# İki zaman arasındaki farkı milisaniye olarak döner.
 def _ms(a: datetime | None, b: datetime | None) -> int | None:
     return int((b - a).total_seconds() * 1000) if a and b else None
 
 
+# LangSmith run'ını llm_runs tablo satırına çevirir.
 def to_row(r, kind: str, label: str | None = None) -> dict[str, Any]:
     md = getattr(r, "metadata", None) or {}
     status = (r.status or "pending").lower()
@@ -75,6 +79,7 @@ def to_row(r, kind: str, label: str | None = None) -> dict[str, Any]:
     }
 
 
+# LangSmith'ten proje run'larını sayfalı sorgular.
 async def _query(client, project_id: str, *, limit: int = MAX_ROWS, **kw) -> list:
     out = []
     async for r in client.runs.query(project_ids=[project_id], selects=SELECTS, page_size=100, **kw):
@@ -85,6 +90,7 @@ async def _query(client, project_id: str, *, limit: int = MAX_ROWS, **kw) -> lis
     return out
 
 
+# Genel adlı LLM run'ları için en yakın anlamlı üst run'ın adını bulur.
 async def _labels(client, project_id: str, runs: list, since: datetime) -> dict[str, str]:
     """Genel adlı LLM run'ları için en yakın anlamlı atanın adı."""
     need = {str(p) for r in runs if _generic(r.name) for p in (r.parent_run_ids or [])[-4:]}
@@ -104,6 +110,7 @@ async def _labels(client, project_id: str, runs: list, since: datetime) -> dict[
     return out
 
 
+# Satırları llm_runs tablosuna toplu olarak ekler ya da günceller.
 async def _upsert(s, rows: list[dict]) -> None:
     for i in range(0, len(rows), 500):
         chunk = rows[i:i + 500]
@@ -112,12 +119,14 @@ async def _upsert(s, rows: list[dict]) -> None:
         await s.execute(stmt.on_conflict_do_update(index_elements=[LlmRun.id], set_={**cols, "synced_at": datetime.now(timezone.utc)}))
 
 
+# Senkron imlecini kv tablosundan okur.
 async def _state(rt) -> dict:
     async with transaction(rt.sm) as s:
         kv = await s.get(KeyValue, KEY)
         return dict(kv.value) if kv else {}
 
 
+# Senkron imlecini kv tablosuna yazar.
 async def _save_state(rt, value: dict) -> None:
     async with transaction(rt.sm) as s:
         stmt = insert(KeyValue).values(key=KEY, value=value)
@@ -125,6 +134,7 @@ async def _save_state(rt, value: dict) -> None:
                                                    set_={"value": stmt.excluded.value, "updated_at": datetime.now(timezone.utc)}))
 
 
+# LangSmith run'larını bir tur senkronlar; hata olursa imleci ilerletmez.
 async def sync(rt, params: dict | None = None) -> dict[str, Any]:
     """Tek senkron turu. Hata olursa imleç ilerlemez ve hata kv'ye yazılır (pano son durumu gösterir)."""
     t = tracer(rt)

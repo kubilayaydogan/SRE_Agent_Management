@@ -17,14 +17,17 @@ from ..db.models import AuthSession
 TOUCH_INTERVAL = timedelta(seconds=60)          # last_seen_at en fazla dakikada bir yazılır
 
 
+# Yeni bir oturum kimliği üretir.
 def new_id() -> str:
     return secrets.token_urlsafe(24)
 
 
+# Şu anki UTC zamanını döner.
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Kullanıcı için sunucu tarafı oturum kaydı oluşturur.
 async def create(s: AsyncSession, user_id: uuid.UUID, expires_at: datetime, *, ip: str | None,
                  user_agent: str | None, sid: str | None = None) -> AuthSession:
     row = AuthSession(id=sid or new_id(), user_id=user_id, expires_at=expires_at, ip=(ip or None) and ip[:64],
@@ -34,6 +37,7 @@ async def create(s: AsyncSession, user_id: uuid.UUID, expires_at: datetime, *, i
     return row
 
 
+# Oturumun iptal, süre sonu ve idle kontrollerini yapar; geçerliyse son görülme zamanını günceller.
 async def validate(s: AsyncSession, sid: str | None, user_id: uuid.UUID, idle_minutes: int) -> tuple[bool, str]:
     """(geçerli mi, sebep). Geçerliyse last_seen_at güncellenir (dakikada bir)."""
     if not sid:
@@ -54,6 +58,7 @@ async def validate(s: AsyncSession, sid: str | None, user_id: uuid.UUID, idle_mi
     return True, "ok"
 
 
+# Oturumun hâlâ geçerli olduğunu ayrı transaction'da kontrol eder.
 async def is_active(sm, sid: str | None, idle_minutes: int = 0) -> bool:
     """Uzun ömürlü bağlantılar (SSE) için ayrı transaction'da yeniden kontrol (last_seen güncellenmez)."""
     if not sid:
@@ -65,12 +70,14 @@ async def is_active(sm, sid: str | None, idle_minutes: int = 0) -> bool:
         return True
 
 
+# Oturumu iptal eder.
 async def revoke(s: AsyncSession, sid: str, reason: str) -> bool:
     res = await s.execute(update(AuthSession).where(AuthSession.id == sid, AuthSession.revoked_at.is_(None))
                           .values(revoked_at=_now(), revoked_reason=reason[:32]))
     return (res.rowcount or 0) > 0
 
 
+# Kullanıcının tüm aktif oturumlarını (istenirse biri hariç) iptal eder.
 async def revoke_user(s: AsyncSession, user_id: uuid.UUID, reason: str, *, keep: str | None = None) -> int:
     q = update(AuthSession).where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None))
     if keep:
@@ -79,6 +86,7 @@ async def revoke_user(s: AsyncSession, user_id: uuid.UUID, reason: str, *, keep:
     return res.rowcount or 0
 
 
+# Kullanıcının aktif oturumlarını listeler.
 async def list_active(s: AsyncSession, user_id: uuid.UUID) -> list[AuthSession]:
     now = _now()
     q = (select(AuthSession).where(AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None),
@@ -86,6 +94,7 @@ async def list_active(s: AsyncSession, user_id: uuid.UUID) -> list[AuthSession]:
     return list((await s.execute(q)).scalars())
 
 
+# Eski, süresi dolmuş ve iptal edilmiş oturum kayıtlarını siler.
 async def purge_expired(s: AsyncSession, older_than_days: int = 30) -> int:
     from sqlalchemy import delete
     cut = _now() - timedelta(days=older_than_days)

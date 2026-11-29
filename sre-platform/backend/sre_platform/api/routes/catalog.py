@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...db.models import IncidentStatus, InvestigationStatus, User, WatchCondition
+from ...db.models import IncidentStatus, InvestigationStatus, LlmContextCall, User, WatchCondition
 from ...repositories import applications, incidents, investigations
 from ...security.permissions import P
 from ..deps import current_user, db
@@ -17,17 +17,20 @@ from ..schemas import ApplicationOut, IncidentOut, InvestigationOut, RangeKey
 router = APIRouter(tags=["applications"])
 
 
+# Açık durumdaki watch koşullarının anahtarlarını döner.
 async def _open_keys(s: AsyncSession) -> set[str]:
     rows = (await s.execute(select(WatchCondition.key, WatchCondition.state))).all()
     return {k for k, st in rows if (st or {}).get("state") == "open"}
 
 
+# İzlenen uygulamaları türe göre listeler.
 @router.get("/applications", response_model=list[ApplicationOut])
 async def list_apps(kind: str | None = Query(None, pattern="^(business|tooling)$"), _: User = Depends(perm(P.RECORD_READ)),
                     s: AsyncSession = Depends(db)):
     return await applications.list_(s, kind)
 
 
+# Telemetry snapshot'ından tek uygulamanın görünümünü üretir.
 def _app_view(snap: dict, app_id: str, with_series: bool) -> dict:
     a = (snap.get("apps") or {}).get(app_id)
     base = {"application_id": app_id, "available": snap["available"], "range": snap["range"], "start": snap["start"],
@@ -43,6 +46,7 @@ def _app_view(snap: dict, app_id: str, with_series: bool) -> dict:
     return out
 
 
+# Uygulamanın seçilen aralıktaki sağlık özetini döner.
 @router.get("/applications/{app_id}/health")
 async def app_health(app_id: str, request: Request, range: RangeKey = "15m", _: User = Depends(perm(P.RECORD_READ)),
                      s: AsyncSession = Depends(db)):
@@ -51,6 +55,7 @@ async def app_health(app_id: str, request: Request, range: RangeKey = "15m", _: 
     return _app_view(snap, app_id, False)
 
 
+# Uygulamanın seçilen aralıktaki metrik serilerini döner.
 @router.get("/applications/{app_id}/metrics")
 async def app_metrics(app_id: str, request: Request, range: RangeKey = "1h", _: User = Depends(perm(P.RECORD_READ)),
                       s: AsyncSession = Depends(db)):
@@ -59,6 +64,7 @@ async def app_metrics(app_id: str, request: Request, range: RangeKey = "1h", _: 
     return _app_view(snap, app_id, True)
 
 
+# Tek uygulama filtresi için genel görünümle aynı anahtarlara sahip özet üretir.
 def _single_overall(a: dict | None, snap: dict) -> dict:
     """Tek uygulama filtresinde genel görünümle AYNI anahtarlar (p95_ms_worst = o uygulamanın p95'i)."""
     if not snap.get("available"):
@@ -70,6 +76,7 @@ def _single_overall(a: dict | None, snap: dict) -> dict:
             "db_connection_ratio": db.get("last_ratio"), "db_connection_ratio_max": db.get("max_ratio")}
 
 
+# Dashboard özetini (telemetry, incident, investigation sayıları) döner.
 @router.get("/dashboard/summary")
 async def dashboard(request: Request, range: RangeKey = "1h", application_id: str | None = None,
                     _: User = Depends(perm(P.RECORD_READ)), s: AsyncSession = Depends(db)):
@@ -113,11 +120,13 @@ async def dashboard(request: Request, range: RangeKey = "1h", application_id: st
 system = APIRouter(tags=["system"])
 
 
+# Sürecin ayakta olduğunu bildirir.
 @system.get("/health")
 async def health():
     return {"status": "ok"}
 
 
+# Veritabanı ve şema sürümünün hazır olup olmadığını bildirir.
 @system.get("/ready")
 async def ready(request: Request):
     from ...db.migrate import check_ready
@@ -129,9 +138,11 @@ async def ready(request: Request):
     return {"status": "ready", "detail": detail}
 
 
+# Sistem bilgisini (sürüm, model, entegrasyon durumu) döner.
 @system.get("/system/info")
-async def info(request: Request, _: User = Depends(perm(P.RECORD_READ))):
+async def info(request: Request, _: User = Depends(perm(P.RECORD_READ)), s: AsyncSession = Depends(db)):
     rt = request.app.state.rt
+    llm_health = await _llm_health(s) if rt.llm_enabled else None
     from ...services import model_switch
     await model_switch.refresh(rt)                     # başka süreçte (ör. worker) yapılan seçim de görünsün
     return {"environment": rt.ps.environment, "llm_enabled": rt.llm_enabled,
@@ -143,15 +154,42 @@ async def info(request: Request, _: User = Depends(perm(P.RECORD_READ))):
                 "max_queries_per_run": rt.agent.cfg["budgets"]["max_queries_per_run"],
                 "max_iterations": rt.agent.cfg["budgets"]["max_iterations"],
                 "max_window_minutes": rt.agent.cfg["windows"]["max_minutes"]},
-            "active_runs": request.app.state.runs.active_count()}
+            "active_runs": request.app.state.runs.active_count(), "llm_health": llm_health}
 
 
+# Son LLM çağrısının sonucu: hata ile bittiyse kaç çağrıdır böyle olduğu ve sağlayıcının hata özeti.
+async def _llm_health(s: AsyncSession) -> dict | None:
+    """Son 24 saatteki en yeni LLM çağrılarına bakar. En yeni çağrı hata ise `ok=False`, hata kodu, HTTP status,
+    (varsa) sağlayıcı mesajı ve art arda kaç çağrının hata verdiği döner. Çağrı yoksa None."""
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    rows = (await s.execute(
+        select(LlmContextCall.status, LlmContextCall.error_code, LlmContextCall.http_status,
+               LlmContextCall.error_message, LlmContextCall.ended_at, LlmContextCall.model)
+        .where(LlmContextCall.started_at >= since, LlmContextCall.status != "retried")
+        .order_by(LlmContextCall.started_at.desc()).limit(50))).all()
+    if not rows:
+        return None
+    last = rows[0]
+    if last.status not in ("error", "context_limit"):
+        return {"ok": True, "at": last.ended_at}
+    streak = 0
+    for r in rows:
+        if r.status not in ("error", "context_limit"):
+            break
+        streak += 1
+    msg = next((r.error_message for r in rows[:streak] if r.error_message), None)
+    return {"ok": False, "at": last.ended_at, "since": rows[streak - 1].ended_at, "failed_calls": streak,
+            "error_code": last.error_code, "http_status": last.http_status, "message": msg, "model": last.model}
+
+
+# Geçerli LLM model seçimini döner.
 @system.get("/system/llm-model")
 async def get_llm_model(request: Request, _: User = Depends(perm(P.RECORD_READ))):
     from ...services import model_switch
     return await model_switch.state(request.app.state.rt)
 
 
+# LLM modelini değiştirir.
 @system.put("/system/llm-model")
 async def put_llm_model(request: Request, body: dict, u: User = Depends(perm(P.LLM_MANAGE))):
     from fastapi import HTTPException
@@ -166,6 +204,7 @@ async def put_llm_model(request: Request, body: dict, u: User = Depends(perm(P.L
         raise HTTPException(422, str(e)) from None
 
 
+# LLM kullanım özetini ve LangSmith durumunu döner.
 @router.get("/observability/llm", tags=["observability"])
 async def llm_observability(request: Request, range: str = Query("24h", pattern="^(24h|7d|30d)$"),
                             _: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):

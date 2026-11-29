@@ -23,7 +23,7 @@ from test_api import api_settings, lg_ready, login, mkuser, sse, with_client  # 
 from airlab_agent.mcp_gateway import QueryResult  # noqa: E402
 from sre_platform.builder import engine, runs  # noqa: E402
 from sre_platform.db.models import (SYSTEM_AGENT_ID, Agent, AgentRun, AgentTraceRun, Connector,  # noqa: E402
-                                    Conversation, LlmProfile)
+                                    Conversation, LlmProfile, LlmUsage)
 from sre_platform.db.session import transaction  # noqa: E402
 
 try:
@@ -87,7 +87,7 @@ class FakeGw:
 
 async def _fake_gateway(s, d, env):
     calls: list = []
-    return (lambda timeout: FakeGw(calls)), {"connector": "dynatrace"}
+    return (lambda timeout, **kw: FakeGw(calls)), {"connector": "dynatrace"}
 
 
 async def _seed(rt) -> dict:
@@ -313,6 +313,16 @@ def test_embedded_agent_still_default(api_settings, tmp_path, lg_ready):
                         json={"revision": 1, "name": "x", "modes": ["chat"], "definition": {}})
         assert r.status_code == 422
         assert (await c.get(f"/api/agents/{SYSTEM_AGENT_ID}/export", headers=h)).status_code == 422
+        # çalıştırma listesi: gömülü agent'ın token kullanımı llm_usage'dan tamamlanır (reddedilen çağrı sayılmaz)
+        key = row.run_id.removeprefix("chat-")
+        async with transaction(app.state.rt.sm) as s:
+            await s.execute(LlmUsage.__table__.delete().where(LlmUsage.run_id == key))
+            s.add_all([LlmUsage(run_id=key, trigger="chat", task="chat", model="m", input_tokens=120, output_tokens=30),
+                       LlmUsage(run_id=key, trigger="chat", task="explain", model="m", input_tokens=80, output_tokens=20),
+                       LlmUsage(run_id=key, trigger="chat", task="explain", model="m", denied=True)])
+        got = (await c.get(f"/api/agents/runs?agent_id={SYSTEM_AGENT_ID}", headers=h)).json()
+        mine = next(x for x in got["items"] if x["run_id"] == row.run_id)
+        assert mine["usage"] == {"calls": 2, "input_tokens": 200, "output_tokens": 50, "tokens": 250}
         return True
     assert with_client(api_settings, tmp_path, fn)
 
@@ -511,5 +521,88 @@ def test_export_import_roundtrip(api_settings, tmp_path, lg_ready, monkeypatch):
         r = await c.post("/api/agents/import", headers=h, json={"package": pkg, "target": "existing",
                                                                 "agent_id": str(SYSTEM_AGENT_ID)})
         assert r.status_code == 422
+        return True
+    assert with_client(api_settings, tmp_path, fn)
+
+
+# ------------------------------------------------------------------------------------------------ SRE graph node'ları
+def test_sre_graph_nodes(api_settings, tmp_path, lg_ready, monkeypatch):
+    """Analyze / Chat graph node'ları builder'da: sıra doğrulaması, girdi/çıktı değişkenleri ve uçtan uca koşu
+    (gömülü agent'ın node fonksiyonları; MCP sahte, Respond agent'ın kendi LLM profiliyle)."""
+    from test_agent_memory import gw_factory as scenario_gw
+
+    from sre_platform.builder import validate as V
+    sent: list[dict] = []
+    _mock_llm(monkeypatch, sent)
+    seen: dict = {}
+
+    async def fake(s, d, env):
+        def make(timeout, max_queries=None):
+            seen["max_queries"] = max_queries
+            return scenario_gw("row_lock")()
+        return make, {"connector": "dynatrace"}
+    monkeypatch.setattr(engine, "resolve_gateway", fake)
+    st = {"input_var": "an", "output_var": "an"}
+
+    def wf(skip: str | None = None):
+        chain = [("start", "start", {}),
+                 ("route", "sre_route", {"question": "{{input}}", "use_llm": False, "output_var": "route"}),
+                 ("plan", "sre_plan", {"route_var": "route", "minutes": "30", "output_var": "an"}),
+                 ("collect", "sre_collect", {**st, "signals": []}), ("analyze", "sre_analyze", st),
+                 ("extra", "sre_extra_evidence", st),
+                 ("explain", "sre_explain", {**st, "use_llm": False}), ("finalize", "sre_finalize", st),
+                 ("respond", "sre_respond", {"analysis_var": "an", "output_var": "answer", "stream": False}),
+                 ("result", "result", {"template": "{{answer}} | risk={{an.summary.risk_band}}"})]
+        chain = [x for x in chain if x[0] != skip]
+        nodes = [{"id": i, "type": t, "config": dict(c)} for i, t, c in chain]
+        edges = [{"id": f"e{k}", "source": a[0], "target": b[0]} for k, (a, b) in enumerate(zip(chain, chain[1:]))]
+        return nodes, edges
+
+    async def fn(c, app):
+        h = await login(c)
+        rt = app.state.rt
+        ids = await _seed(rt)
+        tools = {"connector_id": ids["connector"], "allowed_tools": ["execute-dql"]}
+        # sıra: Collect olmadan Analyze → node üzerinde açıklayıcı hata
+        nodes, edges = wf(skip="collect")
+        _, issues = V.structural(_defn(ids["ab-opus"], nodes=nodes, edges=edges, tools=tools))
+        assert [(i["node_id"], i["code"]) for i in issues if i["code"] == "sre_order"] == [("analyze", "sre_order")]
+        # bilinmeyen signal ve bağlı olmayan değişken
+        nodes, edges = wf()
+        nodes[3]["config"] = {**st, "signals": ["yok"]}
+        nodes[8]["config"] = {"analysis_var": "baska", "output_var": "answer"}
+        _, issues = V.structural(_defn(ids["ab-opus"], nodes=nodes, edges=edges, tools=tools))
+        codes = {(i["node_id"], i["code"], i["field"]) for i in issues}
+        assert ("collect", "config_invalid", "signals") in codes and ("respond", "unknown_variable", "analysis_var") in codes
+        # geçerli akış: aynı değişkeni güncelleyen adımlar uyarı üretmez
+        nodes, edges = wf()
+        d = _defn(ids["ab-opus"], nodes=nodes, edges=edges, tools=tools)
+        _, issues = V.structural(d)
+        assert not issues, issues
+        a = await _agent(c, h, "SRE adımları", ["scheduled"], d, publish_h=h)
+        res = await runs.scheduled_run(rt, agent_id=a["id"], schedule_name="t", input_="son 30 dakikada kilit var mı",
+                                       created_by="admin")
+        assert res["status"] == "completed", res["error"]
+        by = {n["node_id"]: n for n in res["nodes"]}
+        assert list(by) == ["start", "route", "plan", "collect", "analyze", "extra", "explain", "finalize", "respond",
+                            "result"]
+        assert all(n["status"] in ("ok", "warning") for n in by.values()), by
+        assert by["route"]["route_source"] == "heuristic" and by["route"]["intent"] == "analyze"
+        assert by["analyze"]["summary"]["signals_total"] > 5
+        assert by["finalize"]["summary"]["status"] in ("complete", "partial")
+        assert seen["max_queries"] and seen["max_queries"] > 5          # katalog query'leri için platform bütçesi
+        assert str(res["output"]).startswith(f"yanıt [{OPUS}] | risk=")
+        human = json.dumps(sent[-1]["messages"], ensure_ascii=False)
+        assert "<analysis_data>" in human and "son 30 dakikada kilit var mı" in human
+        cat = (await c.get("/api/agents/catalog", headers=h)).json()
+        assert {"sre_plan", "sre_respond"} <= {n["type"] for n in cat["nodes"]} and cat["signals"][0]["key"] == "http"
+        # Agent Trace: özel agent çalıştırması adı ve girdisiyle listelenir; detayda node etiket / türleri döner
+        tl = (await c.get("/api/agent-traces", headers=h, params={"kind": "custom_agent", "q": "SRE adım"})).json()
+        row = next(x for x in tl["items"] if x["run_id"] == res["run_id"])
+        assert row["agent_name"] == "SRE adımları" and row["title"] == "son 30 dakikada kilit var mı"
+        td = (await c.get(f"/api/agent-traces/{res['run_id']}", headers=h)).json()
+        assert td["run"]["agent_name"] == "SRE adımları" and td["run"]["title"] == "son 30 dakikada kilit var mı"
+        assert td["run"]["nodes"]["collect"] == {"label": "sre_collect", "type": "sre_collect"}
+        assert any(e["event_type"] == "node_end" and e["node"] == "analyze" for e in td["events"])
         return True
     assert with_client(api_settings, tmp_path, fn)

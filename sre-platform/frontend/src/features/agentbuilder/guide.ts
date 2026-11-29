@@ -17,8 +17,8 @@ export const NODE_GUIDE: Record<string, NodeGuide> = {
     what: "Agent'ın giriş kapısı. Kullanıcının sorusu (ya da schedule girdisi) buradan {{input}} olarak akar.",
     when: "Her workflow'da tam bir tane bulunur ve silinemez.",
     before: "Önüne hiçbir şey bağlanmaz.",
-    after: ["llm", "mcp_tool", "memory_retrieval", "condition"],
-    tip: "Genelde önce veri toplanır (MCP Tool / Memory Retrieval), sonra LLM ile yorumlanır.",
+    after: ["llm", "mcp_tool", "memory_retrieval", "condition", "sre_route", "sre_plan"],
+    tip: "Genelde önce veri toplanır (MCP Tool / Memory Retrieval), sonra LLM ile yorumlanır. SRE Agent'ın hazır adımları için Route ya da Plan ile başlayın.",
   },
   llm: {
     title: "LLM",
@@ -38,7 +38,7 @@ export const NODE_GUIDE: Record<string, NodeGuide> = {
   },
   memory_retrieval: {
     title: "Memory Retrieval",
-    what: "Platformun geçmiş kayıtlarından (investigation, incident, RCA, runbook) soruyla ilgili olanları getirir.",
+    what: "Platformun geçmiş kayıtlarından (inceleme, incident, RCA, runbook) soruyla ilgili olanları getirir.",
     when: "Benzer sorun daha önce yaşandı mı, runbook ne diyor gibi sorular için.",
     before: "Başlangıç'tan sonra gelir. Agent ayarları › Memory & Context'te kaynak 'platform' olmalı.",
     after: ["llm", "condition"],
@@ -68,6 +68,139 @@ export const NODE_GUIDE: Record<string, NodeGuide> = {
     after: [],
     tip: "En basit şablon {{answer}}: son LLM'in yanıtını olduğu gibi döndürür.",
   },
+  // ---- Analyze graph (gömülü SRE Agent'ın analiz adımları)
+  sre_plan: {
+    title: "Plan",
+    what: "Analizin zaman penceresini ve karşılaştırma (baseline) penceresini belirler; analiz state'ini başlatır.",
+    when: "Analyze adımlarını tek tek kurarken ilk adım. Girdi: son N dakika, mutlak başlangıç / bitiş ya da bir Route çıktısı.",
+    before: "Başlangıç'tan ya da Route'tan sonra gelir.",
+    after: ["sre_collect"],
+    tip: "Çıktı değişkeni (ör. analysis) analiz state'idir; sonraki Analyze adımları aynı değişkeni okuyup günceller.",
+  },
+  sre_collect: {
+    title: "Collect",
+    what: "Signal kataloğundaki DQL query'lerini Dynatrace MCP üzerinden çalıştırır ve evidence kayıtlarını üretir.",
+    when: "Plan'dan hemen sonra. Hangi signal'ların toplanacağını seçebilirsiniz.",
+    before: "Aynı analiz değişkenine yazan bir Plan. Agent ayarları › MCP'den connector ve execute-dql seçili olmalı.",
+    after: ["sre_analyze"],
+    tip: "Signal'ları daraltmak run'ı hızlandırır; ancak seçilmeyen signal'a dayanan mechanism'ler tespit edilemez.",
+  },
+  sre_analyze: {
+    title: "Analyze",
+    what: "Toplanan veriden feature çıkarır, veri kalitesini ölçer; deterministik risk score ve mechanism'leri hesaplar. LLM kullanmaz.",
+    when: "Collect'ten sonra. Sonucu Koşul ile dallandırabilirsiniz (ör. summary.risk_band, summary.mechanism_count).",
+    before: "Aynı analiz değişkenine yazan bir Collect.",
+    after: ["sre_extra_evidence", "sre_explain", "condition"],
+    tip: "Koşul için hazır alanlar: summary.risk_score, summary.risk_band, summary.top_mechanism, summary.has_data.",
+  },
+  sre_extra_evidence: {
+    title: "Extra Evidence",
+    what: "Bulunan mechanism'e göre ek evidence toplar: lock edge ayrıntısı, top statements. Gerekmiyorsa hiçbir şey yapmadan geçer.",
+    when: "Analyze'dan sonra, Explain'den önce (isteğe bağlı).",
+    before: "Aynı analiz değişkenine yazan bir Analyze.",
+    after: ["sre_explain"],
+    tip: "Ek query gerekip gerekmediğine gömülü agent ile aynı kural karar verir; atlandıysa node'da nedeni görünür.",
+  },
+  sre_explain: {
+    title: "Explain",
+    what: "Bulguların açıklamasını üretir. Platform RCA modelini kullanır; kapalıysa ya da model yoksa deterministik açıklama yazar.",
+    when: "Analyze (ve varsa Extra Evidence) sonrasında.",
+    before: "Aynı analiz değişkenine yazan bir Analyze.",
+    after: ["sre_finalize"],
+    tip: "Açıklamayı kendi prompt'unuzla yazdırmak isterseniz bu adımda modeli kapatıp Finalize'dan sonra Respond ya da LLM kullanın.",
+  },
+  sre_finalize: {
+    title: "Finalize",
+    what: "Nihai raporu oluşturur: risk, mechanism'ler, evidence, veri eksikleri ve açıklama tek bir rapor nesnesinde toplanır.",
+    when: "Analyze adımlarının sonunda.",
+    before: "Aynı analiz değişkenine yazan bir Analyze (genelde Explain'den sonra).",
+    after: ["sre_respond", "sre_recall", "llm", "condition", "result"],
+    tip: "Rapor {{analysis.report}}, açıklama {{analysis.explanation}} ile kullanılır. Respond raporu SRE Agent üslubuyla yanıta çevirir.",
+  },
+  // ---- Chat graph (gömülü SRE Agent'ın danışma adımları)
+  sre_route: {
+    title: "Route",
+    what: "Soruyu yapılandırılmış niyete çevirir: intent (analyze / history / compare / followup / smalltalk), zaman penceresi, uygulama, mechanism.",
+    when: "Soruya göre farklı yollar izlenecekse ya da zaman penceresi sorudan çıkarılacaksa.",
+    before: "Başlangıç'tan sonra gelir.",
+    after: ["sre_investigate", "sre_plan", "condition", "sre_recall"],
+    tip: "Koşul ile route.intent değerine göre dallanın; Plan / Investigate'te 'Zaman penceresi kaynağı' olarak bu çıktıyı seçin.",
+  },
+  sre_investigate: {
+    title: "Investigate",
+    what: "Analyze graph'ın tamamını tek adımda çalıştırır: Plan → Collect → Analyze → Extra Evidence → Explain → Finalize.",
+    when: "Analiz adımlarının arasına girmeniz gerekmiyorsa; adımları tek tek kurmak yerine.",
+    before: "Başlangıç'tan ya da Route'tan sonra gelir. Agent ayarları › MCP'den connector ve execute-dql seçili olmalı.",
+    after: ["sre_recall", "sre_respond", "condition"],
+    tip: "Adımları değiştirmek (ör. signal seçimi dışında araya Koşul koymak) için Analyze graph node'larını ayrı ayrı kullanın.",
+  },
+  sre_recall: {
+    title: "Recall",
+    what: "Route ve analiz sonucuna göre benzer geçmiş inceleme, incident, RCA, runbook ve known issue kayıtlarını getirir.",
+    when: "Yanıta 'geçmişle karşılaştırma' eklenecekse ya da soru yalnız geçmişi soruyorsa.",
+    before: "Route ve / veya Investigate (Finalize) sonrasında. Agent ayarları › Memory & Context'te kaynak 'platform' olmalı.",
+    after: ["sre_respond", "llm"],
+    tip: "Analiz çıktısı seçilirse arama bulunan mechanism'e göre yapılır; yalnız Route seçilirse sorudaki terimlere göre.",
+  },
+  sre_respond: {
+    title: "Respond",
+    what: "Analiz raporunu (ve varsa geçmiş kayıtları) SRE Agent'ın RCA prompt'uyla kullanıcı yanıtına çevirir. Agent'ın kendi modelini kullanır.",
+    when: "Analiz sonucunu SRE Agent üslubuyla yanıtlamak için; serbest prompt gerekiyorsa LLM node'unu kullanın.",
+    before: "Finalize ya da Investigate; isteğe bağlı olarak Recall.",
+    after: ["result"],
+    tip: "Model kullanılamazsa deterministik özet döner; uydurma yanıt üretilmez.",
+  },
+};
+
+/** Analiz state'i üreten node'lar (aynı değişkeni okuyup güncellerler). */
+export const ANALYSIS_TYPES = ["sre_plan", "sre_collect", "sre_analyze", "sre_extra_evidence", "sre_explain", "sre_finalize", "sre_investigate"];
+
+export interface OutField {
+  /** Çıktı değişkeni altındaki yol; boş = değişkenin kendisi. */
+  path: string;
+  label: string;
+}
+const O_PLAN: OutField[] = [
+  { path: "summary.window_start", label: "analiz penceresi başlangıcı" },
+  { path: "summary.window_end", label: "analiz penceresi bitişi" },
+];
+const O_COLLECT: OutField[] = [
+  { path: "summary.has_data", label: "en az bir signal veri döndürdü mü (true / false)" },
+  { path: "summary.signals_ok", label: "veri dönen signal sayısı" },
+  { path: "evidence", label: "evidence kayıtları (signal, durum, DQL)" },
+];
+const O_ANALYZE: OutField[] = [
+  { path: "summary.risk_score", label: "genel risk score (0-100)" },
+  { path: "summary.risk_band", label: "risk bandı" },
+  { path: "summary.top_mechanism", label: "en olası mechanism" },
+  { path: "summary.mechanism_count", label: "bulunan mechanism sayısı" },
+  { path: "summary.status", label: "complete / partial" },
+  { path: "attribution.mechanisms", label: "mechanism'ler (ayrıntı)" },
+];
+/** Node türüne göre o adımdan sonra kullanılabilen çıktı alanları. */
+export const SRE_OUTPUTS: Record<string, OutField[]> = {
+  sre_plan: O_PLAN,
+  sre_collect: O_COLLECT,
+  sre_analyze: O_ANALYZE,
+  sre_extra_evidence: [{ path: "extra", label: "ek evidence (edges_detail, top_statements)" }],
+  sre_explain: [
+    { path: "explanation", label: "açıklama metni" },
+    { path: "explanation_source", label: "açıklamanın kaynağı (Claude / deterministik)" },
+  ],
+  sre_finalize: [
+    { path: "report", label: "nihai rapor (Respond ve LLM için)" },
+    { path: "explanation", label: "açıklama metni" },
+  ],
+  sre_investigate: [...O_ANALYZE.slice(0, 5), { path: "summary.has_data", label: "veri alındı mı" }, { path: "explanation", label: "açıklama metni" }, { path: "report", label: "nihai rapor" }],
+  sre_route: [
+    { path: "intent", label: "analyze / history / compare / followup / smalltalk" },
+    { path: "minutes", label: "sorudaki göreli pencere (dk)" },
+    { path: "focus_apps", label: "soruda geçen uygulamalar" },
+    { path: "mechanism", label: "soruda ima edilen mechanism" },
+    { path: "source", label: "llm / heuristic" },
+  ],
+  sre_recall: [{ path: "", label: "geçmiş kayıtlar (Respond'da 'Geçmiş kayıtlar' olarak seçilir)" }],
+  sre_respond: [{ path: "", label: "yanıt metni (Sonuç şablonunda kullanılır)" }],
 };
 
 // ---------------------------------------------------------------- bağlantı kuralları
@@ -124,9 +257,20 @@ export function availableVars(def: Definition, id: string): VarHint[] {
     { name: "now", label: "şu anki zaman", from: "Başlangıç" },
     ...def.settings.instructions.variables.map((v) => ({ name: v.name, label: v.description || "başlangıç değişkeni", from: "Agent ayarları" })),
   ];
+  const seen = new Set<string>();
   for (const n of ancestors(def, id)) {
     const ov = n.config.output_var as string | undefined;
     if (!ov) continue;
+    if (n.type.startsWith("sre_")) {
+      // Analyze adımları aynı değişkeni günceller: değişken ve alanları bir kez listelenir
+      for (const o of [{ path: "", label: ANALYSIS_TYPES.includes(n.type) ? "analiz state'i (tamamı; büyük olabilir)" : (SRE_OUTPUTS[n.type]?.[0]?.label ?? "çıktı") }, ...(SRE_OUTPUTS[n.type] ?? []).filter((x) => x.path)]) {
+        const name = o.path ? `${ov}.${o.path}` : ov;
+        if (seen.has(name)) continue;
+        seen.add(name);
+        out.push({ name, label: o.label, from: n.label || n.id });
+      }
+      continue;
+    }
     const kind =
       n.type === "mcp_tool" ? "tool sonucu" : n.type === "memory_retrieval" ? "geçmiş kayıtlar" : n.type === "structured_output" ? "JSON yanıt" : "model yanıtı";
     out.push({ name: ov, label: kind, from: n.label || n.id });
@@ -176,8 +320,8 @@ export function checklist(def: Definition, opts: { dirty: boolean; versions: num
   const hints = structureHints(def);
   const loose = Object.keys(hints)[0];
   const st = def.settings;
-  const usesMcp = def.workflow.nodes.some((n) => n.type === "mcp_tool");
-  const usesMem = def.workflow.nodes.some((n) => n.type === "memory_retrieval");
+  const usesMcp = def.workflow.nodes.some((n) => ["mcp_tool", "sre_collect", "sre_extra_evidence", "sre_investigate"].includes(n.type));
+  const usesMem = def.workflow.nodes.some((n) => n.type === "memory_retrieval" || n.type === "sre_recall");
   const results = def.workflow.nodes.filter((n) => n.type === "result");
   return [
     { key: "mode", label: "Çalışma modunu seçin", done: opts.modes.length > 0, hint: "Soru-Cevap: kullanıcı soru sorar. Zamanlanmış: schedule belirli aralıkla çalıştırır.", action: { kind: "tab", tab: "agent" } },
@@ -268,7 +412,7 @@ export const TEMPLATES: Template[] = [
   {
     key: "memory",
     title: "Geçmiş kayıtlarla yanıt",
-    description: "Benzer geçmiş investigation, incident ve runbook kayıtlarını bulur, modele bunlara dayanarak yanıt verdirir.",
+    description: "Benzer geçmiş inceleme, incident ve runbook kayıtlarını bulur, modele bunlara dayanarak yanıt verdirir.",
     flow: "Başlangıç → Memory Retrieval → LLM → Sonuç",
     build: (def, cat) => ({
       ...withDefaults(def, cat, false, true),
@@ -322,5 +466,51 @@ export const TEMPLATES: Template[] = [
         },
       };
     },
+  },
+  {
+    key: "sre_steps",
+    title: "SRE analiz adımları (Analyze graph)",
+    description: "Gömülü SRE Agent'ın analiz adımlarını tek tek kurar; her adımın girdisini, çıktısını ve sırasını değiştirebilirsiniz.",
+    flow: "Başlangıç → Plan → Collect → Analyze → Extra Evidence → Explain → Finalize → Respond → Sonuç",
+    build: (def, cat) => {
+      const st = { input_var: "analysis", output_var: "analysis" };
+      return {
+        ...withDefaults(def, cat, true, false),
+        workflow: {
+          nodes: [
+            N("start", "start", "Başlangıç", 0, 140),
+            N("plan", "sre_plan", "Pencereyi belirle", 260, 140, { minutes: "30", output_var: "analysis" }),
+            N("collect", "sre_collect", "Signal'ları topla", 520, 140, st),
+            N("analyze", "sre_analyze", "Risk ve mechanism", 780, 140, st),
+            N("extra", "sre_extra_evidence", "Ek evidence", 1040, 140, st),
+            N("explain", "sre_explain", "Açıkla", 1300, 140, { ...st, question: "{{input}}", use_llm: true }),
+            N("finalize", "sre_finalize", "Raporu oluştur", 1560, 140, st),
+            N("respond", "sre_respond", "Yanıtla", 1820, 140, { question: "{{input}}", analysis_var: "analysis", output_var: "answer", stream: true }),
+            N("sonuc", "result", "Yanıt", 2080, 140, { template: "{{answer}}" }),
+          ],
+          edges: [E("start", "plan"), E("plan", "collect"), E("collect", "analyze"), E("analyze", "extra"), E("extra", "explain"), E("explain", "finalize"), E("finalize", "respond"), E("respond", "sonuc")],
+        },
+      };
+    },
+  },
+  {
+    key: "sre_chat",
+    title: "SRE danışma akışı (Chat graph)",
+    description: "Gömülü SRE Agent'ın danışma akışı: soruyu yorumlar, analizi çalıştırır, geçmişle karşılaştırır ve yanıtlar.",
+    flow: "Başlangıç → Route → Investigate → Recall → Respond → Sonuç",
+    build: (def, cat) => ({
+      ...withDefaults(def, cat, true, true),
+      workflow: {
+        nodes: [
+          N("start", "start", "Başlangıç", 0, 140),
+          N("route", "sre_route", "Soruyu yorumla", 260, 140, { question: "{{input}}", use_llm: true, output_var: "route" }),
+          N("investigate", "sre_investigate", "Analiz et", 520, 140, { route_var: "route", minutes: "30", question: "{{input}}", use_llm: true, output_var: "analysis" }),
+          N("recall", "sre_recall", "Geçmişi ara", 780, 140, { question: "{{input}}", route_var: "route", analysis_var: "analysis", output_var: "memory" }),
+          N("respond", "sre_respond", "Yanıtla", 1040, 140, { question: "{{input}}", analysis_var: "analysis", memory_var: "memory", output_var: "answer", stream: true }),
+          N("sonuc", "result", "Yanıt", 1300, 140, { template: "{{answer}}" }),
+        ],
+        edges: [E("start", "route"), E("route", "investigate"), E("investigate", "recall"), E("recall", "respond"), E("respond", "sonuc")],
+      },
+    }),
   },
 ];

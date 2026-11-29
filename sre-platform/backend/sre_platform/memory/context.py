@@ -20,11 +20,13 @@ TYPE_OF = {"episodes": "episodic", "investigations": "episodic", "incidents": "e
            "conversations": "short_term", "last_investigation": "episodic", "app_memory": "episodic"}
 
 
+# Nesnenin token sayısını karakter / 4 ile tahmin eder.
 def estimate_tokens(obj: Any) -> int:
     s = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, indent=1, default=str)
     return (len(s) + 3) // 4
 
 
+# Memory bloğundaki kayıtların referans listesini çıkarır.
 def refs(mem: dict | None) -> list[dict]:
     out = []
     for k in LIST_KEYS:
@@ -44,6 +46,7 @@ def refs(mem: dict | None) -> list[dict]:
     return out
 
 
+# Memory bloğunu kayıt ve token sınırına göre kırpar; kırpılanları da döner.
 def apply_budget(block: dict | None, *, max_records: int = 0, max_tokens: int = 0) -> tuple[dict | None, list[dict]]:
     """(kırpılmış blok, kırpılan kayıtlar). Sınır yoksa blok aynen döner."""
     if not block or (not max_records and not max_tokens):
@@ -52,9 +55,11 @@ def apply_budget(block: dict | None, *, max_records: int = 0, max_tokens: int = 
     dropped: list[dict] = []
     order = [k for k in LIST_KEYS if b.get(k)]
 
+    # Bloktaki toplam kayıt sayısını döner.
     def total() -> int:
         return sum(len(b.get(k) or []) for k in LIST_KEYS)
 
+    # Bloğun kayıt ya da token sınırını aşıp aşmadığını döner.
     def over() -> bool:
         return (max_records and total() > max_records) or (max_tokens and estimate_tokens(b) > max_tokens)
 

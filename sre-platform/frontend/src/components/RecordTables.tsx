@@ -55,7 +55,7 @@ export function ToolTable({ rows, callUrlTemplate, runId, onEvidence }: {
     <div>
       <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
         <span className="text-xs text-muted tabular-nums">
-          {rows.length} çalıştırma · {failed} başarısız
+          {rows.length} run · {failed} başarısız
         </span>
         <Segmented label="filtre" value={filter} onChange={setFilter} options={[{ value: "all", label: "Tümü" }, { value: "failed", label: `Başarısız (${failed})` }]} />
       </div>
@@ -159,7 +159,7 @@ export function EvidenceTable({ rows, highlight, callHref }: {
   const [filter, setFilter] = useState<"all" | "issues">("all");
   const issues = useMemo(() => rows.filter((r) => !DATA_OK.has(r.data_status)), [rows]);
   const shown = filter === "issues" ? issues : rows;
-  if (!rows.length) return <EmptyState title="Evidence kaydı yok" description="Bu investigation için Dynatrace'ten evidence toplanamadı." />;
+  if (!rows.length) return <EmptyState title="Evidence kaydı yok" description="Bu inceleme için Dynatrace'ten evidence toplanamadı." />;
   return (
     <div>
       <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">

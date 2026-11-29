@@ -82,7 +82,7 @@ describe("model seçimi metinleri", () => {
     expect(sourceLabel(undefined)).toBe("kaydedilmedi");
     expect(llmRunText({ stage: "explain", used: false, model: null, reason: "scheduled_llm_off" }, { model: OPUS, source: "env" })).toEqual({
       model: null,
-      detail: "zamanlanmış koşularda LLM kapalı (Settings › Agent)",
+      detail: "zamanlanmış run'larda LLM kapalı (Settings › Agent)",
     });
     expect(llmRunText({ stage: "explain", used: true, model: SONNET, source: "override" }, { model: SONNET, source: "override" })).toEqual({
       model: SONNET,
@@ -92,14 +92,14 @@ describe("model seçimi metinleri", () => {
   });
 });
 
-describe("Bu çalıştırmada kullanılanlar", () => {
+describe("Bu run'da kullanılanlar", () => {
   it("model ve seçim kaynağını kayıttan gösterir", async () => {
     renderDetail({
       ...inv,
       explanation_source: `Claude (${SONNET})`,
       config_snapshot: snapshot({ effective: { chat: { model: OPUS, source: "env" }, rca: { model: SONNET, source: "override" } }, run: { stage: "explain", used: true, model: SONNET, source: "override" } }),
     });
-    const card = (await screen.findByText("Bu çalıştırmada kullanılanlar")).closest("div")!.parentElement!;
+    const card = (await screen.findByText("Bu run'da kullanılanlar")).closest("div")!.parentElement!;
     expect(within(card).getByText(SONNET)).toBeInTheDocument();
     expect(within(card).getByText(/Seçim kaynağı: üst bardaki model seçimi/)).toBeInTheDocument();
     expect(within(card).getByText("Gömülü SRE Agent")).toBeInTheDocument();
@@ -114,7 +114,7 @@ describe("Bu çalıştırmada kullanılanlar", () => {
       config_snapshot: snapshot({ effective: { chat: { model: OPUS, source: "env" }, rca: { model: OPUS, source: "env" } }, run: { stage: "explain", used: false, model: null, reason: "scheduled_llm_off" } }),
     });
     expect(await screen.findByText("LLM kullanılmadı")).toBeInTheDocument();
-    expect(screen.getByText(/zamanlanmış koşularda LLM kapalı/)).toBeInTheDocument();
+    expect(screen.getByText(/zamanlanmış run'larda LLM kapalı/)).toBeInTheDocument();
   });
 
   it("eski kayıtta (seçim kaynağı yok) 'kaydedilmedi' yazar; snapshot hiç yoksa bunu söyler", async () => {
@@ -208,16 +208,16 @@ describe("Hata ve eksik veri mesajları", () => {
     expect(screen.getByText(/Okunamayan veri 0 sayılmaz/)).toBeInTheDocument();
   });
 
-  it("tamamlanan çalıştırmadaki hata uyarıdır; teknik metin açılabilir bölümdedir", async () => {
+  it("tamamlanan run'daki hata uyarıdır; teknik metin açılabilir bölümdedir", async () => {
     renderDetail({ ...inv, status: "COMPLETED", error: "Claude erişilemedi: APIConnectionError" });
-    expect(await screen.findByText(/Çalıştırma tamamlandı, ancak bir adım beklendiği gibi çalışmadı/)).toBeInTheDocument();
-    expect(screen.queryByText(/Çalıştırma tamamlanamadı/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Run tamamlandı, ancak bir adım beklendiği gibi çalışmadı/)).toBeInTheDocument();
+    expect(screen.queryByText(/Run tamamlanamadı/)).not.toBeInTheDocument();
     expect(screen.getByText("Claude erişilemedi: APIConnectionError").closest("details")).not.toHaveAttribute("open");
   });
 
-  it("başarısız çalıştırmada sonuç üretilmediğini söyler", async () => {
+  it("başarısız run'da sonuç üretilmediğini söyler", async () => {
     renderDetail({ ...inv, status: "FAILED", risk_score: null, error: "RuntimeError: x" });
-    expect(await screen.findByText(/Çalıştırma tamamlanamadı; sonuç üretilmedi/)).toBeInTheDocument();
+    expect(await screen.findByText(/Run tamamlanamadı; sonuç üretilmedi/)).toBeInTheDocument();
   });
 });
 

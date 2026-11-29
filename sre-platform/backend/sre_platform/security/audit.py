@@ -22,6 +22,7 @@ from . import context
 log = logging.getLogger("sre.audit")
 
 
+# Maskelenmiş before/after ve correlation ID ile audit olayı nesnesi oluşturur.
 def _event(*, actor: str, action: str, section: str, target: str | None = None, revision: int | None = None,
            before: dict | None = None, after: dict | None = None, result: str = "ok", detail: str | None = None,
            actor_type: str | None = None, run_id: str | None = None, reason_code: str | None = None,
@@ -41,11 +42,13 @@ def _event(*, actor: str, action: str, section: str, target: str | None = None, 
         run_id=run_id, reason_code=reason_code)
 
 
+# Audit olayını geçerli transaction içinde yazar.
 async def record(s: AsyncSession, **kw) -> None:
     s.add(_event(**kw))
     await s.flush()
 
 
+# Audit olayını ayrı bir transaction'da yazar; istek geri alınsa da kalır.
 async def record_separate(sm, **kw) -> None:
     try:
         async with sm() as s:

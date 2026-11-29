@@ -121,7 +121,7 @@ const CAT: Catalog = {
 };
 
 describe("Agent Builder", () => {
-  it("liste: gömülü agent sistem agent'ı; model, mod, sürüm ve son çalıştırma", async () => {
+  it("liste: gömülü agent sistem agent'ı; model, mod, sürüm ve son run", async () => {
     login();
     mockFetch([
       ["/api/auth/me", user("sre")],
@@ -140,6 +140,37 @@ describe("Agent Builder", () => {
     // SRE varsayılan agent'ı değiştiremez, arşivleyemez (admin)
     expect(screen.getByLabelText("Soru-Cevap varsayılan agent'ı")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Rapor Agent arşivle" })).not.toBeInTheDocument();
+    // sistem agent'ı düzenlenmez, görüntülenir; arama listeyi daraltır
+    expect(within(sys).getByRole("button", { name: "SRE Agent görüntüle" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Rapor Agent düzenle" })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("agent ara"), "rapor");
+    expect(screen.queryByRole("link", { name: "SRE Agent" })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("agent ara"), "zzz");
+    expect(screen.getByText("Eşleşen agent yok")).toBeInTheDocument();
+  });
+
+  it("run'lar: agent ön filtresi, sayfalama ve run'dan Agent Trace bağlantısı", async () => {
+    login();
+    const run = (i: number) => ({
+      run_id: `hc-${i}`, agent_id: SYSTEM_AGENT_ID, agent_name: "SRE Agent", agent_key: "sre-agent", agent_version: null, version_label: "builtin", mode: "scheduled",
+      trigger: "scheduled", status: "completed", error_code: null, error: null, models: [], nodes: [], usage: { input_tokens: 13769, output_tokens: 1602 }, output: null,
+      conversation_id: null, investigation_id: null, schedule_name: "health-check", retry_of: null, started_at: "2026-11-28T10:00:00Z", finished_at: null, duration_ms: 26800,
+      links: { agent_trace: `/agent-trace/hc-${i}`, context_windows: `/context-windows?run_id=hc-${i}`, middleware: `/agent-middleware?tab=timeline&run=hc-${i}` },
+    });
+    const f = mockFetch([
+      ["/api/auth/me", user("sre")],
+      ["/api/agents/runs", (url: string) => ({ items: [run(url.includes("offset=50") ? 51 : 1)], total: 120 })],
+      ["/api/agents?", { items: [SYSTEM, CUSTOM], default_chat_agent_id: SYSTEM_AGENT_ID }],
+    ]);
+    wrap(<AgentBuilderPage />, `/agent-builder?tab=runs&agent=${SYSTEM_AGENT_ID}`, "/agent-builder/:id?");
+    const link = await screen.findByRole("link", { name: "hc-1" });
+    expect(link).toHaveAttribute("href", "/agent-trace/hc-1");
+    expect(within(link.closest("tr")!).getByText(/13\.769 \/ 1\.602/)).toBeInTheDocument();
+    expect(f.mock.calls.some(([u]) => String(u).includes(`agent_id=${SYSTEM_AGENT_ID}`) && String(u).includes("limit=50"))).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "sonraki sayfa" }));
+    expect(await screen.findByRole("link", { name: "hc-51" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Filtreleri temizle" }));
+    await waitFor(() => expect(String(f.mock.calls.at(-1)![0])).not.toContain("agent_id="));
   });
 
   it("editör: palet (kullanılamayan node nedeniyle), node'da hata ve çözülmüş model; kaydet tanımı gönderir", async () => {
@@ -266,6 +297,50 @@ describe("Agent Builder rehberi", () => {
     expect(within(steps).getByText("Tüm node'ları bağlayın")).toBeInTheDocument();
     expect(within(steps).getByText(/condition_1: .*çıkış bağlı değil/)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "agent nasıl çalışır" })).toBeInTheDocument();
+  });
+
+  it("SRE graph node'ları: palet grupları, girdi / çıktı ayarları ve çıktı alanları", async () => {
+    login();
+    const sre = (type: string, label: string, group: "analyze" | "chat") => ({ type, label, status: "available" as const, group });
+    const cat: Catalog = {
+      ...CAT,
+      nodes: [...CAT.nodes, sre("sre_plan", "Plan", "analyze"), sre("sre_collect", "Collect", "analyze"), sre("sre_analyze", "Analyze", "analyze"), sre("sre_route", "Route", "chat"), sre("sre_respond", "Respond", "chat")],
+      signals: [{ key: "http", required: true }, { key: "pg_io", required: false }],
+    };
+    const def = TEMPLATES.find((t) => t.key === "sre_steps")!.build(DEF, cat);
+    // şablon bağlı ve eksiksiz; Analyze adımları aynı değişkeni günceller, alanları sonraki adımlarda kullanılabilir
+    expect(structureHints(def)).toEqual({});
+    const vars = availableVars(def, "respond").map((v) => v.name);
+    expect(vars).toEqual(expect.arrayContaining(["analysis", "analysis.summary.risk_band", "analysis.report"]));
+    expect(vars.filter((v) => v === "analysis")).toHaveLength(1);
+    expect(availableVars(def, "collect").map((v) => v.name)).not.toContain("analysis.summary.risk_band"); // Analyze'dan önce yok
+    const f = mockFetch([
+      ["/api/auth/me", user("sre")],
+      ["/api/agents/catalog", cat],
+      ["PUT /api/agents/a-1/draft", { draft_revision: 4, issues: [] }],
+      ["/api/agents/a-1", { ...DETAIL, draft: def, issues: [] }],
+    ]);
+    wrap(<AgentBuilderPage />, "/agent-builder/a-1", "/agent-builder/:id?");
+    const palette = await screen.findByLabelText("node paleti");
+    expect(within(within(palette).getByRole("group", { name: "Analyze graph" })).getByText("Collect")).toBeInTheDocument();
+    expect(within(within(palette).getByRole("group", { name: "Chat graph" })).getByText("Route")).toBeInTheDocument();
+    expect(within(within(palette).getByRole("group", { name: "Temel node'lar" })).queryByText("Collect")).not.toBeInTheDocument();
+    // Collect: girdi değişkeni önceki Plan'ın çıktısından seçilir; signal seçimi tanıma yazılır
+    fireEvent.click(await screen.findByTestId("node-collect"));
+    const input = (await screen.findByLabelText("Analiz değişkeni (girdi)")) as HTMLSelectElement;
+    expect(input.value).toBe("analysis");
+    expect(within(input).getAllByRole("option").map((o) => o.textContent)).toEqual(["seçin…", "analysis"]);
+    expect(screen.getByText("Tümü toplanır")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("group", { name: "signal'lar" })).getByLabelText(/pg_io/));
+    expect(screen.getByText("1 signal seçili")).toBeInTheDocument();
+    expect(within(screen.getByRole("note", { name: "çıktı alanları" })).getByText("{{analysis.summary.has_data}}")).toBeInTheDocument();
+    // çıktı değişkeni değiştirilebilir
+    fireEvent.change(screen.getByLabelText("Çıktı değişkeni"), { target: { value: "toplanan" } });
+    fireEvent.click(screen.getByRole("button", { name: /Kaydet/ }));
+    await waitFor(() => expect(f.mock.calls.some(([, i]) => (i as RequestInit | undefined)?.method === "PUT")).toBe(true));
+    const body = JSON.parse(String((f.mock.calls.find(([, i]) => (i as RequestInit | undefined)?.method === "PUT")![1] as RequestInit).body));
+    const col = body.definition.workflow.nodes.find((n: { id: string }) => n.id === "collect");
+    expect(col.config).toEqual({ input_var: "analysis", output_var: "toplanan", signals: ["pg_io"] });
   });
 });
 

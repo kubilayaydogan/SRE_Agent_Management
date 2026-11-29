@@ -143,6 +143,11 @@ def test_chat_turn_trace_child_fallback_and_owner_only(api_settings, tmp_path):
         child = d_owner["children"][0]
         d_child_other = await c.get(f"/api/agent-traces/{child['run_id']}", headers=other)
         fb = [e for e in d_owner["events"] if e["event_type"] == "fallback"]
+        l_owner = (await c.get("/api/agent-traces", headers=owner)).json()
+        l_owner_all = (await c.get("/api/agent-traces", headers=owner, params={"include_children": "true"})).json()
+        l_title = (await c.get("/api/agent-traces", headers=owner, params={"q": "neden yavaş"})).json()
+        l_child_q = (await c.get("/api/agent-traces", headers=owner, params={"q": child["run_id"]})).json()
+        l_other_all = (await c.get("/api/agent-traces", headers=other)).json()
         return locals()
     r = with_client(api_settings, tmp_path, fn, llm=FakePort(route_fail=True))
     d = r["d_owner"]
@@ -155,6 +160,70 @@ def test_chat_turn_trace_child_fallback_and_owner_only(api_settings, tmp_path):
     # sohbet trace'i yalnız sahibine ve admin'e; analiz (investigation) ekip geneli
     assert r["d_admin"].status_code == 200 and r["d_other"].status_code == 404
     assert r["l_other"]["total"] == 0 and r["d_child_other"].status_code == 200
+    # Tek akış: analiz sahibinin listesinde ayrı satır değil; üst satırda sayılır ve detayda olaylarıyla döner
+    rows = {x["run_id"]: x for x in r["l_owner"]["items"]}
+    assert r["child"]["run_id"] not in rows
+    top = rows[d["run"]["run_id"]]
+    assert top["child_count"] == 1 and top["child_run_ids"] == [r["child"]["run_id"]]
+    assert top["title"] == "Checkin neden yavaşladı?" and d["run"]["title"] == top["title"]
+    assert [e["node"] for e in r["child"]["events"] if e["event_type"] == "node_start"][:2] == ["plan", "collect"]
+    assert r["child"]["run_id"] in {x["run_id"] for x in r["l_owner_all"]["items"]}
+    assert [x["run_id"] for x in r["l_title"]["items"]] == [d["run"]["run_id"]]
+    assert [x["run_id"] for x in r["l_child_q"]["items"]] == [d["run"]["run_id"]]      # alt run_id ile arama üst satırı bulur
+    # üst çalıştırmayı göremeyen kullanıcı analizi tek başına görmeye devam eder
+    assert [x["run_id"] for x in r["l_other_all"]["items"]] == [r["child"]["run_id"]]
+
+
+def test_conversation_turns_are_one_session(api_settings, tmp_path):
+    """Aynı sohbetin turları listede tek satır (ilk tur + session_count); detayda `session` tüm turları sırayla verir."""
+    async def fn(c, app):
+        h = await login(c)
+        rt = app.state.rt
+        async with transaction(rt.sm) as s:
+            u = await users.create(s, "sre-oturum", "SRE", Role.SRE, "parola-test-12345")
+            from sre_platform.repositories import conversations
+            conv = await conversations.create(s, u.id, "oturum")
+            other_conv = await conversations.create(s, u.id, "başka")
+            uid, cid, tid, ocid, otid = u.id, conv.id, conv.thread_id, other_conv.id, other_conv.thread_id
+        mids = []
+        for q in ("Checkin neden yavaşladı?", "Hangi sorgu kilitliyor?"):
+            ctx, _ = _ctx(uid, cid, tid)
+            await ChatOrchestrator(rt).turn(ctx, q)
+            mids.append(ctx.result["user_message_id"])
+        ctx, _ = _ctx(uid, ocid, otid)
+        await ChatOrchestrator(rt).turn(ctx, "Baggage durumu nedir?")
+        omid = ctx.result["user_message_id"]
+        owner = await login(c, "sre-oturum", "parola-test-12345")
+        other = await mkuser(c, h, "oturum-baska", "sre")
+        grouped = (await c.get("/api/agent-traces", headers=owner)).json()
+        flat = (await c.get("/api/agent-traces", headers=owner, params={"group": "false"})).json()
+        by_q = (await c.get("/api/agent-traces", headers=owner, params={"q": "sorgu kilitliyor"})).json()
+        by_kind = (await c.get("/api/agent-traces", headers=owner, params={"kind": "chat_turn"})).json()
+        d1 = (await c.get(f"/api/agent-traces/chat-{mids[0]}", headers=owner)).json()
+        d2 = (await c.get(f"/api/agent-traces/chat-{mids[1]}", headers=owner)).json()
+        d_other_conv = (await c.get(f"/api/agent-traces/chat-{omid}", headers=owner)).json()
+        l_other = (await c.get("/api/agent-traces", headers=other)).json()
+        return locals()
+    r = with_client(api_settings, tmp_path, fn, llm=FakePort(route_fail=True))
+    first, second, lone = (f"chat-{r['mids'][0]}", f"chat-{r['mids'][1]}", f"chat-{r['omid']}")
+    rows = {x["run_id"]: x for x in r["grouped"]["items"]}
+    assert r["grouped"]["grouped"] is True and r["grouped"]["total"] == 2
+    assert first in rows and second not in rows and lone in rows
+    assert rows[first]["session_count"] == 2 and rows[lone]["session_count"] == 1
+    assert rows[first]["session_last_at"] > rows[first]["started_at"]
+    # son etkinliğe göre sıralı: en son soru sorulan sohbet üstte
+    assert [x["run_id"] for x in r["grouped"]["items"]] == [lone, first]
+    # group=false ve filtreler: her tur ayrı satır (arama ikinci turun sorusunu bulur)
+    assert {first, second, lone} <= {x["run_id"] for x in r["flat"]["items"]} and r["flat"]["grouped"] is False
+    assert [x["run_id"] for x in r["by_q"]["items"]] == [second] and r["by_q"]["items"][0]["session_count"] == 2
+    assert {x["run_id"] for x in r["by_kind"]["items"]} == {first, second, lone}
+    # detay: hangi turdan açılırsa açılsın aynı oturum, başlangıç sırasıyla
+    for d in (r["d1"], r["d2"]):
+        assert [x["run_id"] for x in d["session"]] == [first, second]
+        assert [x["title"] for x in d["session"]] == ["Checkin neden yavaşladı?", "Hangi sorgu kilitliyor?"]
+    assert [x["run_id"] for x in r["d_other_conv"]["session"]] == [lone]
+    # başka kullanıcı sohbet turlarını görmez; görebildiği analizler tek başına satırdır
+    assert all(x["kind"] == "analysis" and x["session_count"] == 1 for x in r["l_other"]["items"])
 
 
 def test_trace_store_failure_does_not_change_analysis(api_settings, tmp_path, monkeypatch):

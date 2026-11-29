@@ -28,6 +28,7 @@ FLUSH_S = 0.3
 BATCH = 200
 
 
+# Agent Trace kaydının ortam değişkeniyle açık olup olmadığını döner.
 def enabled() -> bool:
     return os.getenv("SRE_AGENT_TRACE", "1").lower() not in ("0", "false", "no", "off")
 
@@ -35,6 +36,7 @@ def enabled() -> bool:
 class TraceSession:
     """Bir run'ın kaydedicisi + kalıcı yazıcısı."""
 
+    # Trace kaydedicisini, kuyruğu ve yazma görevini başlatır.
     def __init__(self, rt, row_id: uuid.UUID, run_id: str, graph: str):
         self.rt, self.row_id, self.run_id = rt, row_id, run_id
         self.q: queue.SimpleQueue = queue.SimpleQueue()
@@ -44,6 +46,7 @@ class TraceSession:
         self._task = asyncio.get_running_loop().create_task(self._pump(), name=f"agent-trace-{run_id}")
         self._t0 = datetime.now(timezone.utc)
 
+    # Durdurma sinyaline kadar kuyruğu periyodik olarak boşaltır.
     async def _pump(self) -> None:
         """Periyodik boşaltma. İptal edilmez: `finish` durdurma sinyali verir ve sürmekte olan batch yazımını bekler
         (iptal, kuyruktan alınmış ama yazılmamış olayları sessizce kaybettirirdi)."""
@@ -54,6 +57,7 @@ class TraceSession:
                 pass
             await self.flush()
 
+    # Kuyruktaki trace olaylarını toplu olarak veritabanına yazar.
     async def flush(self) -> None:
         while True:
             rows = []
@@ -82,6 +86,7 @@ class TraceSession:
                 log.warning("agent trace: %d olay yazılamadı run=%s seq=%s..%s hata=%s", len(rows), self.run_id,
                             rows[0]["sequence"], rows[-1]["sequence"], type(e).__name__)
 
+    # Yazımı tamamlar ve run satırını son durum, süre ve sayaçlarla kapatır.
     async def finish(self, status: str, error: str | None = None) -> None:
         self._stop.set()
         try:
@@ -108,6 +113,7 @@ class TraceSession:
             log.warning("agent trace: run kapanışı yazılamadı run=%s hata=%s", self.run_id, type(e).__name__)
 
 
+# Trace run satırını açar ve kaydedici oturumunu döner; kapalıysa None.
 async def start(rt, *, run_id: str, kind: str, graph: str, trigger: str | None = None,
                 investigation_id: uuid.UUID | None = None, conversation_id: uuid.UUID | None = None,
                 user_id: uuid.UUID | None = None, thread_id: str | None = None, parent_run_id: str | None = None,
@@ -139,6 +145,7 @@ async def start(rt, *, run_id: str, kind: str, graph: str, trigger: str | None =
 STALE_AFTER_S = 3 * 3600     # bu süreden eski 'running' run yarıda kalmıştır (süreç yeniden başladı / öldü)
 
 
+# Uzun süredir running kalan run'ı interrupted olarak yorumlar.
 def effective_status(row: AgentTraceRun, now: datetime | None = None) -> str:
     """Backend ve worker ayrı süreçlerdir: başlangıçta toplu işaretleme diğer sürecin canlı run'ını bozar;
     yarıda kalma gösterimde zaman eşiğiyle belirlenir."""
@@ -148,6 +155,7 @@ def effective_status(row: AgentTraceRun, now: datetime | None = None) -> str:
     return row.status
 
 
+# Aynı run için kaçıncı girişim olduğunu hesaplar.
 async def attempt_for(sm, base: str) -> int:
     async with transaction(sm) as s:
         rows = (await s.execute(select(AgentTraceRun.run_id).where(AgentTraceRun.run_id.like(base + "%")))).all()

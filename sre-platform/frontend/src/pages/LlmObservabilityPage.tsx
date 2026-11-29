@@ -21,27 +21,27 @@ const RANGES: { value: LlmRange; label: string; title: string }[] = [
 export const CALL_LABEL: Record<string, string> = {
   route_question: "Soru sınıflandırma",
   interpret_question: "Soru yorumlama",
-  answer: "Sohbet cevabı",
+  answer: "Danışma cevabı",
   explain_findings: "RCA açıklaması",
 };
 export const TRIGGER_LABEL: Record<string, string> = {
-  chat: "Sohbet",
-  scheduled: "Periyodik kontrol",
-  watch: "Watch",
-  "watch-incident": "Watch incident",
-  manual: "Manuel",
+  chat: "Danışma",
+  scheduled: "Periyodik inceleme",
+  watch: "Sağlık kontrolü",
+  "watch-incident": "Sağlık kontrolü incident",
+  manual: "Manuel inceleme",
   analyze: "Analiz (eski)",
   ask: "Soru yorumlama (eski)",
   rca: "RCA raporu",
-  "watch-recovery": "Watch recovery",
+  "watch-recovery": "Sağlık kontrolü recovery",
   "eval-real": "Eval",
   diğer: "Diğer",
 };
 const ROOT_LABEL: Record<string, string> = {
-  "chat-turn": "Sohbet turu",
+  "chat-turn": "Soru",
   "airlab-scheduled": "Periyodik analiz",
-  "airlab-watch-incident": "Watch incident analizi",
-  "airlab-chat": "Sohbet analizi",
+  "airlab-watch-incident": "Sağlık kontrolü incident analizi",
+  "airlab-chat": "Danışma analizi",
 };
 
 export const fmtUsd = (v: number | null | undefined) =>
@@ -122,12 +122,12 @@ function Links({ url, investigationId, conversationId }: { url: string | null; i
     <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
       {investigationId && (
         <Link className="text-ink-2 hover:text-ink" to={`/investigations/${investigationId}`}>
-          investigation {shortId(investigationId)}
+          inceleme {shortId(investigationId)}
         </Link>
       )}
       {conversationId && (
         <Link className="text-ink-2 hover:text-ink" to={`/investigate/${conversationId}`}>
-          konuşma {shortId(conversationId)}
+          danışma {shortId(conversationId)}
         </Link>
       )}
       {url && (
@@ -295,7 +295,7 @@ export default function LlmObservabilityPage() {
       </div>
 
       <Card>
-        <CardHeader title="Tetikleyici bazında" description="Trace başına: sohbet turu, health check, watch…" />
+        <CardHeader title="Kaynak bazında" description="Trace başına: soru, periyodik inceleme, sağlık kontrolü…" />
         <CardBody className="p-0">
           {!d ? (
             <TableSkeleton rows={3} cols={5} />
@@ -306,7 +306,7 @@ export default function LlmObservabilityPage() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Tetikleyici</th>
+                    <th>Kaynak</th>
                     <th className="num">Trace</th>
                     <th className="num">Hata</th>
                     <th className="num">p95 süre</th>

@@ -24,6 +24,7 @@ BATCH = 200
 _COLS = {c.name for c in LlmContextCall.__table__.columns}
 
 
+# Context window kaydını tablo satırına (kolonlar, UUID, zaman) çevirir.
 def to_row(r: dict) -> dict:
     out = {k: v for k, v in r.items() if k in _COLS}
     for k in ("call_id", "logical_call_id"):
@@ -40,6 +41,7 @@ def to_row(r: dict) -> dict:
 
 
 class ContextWindowWriter:
+    # Sessionmaker'ı, kuyruğu ve kayıp sayacını başlatır.
     def __init__(self, sm):
         self.sm = sm
         self.q: queue.SimpleQueue = queue.SimpleQueue()
@@ -48,9 +50,11 @@ class ContextWindowWriter:
         self._stop: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
 
+    # Kaydı yazılmak üzere kuyruğa ekler.
     def put(self, rec: dict) -> None:
         self.q.put(to_row(rec))
 
+    # Kuyruktaki kayıtları toplu olarak veritabanına yazar.
     async def flush(self) -> int:
         n = 0
         while True:
@@ -74,6 +78,7 @@ class ContextWindowWriter:
                 self.lost += len(rows)
                 log.warning("context window: %d kayıt yazılamadı hata=%s", len(rows), type(e).__name__)
 
+    # Durdurulana kadar kuyruğu periyodik olarak boşaltır.
     async def _pump(self) -> None:
         assert self._stop is not None
         while not self._stop.is_set():
@@ -83,10 +88,12 @@ class ContextWindowWriter:
                 pass
             await self.flush()
 
+    # Arka plan yazma görevini başlatır.
     async def start(self) -> None:
         self._stop = asyncio.Event()
         self._task = asyncio.get_running_loop().create_task(self._pump(), name="context-window")
 
+    # Yazma görevini durdurur ve kalan kayıtları yazar.
     async def stop(self) -> None:
         if self._stop is not None:
             self._stop.set()
@@ -101,6 +108,7 @@ class ContextWindowWriter:
 _WRITER: ContextWindowWriter | None = None
 
 
+# Yazıcıyı başlatır, ölçüm katmanına sink olarak bağlar ve kapasite kaynağını ayarlar.
 async def install(sm, llm_core=None) -> ContextWindowWriter:
     """Yazıcıyı başlatır, ölçüm katmanına bağlar; kapasite kaynağı olarak Models API'yi (varsa) kaydeder."""
     global _WRITER
@@ -114,6 +122,7 @@ async def install(sm, llm_core=None) -> ContextWindowWriter:
     return w
 
 
+# Yazıcıyı ölçüm katmanından ayırır ve durdurur.
 async def uninstall(w: ContextWindowWriter) -> None:
     global _WRITER
     if _WRITER is w:
@@ -122,5 +131,6 @@ async def uninstall(w: ContextWindowWriter) -> None:
     await w.stop()
 
 
+# Aktif context window yazıcısını döner.
 def writer() -> ContextWindowWriter | None:
     return _WRITER

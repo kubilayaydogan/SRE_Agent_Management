@@ -17,6 +17,7 @@ branch_labels = None
 depends_on = None
 
 
+# Güvenlik durumu (throttle, kilit gibi) için tabloları oluşturur.
 def upgrade() -> None:
     op.create_table(
         'security_state',
@@ -26,5 +27,6 @@ def upgrade() -> None:
         schema='sre')
 
 
+# Güvenlik durumu tablolarını kaldırır.
 def downgrade() -> None:
     op.drop_table('security_state', schema='sre')

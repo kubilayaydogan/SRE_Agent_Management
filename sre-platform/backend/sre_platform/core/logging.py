@@ -14,11 +14,13 @@ correlation_id: contextvars.ContextVar[str] = contextvars.ContextVar("correlatio
 _RESERVED = set(vars(logging.makeLogRecord({})).keys()) | {"message", "asctime"}
 
 
+# Yeni bir correlation ID üretir.
 def new_correlation_id() -> str:
     return uuid.uuid4().hex[:16]
 
 
 class JsonFormatter(logging.Formatter):
+    # Log kaydını maskelenmiş tek satır JSON'a çevirir.
     def format(self, record: logging.LogRecord) -> str:
         out = {"ts": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds"),
                "level": record.levelname, "logger": record.name, "cid": correlation_id.get(),
@@ -31,6 +33,7 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(out, ensure_ascii=False, default=str)
 
 
+# Kök logger'ı JSON formatıyla bir kez kurar.
 def setup_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
     if any(isinstance(h.formatter, JsonFormatter) for h in root.handlers):

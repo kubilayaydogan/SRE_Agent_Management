@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from ..core.config import PlatformSettings
 
 
+# Platform ayarlarıyla async SQLAlchemy engine'i oluşturur.
 def make_engine(s: PlatformSettings, application_name: str = "sre-backend") -> AsyncEngine:
     return create_async_engine(
         s.database_url,
@@ -24,10 +25,12 @@ def make_engine(s: PlatformSettings, application_name: str = "sre-backend") -> A
     )
 
 
+# Engine için oturum fabrikası oluşturur.
 def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(engine, expire_on_commit=False)
 
 
+# Transaction içinde bir veritabanı oturumu açar.
 @asynccontextmanager
 async def transaction(sm: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncSession]:
     async with sm() as s:

@@ -406,7 +406,7 @@ export function useUpdatePolicy() {
     onError: (e: unknown) => errorToast(e),
     onSuccess: () => {
       inv();
-      toast.success("Policy kaydedildi; yeni koşulardan itibaren geçerli");
+      toast.success("Policy kaydedildi; yeni run'lardan itibaren geçerli");
     },
   });
 }
@@ -526,7 +526,7 @@ export function useKillSwitch() {
     onError: (e: unknown) => errorToast(e),
     onSuccess: (c) => {
       inv();
-      toast.success(c.data.kill_switch.global ? "Kill switch AÇIK: yeni koşular başlamaz" : "Kill switch güncellendi");
+      toast.success(c.data.kill_switch.global ? "Kill switch AÇIK: yeni run'lar başlamaz" : "Kill switch güncellendi");
     },
   });
 }

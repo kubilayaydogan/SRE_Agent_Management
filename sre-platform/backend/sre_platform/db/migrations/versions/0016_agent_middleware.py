@@ -19,6 +19,7 @@ branch_labels = None
 depends_on = None
 
 
+# Agent Middleware yapılandırma ve yürütme tablolarını oluşturur.
 def upgrade() -> None:
     op.create_table(
         'middleware_configs',
@@ -96,6 +97,7 @@ def upgrade() -> None:
     op.create_index('ix_middleware_exec_tool_call', 'middleware_executions', ['tool_call_id'], schema='sre')
 
 
+# Agent Middleware tablolarını kaldırır.
 def downgrade() -> None:
     op.drop_table('middleware_executions', schema='sre')
     op.drop_table('middleware_config_versions', schema='sre')

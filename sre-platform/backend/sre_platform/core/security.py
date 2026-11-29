@@ -15,6 +15,7 @@ _N, _R, _P, _LEN = 2 ** 14, 8, 1, 32
 ALGO = "HS256"
 
 
+# Parolayı scrypt ile özetler.
 def hash_password(password: str) -> str:
     if len(password) < 10:
         raise UserError("parola en az 10 karakter olmalı")
@@ -24,6 +25,7 @@ def hash_password(password: str) -> str:
     return f"scrypt${_N}${_R}${_P}${b(salt)}${b(dk)}"
 
 
+# Parolayı saklanan scrypt özetiyle sabit zamanlı karşılaştırır.
 def verify_password(password: str, stored: str) -> bool:
     try:
         algo, n, r, p, salt, dk = stored.split("$")
@@ -40,6 +42,7 @@ def verify_password(password: str, stored: str) -> bool:
 DUMMY_HASH = "scrypt$16384$8$1$" + base64.b64encode(b"0" * 16).decode() + "$" + base64.b64encode(b"0" * 32).decode()
 
 
+# Kullanıcı, rol ve oturum kimliği (jti) içeren JWT access token üretir.
 def create_token(user_id: str, role: str, secret: str, ttl_minutes: int, *, jti: str | None = None,
                  exp: datetime | None = None) -> tuple[str, datetime]:
     """jti = sunucu tarafı oturum kimliği (sre.auth_sessions.id); token ancak oturum aktifse geçerlidir."""
@@ -49,6 +52,7 @@ def create_token(user_id: str, role: str, secret: str, ttl_minutes: int, *, jti:
     return tok, exp
 
 
+# JWT'yi sabit algoritma ve zorunlu alanlarla doğrulayıp çözer.
 def decode_token(token: str, secret: str) -> dict:
     # Algoritma sabit (alg=none / RS-HS karışıklığı yok); sub, exp, role, jti zorunlu.
     return jwt.decode(token, secret, algorithms=[ALGO], options={"require": ["sub", "exp", "role", "jti"]})
