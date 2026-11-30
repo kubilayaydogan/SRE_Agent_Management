@@ -1,33 +1,71 @@
 /* Katlanabilir JSON ağacı + ham JSON + arama + maskeli JSON kopyalama. Veri sunucuda maskelenmiştir; burada yeniden
    biçimlendirilmez (kopyalanan metin ekrandakiyle aynıdır). */
 import { ChevronRight, Copy } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button, Input, Segmented } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 
 type Mode = "tree" | "raw";
 
-function matches(v: unknown, q: string): boolean {
-  if (!q) return false;
-  if (v === null || typeof v !== "object") return String(v).toLowerCase().includes(q);
-  return Object.entries(v as Record<string, unknown>).some(([k, x]) => k.toLowerCase().includes(q) || matches(x, q));
+const scalarText = (v: unknown) => (typeof v === "string" ? JSON.stringify(v) : String(v));
+
+/** Metinde aranan ifadenin kaç kez geçtiği (büyük/küçük harf ayrımı yok; q küçük harfli gelir). */
+function occurrences(text: string, q: string): number {
+  if (!q) return 0;
+  const t = text.toLowerCase();
+  let n = 0;
+  for (let i = t.indexOf(q); i !== -1; i = t.indexOf(q, i + q.length)) n++;
+  return n;
+}
+
+/** Ağaçta görünen eşleşme sayısı: anahtar adları ve yaprak değerler. */
+function countHits(v: unknown, q: string): number {
+  if (!q) return 0;
+  if (v === null || typeof v !== "object") return occurrences(scalarText(v), q);
+  const arr = Array.isArray(v);
+  return Object.entries(v as Record<string, unknown>).reduce((n, [k, x]) => n + (arr ? 0 : occurrences(k, q)) + countHits(x, q), 0);
+}
+
+/** Metni yazar; aranan ifadenin geçtiği yerleri yeşil zeminle işaretler. */
+function Hi({ text, q }: { text: string; q: string }) {
+  if (!q) return <>{text}</>;
+  const t = text.toLowerCase();
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (let i = t.indexOf(q); i !== -1; i = t.indexOf(q, from)) {
+    if (i > from) parts.push(text.slice(from, i));
+    parts.push(
+      <mark key={i} className="rounded-sm bg-st-good/30 text-ink">
+        {text.slice(i, i + q.length)}
+      </mark>,
+    );
+    from = i + q.length;
+  }
+  if (!parts.length) return <>{text}</>;
+  if (from < text.length) parts.push(text.slice(from));
+  return <>{parts}</>;
 }
 
 function Scalar({ v, q }: { v: unknown; q: string }) {
-  const s = typeof v === "string" ? JSON.stringify(v) : String(v);
   const cls = v === null ? "text-muted" : typeof v === "string" ? "text-st-good-ink" : typeof v === "number" ? "text-accent-text" : "text-st-warning-ink";
-  const hit = q && s.toLowerCase().includes(q);
-  return <span className={cn("break-all", cls, hit && "rounded-sm bg-st-warning-bg")}>{s}</span>;
+  return (
+    <span className={cn("break-all", cls)}>
+      <Hi text={scalarText(v)} q={q} />
+    </span>
+  );
 }
 
-function Node({ k, v, depth, q, open0 }: { k: string | null; v: unknown; depth: number; q: string; open0: number }) {
+function Node({ k, v, depth, q, open0, isArrayItem = false }: { k: string | null; v: unknown; depth: number; q: string; open0: number; isArrayItem?: boolean }) {
   const isObj = v !== null && typeof v === "object";
-  const auto = depth < open0 || (q !== "" && matches(v, q));
+  const auto = depth < open0 || (q !== "" && countHits(v, q) > 0);
   const [open, setOpen] = useState<boolean | null>(null);
   const isOpen = open ?? auto;
-  const keyHit = q && k?.toLowerCase().includes(q);
-  const label = k !== null && <span className={cn("text-ink-2", keyHit && "rounded-sm bg-st-warning-bg")}>{k}: </span>;
+  const label = k !== null && (
+    <span className="text-ink-2">
+      {isArrayItem ? k : <Hi text={k} q={q} />}:{" "}
+    </span>
+  );
   if (!isObj) {
     return (
       <div className="pl-4 leading-5">
@@ -51,7 +89,7 @@ function Node({ k, v, depth, q, open0 }: { k: string | null; v: unknown; depth: 
       {isOpen && (
         <div className="ml-1.5 border-l border-line pl-1">
           {entries.map(([kk, x]) => (
-            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} />
+            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} isArrayItem={Array.isArray(v)} />
           ))}
           <span className="pl-1 text-muted">{brace[1]}</span>
         </div>
@@ -71,6 +109,8 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
   const [q, setQ] = useState("");
   const raw = useMemo(() => JSON.stringify(value, null, 2) ?? "null", [value]);
   const ql = q.trim().toLowerCase();
+  // Sayı, o an görünen metne göre hesaplanır: ağaçta anahtar ve değerler, ham görünümde JSON metninin tamamı.
+  const hits = useMemo(() => (mode === "raw" ? occurrences(raw, ql) : countHits(value, ql)), [mode, raw, value, ql]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(raw);
@@ -84,6 +124,11 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-2 py-1.5">
         {title && <span className="text-xs font-medium text-ink">{title}</span>}
         <span className="flex-1" />
+        {ql && (
+          <span role="status" aria-live="polite" className={cn("text-2xs font-medium", hits ? "text-st-good-ink" : "text-st-critical-ink")}>
+            {hits ? `Bulundu (${hits})` : "Bulunmuyor"}
+          </span>
+        )}
         <Input aria-label={`${title ?? "JSON"} içinde ara`} placeholder="Ara" value={q} onChange={(e) => setQ(e.target.value)} className="h-7 w-32 text-xs" />
         <Segmented<Mode> label="görünüm" value={mode} onChange={setMode} options={[{ value: "tree", label: "Ağaç" }, { value: "raw", label: "Ham JSON" }]} />
         <Button size="sm" variant="ghost" onClick={copy} title="Maskeli JSON'u kopyala" aria-label={`${title ?? "JSON"} kopyala`}>
@@ -92,7 +137,9 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
       </div>
       <div className={cn("overflow-auto p-2 font-mono text-[11.5px]", maxH)}>
         {mode === "raw" ? (
-          <pre className="whitespace-pre-wrap break-all text-ink-2">{raw}</pre>
+          <pre className="whitespace-pre-wrap break-all text-ink-2">
+            <Hi text={raw} q={ql} />
+          </pre>
         ) : (
           <Node k={null} v={value} depth={0} q={ql} open0={open} />
         )}

@@ -59,7 +59,8 @@ sürdürülen tur `-a<n>` ekiyle yeni girişim). Sohbet turunda başlayan analiz
 4. `dql` / `dqlQueryString` → DQL şablonu (değerler `"…"`),
 5. tüm stringlerde mevcut redaksiyon kuralları (`redact(…, "trace")`: Dynatrace/Anthropic/LangSmith token, JWT, private
    key, bearer, PII),
-6. sınırlar: string 20 000 karakter, liste/dict 200 öğe, olay başına 200 KB; aşılırsa kırpılır ve `truncated` işaretlenir.
+6. boyut sınırı yoktur: olay payload'ı kırpılmaz (`safe_copy(limit=False)`). Derinlik sınırı (14) ve streaming chunk
+   kaydı sınırı (400) geçerlidir.
 
 Maskeleme hatası olursa veri **yazılmaz** (`_capture_failed`), olay sayılır. UI'daki "kopyala" sunucudaki maskeli JSON'u
 kopyalar.

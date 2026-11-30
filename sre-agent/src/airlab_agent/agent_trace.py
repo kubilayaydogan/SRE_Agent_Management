@@ -16,8 +16,8 @@ Yakalama noktaları
   (`_format_output`, streaming olmayan çağrılar) — Provider payload.
 
 Maskeleme (`safe_copy`): mevcut redaksiyon kuralları (`redact`, sink="trace") + hassas anahtar adları (authorization,
-api_key, password, secret, token, cookie) + DQL alanları şablona çevrilir; boyut sınırı aşılırsa kırpılır ve
-işaretlenir. Maskeleme kalıcı depoya, canlı yayına ve loga ulaşmadan ÖNCE, olay oluşturulurken yapılır.
+api_key, password, secret, token, cookie) + DQL alanları şablona çevrilir. Agent Trace olaylarında boyut sınırı
+uygulanmaz; payload kırpılmaz. Maskeleme kalıcı depoya, canlı yayına ve loga ulaşmadan ÖNCE, olay oluşturulurken yapılır.
 """
 from __future__ import annotations
 
@@ -35,6 +35,8 @@ from .redact import redact
 
 log = logging.getLogger("airlab.agent_trace")
 
+# Boyut sınırları yalnız `safe_copy(limit=True)` çağıranlarına uygulanır (memory olayları, middleware kayıtları).
+# Agent Trace olayları sınırsız yazılır (TraceRecorder.emit).
 MAX_EVENT_BYTES = 200_000         # olay başına maskeli JSON üst sınırı
 MAX_STR = 20_000                  # tek string
 MAX_ITEMS = 200                   # liste / dict öğe sayısı
@@ -148,13 +150,17 @@ def _shrink(o: Any, flags: dict) -> Any:
     return o
 
 
-# Nesnenin maskeli ve boyutu sınırlı derin kopyasını üretir.
-def safe_copy(obj: Any) -> tuple[Any, bool, int]:
-    """Derin, maskeli, boyutu sınırlı kopya → (veri, kırpıldı mı, bayt). Orijinal nesneye dokunulmaz."""
+# Nesnenin maskeli derin kopyasını üretir; `limit` açıksa boyutu da sınırlar.
+def safe_copy(obj: Any, *, limit: bool = True) -> tuple[Any, bool, int]:
+    """Derin, maskeli kopya → (veri, kırpıldı mı, bayt). Orijinal nesneye dokunulmaz.
+    `limit=False`: maskeleme aynen uygulanır, boyut sınırları (string, öğe sayısı, olay baytı) uygulanmaz.
+    Agent Trace olayları böyle yazılır; payload kırpılmaz."""
     flags = {"truncated": False}
-    data = _shrink(_mask(_jsonable(obj)), flags)
+    data = _mask(_jsonable(obj))
+    if limit:
+        data = _shrink(data, flags)
     raw = json.dumps(data, ensure_ascii=False, default=str)
-    if len(raw.encode()) > MAX_EVENT_BYTES:
+    if limit and len(raw.encode()) > MAX_EVENT_BYTES:
         flags["truncated"] = True
         data = {"_truncated": True, "_original_bytes": len(raw.encode()), "preview": raw[:PREVIEW_CHARS]}
         raw = json.dumps(data, ensure_ascii=False)
@@ -222,7 +228,7 @@ class TraceRecorder:
              step: int | None = None, attempt: int | None = None, call_id: str | None = None,
              related_call_id: str | None = None, status: str | None = None, duration_ms: int | None = None) -> None:
         try:
-            data, trunc, size = safe_copy(payload if payload is not None else {})
+            data, trunc, size = safe_copy(payload if payload is not None else {}, limit=False)
         except Exception as e:  # noqa: BLE001 — maskeleme başarısızsa veri YAZILMAZ (sızıntı yerine kayıp)
             self.capture_errors += 1
             log.warning("agent trace: olay verisi maskelenemedi run=%s tür=%s hata=%s", self.run_id, event_type,

@@ -210,6 +210,14 @@ def test_masking_truncation_and_sink_failure():
     assert big["password"] == "hunter2" and len(big["items"]) == 500             # orijinal değişmedi
     huge, t2, _ = safe_copy({"k": ["y" * 15_000 for _ in range(100)]})
     assert t2 and huge["_truncated"] is True and len(huge["preview"]) <= 16_000
+    # Agent Trace olayları: maskeleme aynı, boyut sınırı yok
+    full, t3, size = safe_copy(big, limit=False)
+    fs = json.dumps(full, ensure_ascii=False)
+    assert not t3 and len(full["items"]) == 500 and len(full["long"]) == 50_000 and size == len(fs.encode())
+    for v in ("hunter2", "abc123", "Bearer xyz", SECRET_KEY, "ali@example.com", "gizli-deger", "PLAIN-X"):
+        assert v not in fs
+    huge2, t4, _ = safe_copy({"k": ["y" * 15_000 for _ in range(100)]}, limit=False)
+    assert not t4 and len(huge2["k"]) == 100 and len(huge2["k"][0]) == 15_000
 
     def boom(_ev):
         raise RuntimeError("db down")

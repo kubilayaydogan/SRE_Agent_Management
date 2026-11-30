@@ -1,0 +1,220 @@
+warning: in the working copy of 'docs/platform/agent-trace.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'sre-platform/frontend/src/components/JsonView.tsx', LF will be replaced by CRLF the next time Git touches it
+[1mdiff --git a/docs/platform/agent-trace.md b/docs/platform/agent-trace.md[m
+[1mindex 1d15fcf..00ff68c 100644[m
+[1m--- a/docs/platform/agent-trace.md[m
+[1m+++ b/docs/platform/agent-trace.md[m
+[36m@@ -59,7 +59,8 @@[m [msürdürülen tur `-a<n>` ekiyle yeni girişim). Sohbet turunda başlayan analiz[m
+ 4. `dql` / `dqlQueryString` → DQL şablonu (değerler `"…"`),[m
+ 5. tüm stringlerde mevcut redaksiyon kuralları (`redact(…, "trace")`: Dynatrace/Anthropic/LangSmith token, JWT, private[m
+    key, bearer, PII),[m
+[31m-6. sınırlar: string 20 000 karakter, liste/dict 200 öğe, olay başına 200 KB; aşılırsa kırpılır ve `truncated` işaretlenir.[m
+[32m+[m[32m6. boyut sınırı yoktur: olay payload'ı kırpılmaz (`safe_copy(limit=False)`). Derinlik sınırı (14) ve streaming chunk[m
+[32m+[m[32m   kaydı sınırı (400) geçerlidir.[m
+ [m
+ Maskeleme hatası olursa veri **yazılmaz** (`_capture_failed`), olay sayılır. UI'daki "kopyala" sunucudaki maskeli JSON'u[m
+ kopyalar.[m
+[1mdiff --git a/sre-agent/src/airlab_agent/agent_trace.py b/sre-agent/src/airlab_agent/agent_trace.py[m
+[1mindex 0e59132..56ff53e 100644[m
+[1m--- a/sre-agent/src/airlab_agent/agent_trace.py[m
+[1m+++ b/sre-agent/src/airlab_agent/agent_trace.py[m
+[36m@@ -16,8 +16,8 @@[m [mYakalama noktaları[m
+   (`_format_output`, streaming olmayan çağrılar) — Provider payload.[m
+ [m
+ Maskeleme (`safe_copy`): mevcut redaksiyon kuralları (`redact`, sink="trace") + hassas anahtar adları (authorization,[m
+[31m-api_key, password, secret, token, cookie) + DQL alanları şablona çevrilir; boyut sınırı aşılırsa kırpılır ve[m
+[31m-işaretlenir. Maskeleme kalıcı depoya, canlı yayına ve loga ulaşmadan ÖNCE, olay oluşturulurken yapılır.[m
+[32m+[m[32mapi_key, password, secret, token, cookie) + DQL alanları şablona çevrilir. Agent Trace olaylarında boyut sınırı[m
+[32m+[m[32muygulanmaz; payload kırpılmaz. Maskeleme kalıcı depoya, canlı yayına ve loga ulaşmadan ÖNCE, olay oluşturulurken yapılır.[m
+ """[m
+ from __future__ import annotations[m
+ [m
+[36m@@ -35,6 +35,8 @@[m [mfrom .redact import redact[m
+ [m
+ log = logging.getLogger("airlab.agent_trace")[m
+ [m
+[32m+[m[32m# Boyut sınırları yalnız `safe_copy(limit=True)` çağıranlarına uygulanır (memory olayları, middleware kayıtları).[m
+[32m+[m[32m# Agent Trace olayları sınırsız yazılır (TraceRecorder.emit).[m
+ MAX_EVENT_BYTES = 200_000         # olay başına maskeli JSON üst sınırı[m
+ MAX_STR = 20_000                  # tek string[m
+ MAX_ITEMS = 200                   # liste / dict öğe sayısı[m
+[36m@@ -148,13 +150,17 @@[m [mdef _shrink(o: Any, flags: dict) -> Any:[m
+     return o[m
+ [m
+ [m
+[31m-# Nesnenin maskeli ve boyutu sınırlı derin kopyasını üretir.[m
+[31m-def safe_copy(obj: Any) -> tuple[Any, bool, int]:[m
+[31m-    """Derin, maskeli, boyutu sınırlı kopya → (veri, kırpıldı mı, bayt). Orijinal nesneye dokunulmaz."""[m
+[32m+[m[32m# Nesnenin maskeli derin kopyasını üretir; `limit` açıksa boyutu da sınırlar.[m
+[32m+[m[32mdef safe_copy(obj: Any, *, limit: bool = True) -> tuple[Any, bool, int]:[m
+[32m+[m[32m    """Derin, maskeli kopya → (veri, kırpıldı mı, bayt). Orijinal nesneye dokunulmaz.[m
+[32m+[m[32m    `limit=False`: maskeleme aynen uygulanır, boyut sınırları (string, öğe sayısı, olay baytı) uygulanmaz.[m
+[32m+[m[32m    Agent Trace olayları böyle yazılır; payload kırpılmaz."""[m
+     flags = {"truncated": False}[m
+[31m-    data = _shrink(_mask(_jsonable(obj)), flags)[m
+[32m+[m[32m    data = _mask(_jsonable(obj))[m
+[32m+[m[32m    if limit:[m
+[32m+[m[32m        data = _shrink(data, flags)[m
+     raw = json.dumps(data, ensure_ascii=False, default=str)[m
+[31m-    if len(raw.encode()) > MAX_EVENT_BYTES:[m
+[32m+[m[32m    if limit and len(raw.encode()) > MAX_EVENT_BYTES:[m
+         flags["truncated"] = True[m
+         data = {"_truncated": True, "_original_bytes": len(raw.encode()), "preview": raw[:PREVIEW_CHARS]}[m
+         raw = json.dumps(data, ensure_ascii=False)[m
+[36m@@ -222,7 +228,7 @@[m [mclass TraceRecorder:[m
+              step: int | None = None, attempt: int | None = None, call_id: str | None = None,[m
+              related_call_id: str | None = None, status: str | None = None, duration_ms: int | None = None) -> None:[m
+         try:[m
+[31m-            data, trunc, size = safe_copy(payload if payload is not None else {})[m
+[32m+[m[32m            data, trunc, size = safe_copy(payload if payload is not None else {}, limit=False)[m
+         except Exception as e:  # noqa: BLE001 — maskeleme başarısızsa veri YAZILMAZ (sızıntı yerine kayıp)[m
+             self.capture_errors += 1[m
+             log.warning("agent trace: olay verisi maskelenemedi run=%s tür=%s hata=%s", self.run_id, event_type,[m
+[1mdiff --git a/sre-agent/tests/test_agent_trace.py b/sre-agent/tests/test_agent_trace.py[m
+[1mindex 35ffd80..fb75808 100644[m
+[1m--- a/sre-agent/tests/test_agent_trace.py[m
+[1m+++ b/sre-agent/tests/test_agent_trace.py[m
+[36m@@ -210,6 +210,14 @@[m [mdef test_masking_truncation_and_sink_failure():[m
+     assert big["password"] == "hunter2" and len(big["items"]) == 500             # orijinal değişmedi[m
+     huge, t2, _ = safe_copy({"k": ["y" * 15_000 for _ in range(100)]})[m
+     assert t2 and huge["_truncated"] is True and len(huge["preview"]) <= 16_000[m
+[32m+[m[32m    # Agent Trace olayları: maskeleme aynı, boyut sınırı yok[m
+[32m+[m[32m    full, t3, size = safe_copy(big, limit=False)[m
+[32m+[m[32m    fs = json.dumps(full, ensure_ascii=False)[m
+[32m+[m[32m    assert not t3 and len(full["items"]) == 500 and len(full["long"]) == 50_000 and size == len(fs.encode())[m
+[32m+[m[32m    for v in ("hunter2", "abc123", "Bearer xyz", SECRET_KEY, "ali@example.com", "gizli-deger", "PLAIN-X"):[m
+[32m+[m[32m        assert v not in fs[m
+[32m+[m[32m    huge2, t4, _ = safe_copy({"k": ["y" * 15_000 for _ in range(100)]}, limit=False)[m
+[32m+[m[32m    assert not t4 and len(huge2["k"]) == 100 and len(huge2["k"][0]) == 15_000[m
+ [m
+     def boom(_ev):[m
+         raise RuntimeError("db down")[m
+[1mdiff --git a/sre-platform/frontend/src/components/JsonView.tsx b/sre-platform/frontend/src/components/JsonView.tsx[m
+[1mindex 2b22201..6584d4d 100644[m
+[1m--- a/sre-platform/frontend/src/components/JsonView.tsx[m
+[1m+++ b/sre-platform/frontend/src/components/JsonView.tsx[m
+[36m@@ -1,33 +1,71 @@[m
+ /* Katlanabilir JSON ağacı + ham JSON + arama + maskeli JSON kopyalama. Veri sunucuda maskelenmiştir; burada yeniden[m
+    biçimlendirilmez (kopyalanan metin ekrandakiyle aynıdır). */[m
+ import { ChevronRight, Copy } from "lucide-react";[m
+[31m-import { useMemo, useState } from "react";[m
+[32m+[m[32mimport { type ReactNode, useMemo, useState } from "react";[m
+ import { toast } from "sonner";[m
+ import { Button, Input, Segmented } from "@/components/ui/primitives";[m
+ import { cn } from "@/lib/utils";[m
+ [m
+ type Mode = "tree" | "raw";[m
+ [m
+[31m-function matches(v: unknown, q: string): boolean {[m
+[31m-  if (!q) return false;[m
+[31m-  if (v === null || typeof v !== "object") return String(v).toLowerCase().includes(q);[m
+[31m-  return Object.entries(v as Record<string, unknown>).some(([k, x]) => k.toLowerCase().includes(q) || matches(x, q));[m
+[32m+[m[32mconst scalarText = (v: unknown) => (typeof v === "string" ? JSON.stringify(v) : String(v));[m
+[32m+[m
+[32m+[m[32m/** Metinde aranan ifadenin kaç kez geçtiği (büyük/küçük harf ayrımı yok; q küçük harfli gelir). */[m
+[32m+[m[32mfunction occurrences(text: string, q: string): number {[m
+[32m+[m[32m  if (!q) return 0;[m
+[32m+[m[32m  const t = text.toLowerCase();[m
+[32m+[m[32m  let n = 0;[m
+[32m+[m[32m  for (let i = t.indexOf(q); i !== -1; i = t.indexOf(q, i + q.length)) n++;[m
+[32m+[m[32m  return n;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m/** Ağaçta görünen eşleşme sayısı: anahtar adları ve yaprak değerler. */[m
+[32m+[m[32mfunction countHits(v: unknown, q: string): number {[m
+[32m+[m[32m  if (!q) return 0;[m
+[32m+[m[32m  if (v === null || typeof v !== "object") return occurrences(scalarText(v), q);[m
+[32m+[m[32m  const arr = Array.isArray(v);[m
+[32m+[m[32m  return Object.entries(v as Record<string, unknown>).reduce((n, [k, x]) => n + (arr ? 0 : occurrences(k, q)) + countHits(x, q), 0);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m/** Metni yazar; aranan ifadenin geçtiği yerleri yeşil zeminle işaretler. */[m
+[32m+[m[32mfunction Hi({ text, q }: { text: string; q: string }) {[m
+[32m+[m[32m  if (!q) return <>{text}</>;[m
+[32m+[m[32m  const t = text.toLowerCase();[m
+[32m+[m[32m  const parts: ReactNode[] = [];[m
+[32m+[m[32m  let from = 0;[m
+[32m+[m[32m  for (let i = t.indexOf(q); i !== -1; i = t.indexOf(q, from)) {[m
+[32m+[m[32m    if (i > from) parts.push(text.slice(from, i));[m
+[32m+[m[32m    parts.push([m
+[32m+[m[32m      <mark key={i} className="rounded-sm bg-st-good/30 text-ink">[m
+[32m+[m[32m        {text.slice(i, i + q.length)}[m
+[32m+[m[32m      </mark>,[m
+[32m+[m[32m    );[m
+[32m+[m[32m    from = i + q.length;[m
+[32m+[m[32m  }[m
+[32m+[m[32m  if (!parts.length) return <>{text}</>;[m
+[32m+[m[32m  if (from < text.length) parts.push(text.slice(from));[m
+[32m+[m[32m  return <>{parts}</>;[m
+ }[m
+ [m
+ function Scalar({ v, q }: { v: unknown; q: string }) {[m
+[31m-  const s = typeof v === "string" ? JSON.stringify(v) : String(v);[m
+   const cls = v === null ? "text-muted" : typeof v === "string" ? "text-st-good-ink" : typeof v === "number" ? "text-accent-text" : "text-st-warning-ink";[m
+[31m-  const hit = q && s.toLowerCase().includes(q);[m
+[31m-  return <span className={cn("break-all", cls, hit && "rounded-sm bg-st-warning-bg")}>{s}</span>;[m
+[32m+[m[32m  return ([m
+[32m+[m[32m    <span className={cn("break-all", cls)}>[m
+[32m+[m[32m      <Hi text={scalarText(v)} q={q} />[m
+[32m+[m[32m    </span>[m
+[32m+[m[32m  );[m
+ }[m
+ [m
+[31m-function Node({ k, v, depth, q, open0 }: { k: string | null; v: unknown; depth: number; q: string; open0: number }) {[m
+[32m+[m[32mfunction Node({ k, v, depth, q, open0, isArrayItem = false }: { k: string | null; v: unknown; depth: number; q: string; open0: number; isArrayItem?: boolean }) {[m
+   const isObj = v !== null && typeof v === "object";[m
+[31m-  const auto = depth < open0 || (q !== "" && matches(v, q));[m
+[32m+[m[32m  const auto = depth < open0 || (q !== "" && countHits(v, q) > 0);[m
+   const [open, setOpen] = useState<boolean | null>(null);[m
+   const isOpen = open ?? auto;[m
+[31m-  const keyHit = q && k?.toLowerCase().includes(q);[m
+[31m-  const label = k !== null && <span className={cn("text-ink-2", keyHit && "rounded-sm bg-st-warning-bg")}>{k}: </span>;[m
+[32m+[m[32m  const label = k !== null && ([m
+[32m+[m[32m    <span className="text-ink-2">[m
+[32m+[m[32m      {isArrayItem ? k : <Hi text={k} q={q} />}:{" "}[m
+[32m+[m[32m    </span>[m
+[32m+[m[32m  );[m
+   if (!isObj) {[m
+     return ([m
+       <div className="pl-4 leading-5">[m
+[36m@@ -51,7 +89,7 @@[m [mfunction Node({ k, v, depth, q, open0 }: { k: string | null; v: unknown; depth:[m
+       {isOpen && ([m
+         <div className="ml-1.5 border-l border-line pl-1">[m
+           {entries.map(([kk, x]) => ([m
+[31m-            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} />[m
+[32m+[m[32m            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} isArrayItem={Array.isArray(v)} />[m
+           ))}[m
+           <span className="pl-1 text-muted">{brace[1]}</span>[m
+         </div>[m
+[36m@@ -71,6 +109,8 @@[m [mexport function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v[m
+   const [q, setQ] = useState("");[m
+   const raw = useMemo(() => JSON.stringify(value, null, 2) ?? "null", [value]);[m
+   const ql = q.trim().toLowerCase();[m
+[32m+[m[32m  // Sayı, o an görünen metne göre hesaplanır: ağaçta anahtar ve değerler, ham görünümde JSON metninin tamamı.[m
+[32m+[m[32m  const hits = useMemo(() => (mode === "raw" ? occurrences(raw, ql) : countHits(value, ql)), [mode, raw, value, ql]);[m
+   const copy = async () => {[m
+     try {[m
+       await navigator.clipboard.writeText(raw);[m
+[36m@@ -84,6 +124,11 @@[m [mexport function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v[m
+       <div className="flex flex-wrap items-center gap-2 border-b border-line px-2 py-1.5">[m
+         {title && <span className="text-xs font-medium text-ink">{title}</span>}[m
+         <span className="flex-1" />[m
+[32m+[m[32m        {ql && ([m
+[32m+[m[32m          <span role="status" aria-live="polite" className={cn("text-2xs font-medium", hits ? "text-st-good-ink" : "text-st-critical-ink")}>[m
+[32m+[m[32m            {hits ? `Bulundu (${hits})` : "Bulunmuyor"}[m
+[32m+[m[32m          </span>[m
+[32m+[m[32m        )}[m
+         <Input aria-label={`${title ?? "JSON"} içinde ara`} placeholder="Ara" value={q} onChange={(e) => setQ(e.target.value)} className="h-7 w-32 text-xs" />[m
+         <Segmented<Mode> label="görünüm" value={mode} onChange={setMode} options={[{ value: "tree", label: "Ağaç" }, { value: "raw", label: "Ham JSON" }]} />[m
+         <Button size="sm" variant="ghost" onClick={copy} title="Maskeli JSON'u kopyala" aria-label={`${title ?? "JSON"} kopyala`}>[m
+[36m@@ -92,7 +137,9 @@[m [mexport function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v[m
+       </div>[m
+       <div className={cn("overflow-auto p-2 font-mono text-[11.5px]", maxH)}>[m
+         {mode === "raw" ? ([m
+[31m-          <pre className="whitespace-pre-wrap break-all text-ink-2">{raw}</pre>[m
+[32m+[m[32m          <pre className="whitespace-pre-wrap break-all text-ink-2">[m
+[32m+[m[32m            <Hi text={raw} q={ql} />[m
+[32m+[m[32m          </pre>[m
+         ) : ([m
+           <Node k={null} v={value} depth={0} q={ql} open0={open} />[m
+         )}[m
