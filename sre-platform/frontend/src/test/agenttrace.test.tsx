@@ -450,11 +450,15 @@ describe("AgentTracePage", () => {
     wrap("/agent-trace/rep-t");
     const list = await screen.findByRole("list", { name: "adım akışı" });
     const rows = within(within(list).getByRole("list", { name: "fonksiyon çağrıları" }));
-    // varsayılan: ilk iki düzey; daha derindeki dallar kapalı
-    expect(rows.getByText("guard_node.node()")).toBeInTheDocument();
+    // varsayılan: bütün dallar kapalı; + ile dal açılır, − ile kapanır
+    const top = rows.getByRole("button", { name: "guard_node.node alt çağrıları" });
+    expect(top).toHaveTextContent("+");
+    expect(rows.queryByText("build_queries()")).not.toBeInTheDocument();
+    expect(within(list).getByText(/6 fonksiyon satırı, 1 görünüyor/)).toBeInTheDocument();
+    await userEvent.click(top);
+    expect(top).toHaveTextContent("−");
     expect(rows.getByText("build_queries()")).toBeInTheDocument();
     expect(rows.queryByText("q_http()")).not.toBeInTheDocument();
-    expect(within(list).getByText(/6 fonksiyon satırı, 3 görünüyor/)).toBeInTheDocument();
     await userEvent.click(rows.getByRole("button", { name: "build_queries alt çağrıları" }));
     expect(rows.getByText("q_http()")).toBeInTheDocument();
     expect(rows.queryByText("iso()")).not.toBeInTheDocument();
@@ -464,8 +468,8 @@ describe("AgentTracePage", () => {
     expect(iso).toHaveTextContent("1 hata");
     expect(rows.getByRole("button", { name: /execute_dql\(\)/ })).toHaveTextContent("×2");
     expect(rows.getByRole("button", { name: /q_http\(\)/ })).toHaveTextContent("<1 ms");
-    await userEvent.click(within(list).getByRole("button", { name: "daralt" }));
-    expect(rows.queryByText("iso()")).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "tümünü kapat" }));
+    expect(rows.queryByText("build_queries()")).not.toBeInTheDocument();
   });
 
   it("oturum: aynı danışmanın soruları listede tek satır, detayda tek sayfada sekmeler", async () => {

@@ -908,12 +908,12 @@ function RelatedRow({ rel, node, runKey }: { rel: TraceRelated | undefined; node
 function CallRows({ calls, onSelect }: { calls: FlowEvent[]; onSelect: (id: string) => void }) {
   const groups = useMemo(() => groupCalls(calls), [calls]);
   const [open, setOpen] = useState<number | null>(null);
-  // Kapalı dallar. null = varsayılan: ilk iki düzey görünür, daha derindeki dallar kapalı.
+  // Kapalı dallar. null = varsayılan: bütün dallar kapalı, yalnız node'un doğrudan çağırdıkları görünür.
   const [shut, setShut] = useState<Set<string> | null>(null);
   const parents = groups.filter((g) => g.parent);
-  const isShut = (g: CallGroup) => g.parent && (shut ? shut.has(g.path) : g.depth >= 2);
+  const isShut = (g: CallGroup) => g.parent && (shut ? shut.has(g.path) : true);
   const toggle = (g: CallGroup) => {
-    const next = new Set(shut ?? parents.filter((x) => x.depth >= 2).map((x) => x.path));
+    const next = new Set(shut ?? parents.map((x) => x.path));
     if (next.has(g.path)) next.delete(g.path);
     else next.add(g.path);
     setShut(next);
@@ -928,13 +928,13 @@ function CallRows({ calls, onSelect }: { calls: FlowEvent[]; onSelect: (id: stri
   const allOpen = shut !== null && shut.size === 0;
   return (
     <div className="pb-1 pl-11 text-2xs">
-      {parents.some((g) => g.depth >= 2) && (
+      {parents.length > 0 && (
         <div className="flex gap-x-2 pr-3 text-muted">
           <span>
             {groups.length} fonksiyon satırı{rows.length < groups.length ? `, ${rows.length} görünüyor` : ""}
           </span>
           <button type="button" className="ml-auto hover:underline" onClick={() => setShut(allOpen ? null : new Set())}>
-            {allOpen ? "daralt" : "tümünü aç"}
+            {allOpen ? "tümünü kapat" : "tümünü aç"}
           </button>
         </div>
       )}
@@ -947,11 +947,18 @@ function CallRows({ calls, onSelect }: { calls: FlowEvent[]; onSelect: (id: stri
             <li key={i} style={{ paddingLeft: `${Math.min(g.depth - 1, 12) * 0.75}rem` }}>
               <div className="flex items-baseline">
                 {g.parent ? (
-                  <button type="button" className="w-3 shrink-0 text-muted hover:text-ink" aria-expanded={!isShut(g)} aria-label={`${g.name} alt çağrıları`} onClick={() => toggle(g)}>
-                    {isShut(g) ? "▸" : "▾"}
+                  <button
+                    type="button"
+                    className="mr-1.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center self-center rounded-sm border border-line font-mono leading-none text-ink-2 hover:border-ink-2 hover:text-ink"
+                    aria-expanded={!isShut(g)}
+                    aria-label={`${g.name} alt çağrıları`}
+                    title={isShut(g) ? "Alt çağrıları göster" : "Alt çağrıları gizle"}
+                    onClick={() => toggle(g)}
+                  >
+                    {isShut(g) ? "+" : "−"}
                   </button>
                 ) : (
-                  <span className="w-3 shrink-0" />
+                  <span className="mr-1.5 w-3.5 shrink-0" />
                 )}
                 <button
                   type="button"

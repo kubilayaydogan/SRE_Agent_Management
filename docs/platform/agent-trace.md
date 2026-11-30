@@ -188,7 +188,7 @@ Aynı fonksiyon farklı üstlerin altında ayrı satırdır. Girdi ve çıktı k
 
 **`@traced` ne işe yarar.** İşaretli fonksiyonlar aynı ağaçta yer alır ama **çağrı başına** ayrı olay yazar ve girdi / çıktı özetini taşır (ör. her DQL sorgusu signal adıyla). Bir fonksiyonun çağrılarını tek tek görmek gerekiyorsa işaretlenir; yalnız listede görünmesi için gerekmez.
 
-**Arayüz.** Adımın altında çağrı ağacı vardır. Başlangıçta ilk iki düzey açıktır; `▸` bir dalı açar, **tümünü aç** hepsini gösterir. Birden çok kez çağrılan satırda `×N` ve toplam süre yazar (1 ms'nin altı `<1 ms`).
+**Arayüz.** Adımın altında çağrı ağacı vardır. Başlangıçta bütün dallar kapalıdır ve yalnız node'un doğrudan çağırdıkları görünür; satırın solundaki `+` dalı açar, `−` kapatır, **tümünü aç** / **tümünü kapat** hepsine uygulanır. Birden çok kez çağrılan satırda `×N` ve toplam süre yazar (1 ms'nin altı `<1 ms`).
 
 **Sınırlar ve maliyet.**
 
