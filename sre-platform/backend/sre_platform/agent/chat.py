@@ -18,6 +18,7 @@ from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from airlab_agent.agent_trace import register_node_functions, traced
 from airlab_agent.graph import new_run_id
 from airlab_agent.graph import FAILED_SIGNAL
 from airlab_agent.llm import AnalysisRequest, LlmUnavailable, resolve_window
@@ -70,6 +71,7 @@ class TurnContext:
 
 
 # Yanıtın sonunda gösterilecek takip sorusu önerilerini üretir.
+@traced()
 def suggestions_for(route: dict, inv: dict | None, memory: dict | None) -> list[str]:
     out: list[str] = []
     mech = (inv or {}).get("mechanism") or route.get("mechanism")
@@ -455,6 +457,9 @@ class ChatOrchestrator:
                     "messages": [{"role": "assistant", "content": answer[:8000]}],
                     "digests": [wm.digest(turn, q, r, inv, answer)]}
 
+        # Agent Trace: adım listesinde node'un hangi fonksiyonu çalıştırdığı gösterilir ("chat-turn": kaydedicinin graph adı)
+        register_node_functions("chat-turn", {"route": route, "investigate": investigate, "recall": recall,
+                                              "respond": respond}, {"after_route": after_route})
         g = StateGraph(ChatState)
         g.add_node("route", route)
         g.add_node("investigate", investigate)

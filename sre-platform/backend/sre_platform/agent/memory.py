@@ -27,6 +27,7 @@ from typing import Any
 from ..db.models import Investigation, InvestigationStatus
 from ..db.session import transaction
 from ..repositories import conversations, episodes, incidents, investigations, knowledge, rca
+from airlab_agent.agent_trace import traced
 
 MAX_TXT = 400
 
@@ -95,6 +96,7 @@ class MemoryService:
         return [i.value for i in sorted(items, key=lambda x: x.value.get("created_at") or "", reverse=True)[:limit]]
 
     # Soruyla ilgili geçmiş investigation, incident, RCA, runbook ve known issue kayıtlarını getirir.
+    @traced("memory.recall")
     async def recall(self, *, user_id: uuid.UUID, question: str, scope: list[str] | None = None,
                      apps: list[str] | None = None, mechanism: str | None = None, terms: str | None = None,
                      since_days: int | None = None, exclude_investigation: uuid.UUID | None = None,

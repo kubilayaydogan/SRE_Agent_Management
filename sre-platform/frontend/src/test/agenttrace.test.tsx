@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import AgentTracePage, { buildSteps, mergeFlow, msgText, rootErrors, tokenTotals } from "@/pages/AgentTracePage";
+import AgentTracePage, { buildSteps, groupCalls, mergeFlow, msgText, rootErrors, tokenTotals } from "@/pages/AgentTracePage";
 import { AuthProvider } from "@/services/auth";
 import { tokenStore } from "@/services/api";
 import type { NodeExec, TraceCall, TraceDetail, TraceEventMeta, TraceRunRow } from "@/types/api";
@@ -330,6 +330,96 @@ describe("AgentTracePage", () => {
     expect(within(tl).getAllByText(/^Graph adımı 1$/)).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: "2 stream olayı gizli · göster" }));
     expect(within(await screen.findByRole("list", { name: "olay zaman çizelgesi" })).getAllByText("Stream olayı")).toHaveLength(2);
+  });
+
+  it("adım satırı: node fonksiyonu, LLM modeli / süresi ve routing kararı", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    const fn = { name: "analyze", qualname: "make_nodes.<locals>.analyze", module: "airlab_agent.graph", file: "airlab_agent/graph.py", line: 212, is_async: false };
+    const ref = { name: "needs_extra", file: "airlab_agent/graph.py", line: 330 };
+    const evs = [
+      ev({ event_type: "node_start", node: "analyze", node_exec_id: "f-ana", step: 1, attempt: 1, summary: { node_function: fn } }),
+      ev({ event_type: "routing", node: "analyze", node_exec_id: "f-ana", step: 1, summary: { function: "needs_extra", result: "explain", function_ref: ref } }),
+      ev({ event_type: "node_end", node: "analyze", node_exec_id: "f-ana", step: 1, attempt: 1, status: "ok", duration_ms: 300 }),
+      ev({ event_type: "node_start", node: "explain", node_exec_id: "f-exp", step: 2, attempt: 1 }), // eski kayıt: fonksiyon bilgisi yok
+      ev({ event_type: "llm_request", node: "explain", node_exec_id: "f-exp", step: 2, attempt: 1, call_id: "f-c1", summary: { task: "explain_findings", model: "claude-opus-5-5" } }),
+      ev({ event_type: "llm_response", node: "explain", node_exec_id: "f-exp", step: 2, attempt: 1, call_id: "f-c1", status: "ok", duration_ms: 12300, summary: { input_tokens: 18400, output_tokens: 2100 } }),
+      ev({ event_type: "llm_request", node: "explain", node_exec_id: "f-exp", step: 2, attempt: 2, call_id: "f-c2", summary: { task: "explain_findings" } }),
+    ];
+    const steps = buildSteps(mergeFlow("man-9", evs));
+    expect(steps[0].fn).toEqual(fn);
+    expect(steps[0].route).toEqual({ fn: "needs_extra", to: "explain", event_id: evs[1].event_id, ref });
+    expect(steps[1].fn).toBeNull();
+    expect(steps[1].done).toEqual({ "f-c1": { duration_ms: 12300, error: false } });
+    const d: TraceDetail = { ...detail, run: { ...detail.run, run_id: "man-9", event_count: evs.length }, events: evs };
+    mockFetch([
+      ["/api/auth/me", USER],
+      ["/api/agent-traces/man-9/events/", { ...evs[1], payload: { function: "needs_extra", result: "explain" } }],
+      ["/api/agent-traces/man-9", d],
+    ]);
+    wrap("/agent-trace/man-9");
+    const list = await screen.findByRole("list", { name: "adım akışı" });
+    expect(within(list).getByText("analyze()")).toBeInTheDocument();
+    expect(within(list).getByText("airlab_agent/graph.py:212")).toBeInTheDocument();
+    expect(within(list).queryByText("explain()")).not.toBeInTheDocument();
+    expect(within(list).getByText("claude-opus-5-5")).toBeInTheDocument();
+    expect(within(list).getByText("18.400 / 2.100 token")).toBeInTheDocument();
+    expect(within(list).getByText("yanıt bekleniyor")).toBeInTheDocument(); // ikinci çağrının yanıtı yok
+    const route = within(list).getByRole("button", { name: "Routing kararı: needs_extra → explain" });
+    expect(route).toHaveAttribute("title", "Kararı veren fonksiyon: airlab_agent/graph.py:330");
+  });
+
+  it("fonksiyon çağrıları: başlangıç sırası, ×N grubu, MCP etiketi ve graph geçişi", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    const call = (name: string, at: string, p: Partial<TraceEventMeta> = {}, s: Record<string, unknown> = {}) =>
+      ev({ event_type: "fn_call", node: "collect", node_exec_id: "g-col", step: 1, status: "ok", duration_ms: 10, ...p,
+        summary: { name, kind: "fn", depth: 1, started_at: `2026-11-26T10:00:${at}+00:00`, fn: { name, file: "airlab_agent/signals.py", line: 240 }, ...s } });
+    const kid = [
+      ev({ event_type: "node_start", node: "collect", node_exec_id: "g-col", step: 1, attempt: 1 }),
+      // olaylar bitiş sırasıyla yazılır: iç çağrılar (DQL) dıştakinden (mcp.run_many) önce gelir
+      call("build_queries", "01.000000"),
+      call("execute_dql", "02.100000", { duration_ms: 900 }, { kind: "tool", depth: 2, arg_key: "http" }),
+      call("execute_dql", "02.200000", { duration_ms: 2100, status: "error" }, { kind: "tool", depth: 2, arg_key: "edges" }),
+      call("mcp.run_many", "02.000000", { duration_ms: 2300 }),
+      ev({ event_type: "node_end", node: "collect", node_exec_id: "g-col", step: 1, attempt: 1, status: "ok", duration_ms: 2400 }),
+    ];
+    const top = [
+      ev({ event_type: "node_start", node: "investigate", node_exec_id: "g-inv", step: 2, attempt: 1 }),
+      ev({ event_type: "node_end", node: "investigate", node_exec_id: "g-inv", step: 2, attempt: 1, status: "ok", duration_ms: 3000 }),
+    ];
+    const child = { ...detail.run, run_id: "rep-g", kind: "analysis" as const, graph: "airlab-sre-analysis", parent_run_id: "turn-g", events: kid };
+    const flow = mergeFlow("turn-g", top, [child]);
+    const steps = buildSteps(flow, [child]);
+    const groups = groupCalls(steps[0].sub[0].calls);
+    expect(groups.map((g) => [g.name, g.depth, g.items.length, g.kind])).toEqual([
+      ["build_queries", 1, 1, "fn"], ["mcp.run_many", 1, 1, "fn"], ["execute_dql", 2, 2, "tool"],
+    ]);
+    expect(groups[2]).toMatchObject({ maxMs: 2100, errors: 1 });
+    const d: TraceDetail = {
+      ...detail, run: { ...detail.run, run_id: "turn-g", kind: "chat_turn", graph: "chat-turn", trigger: "chat", investigation_id: null, event_count: top.length },
+      events: top, children: [child],
+    };
+    mockFetch([
+      ["/api/auth/me", USER],
+      ["/api/agent-traces/rep-g/events/", { ...kid[2], payload: { name: "execute_dql", kind: "tool", args: { key: "http" } } }],
+      ["/api/agent-traces/turn-g", d],
+    ]);
+    wrap("/agent-trace/turn-g");
+    const list = await screen.findByRole("list", { name: "adım akışı" });
+    // graph geçişi ve dönüş
+    expect(within(list).getByRole("note", { name: "graph geçişi" })).toHaveTextContent("graph geçişi chat-turn → airlab-sre-analysis");
+    expect(within(list).getByText(/dönüş →/)).toHaveTextContent("dönüş → chat-turn");
+    // çağrı satırları
+    const rows = within(within(list).getByRole("list", { name: "fonksiyon çağrıları" }));
+    expect(rows.getByText("build_queries()")).toBeInTheDocument();
+    const dql = rows.getByRole("button", { name: /execute_dql\(\)/ });
+    expect(dql).toHaveTextContent("MCP");
+    expect(dql).toHaveTextContent("×2");
+    expect(dql).toHaveTextContent("1 hata");
+    expect(rows.queryByText("edges")).not.toBeInTheDocument();
+    await userEvent.click(dql); // grup açılır: çağrılar signal adıyla
+    expect(rows.getByText("edges")).toBeInTheDocument();
+    await userEvent.click(rows.getByText("http"));
+    expect(await screen.findByText("Fonksiyon çağrısı", { selector: "h2" })).toBeInTheDocument();
   });
 
   it("oturum: aynı danışmanın soruları listede tek satır, detayda tek sayfada sekmeler", async () => {

@@ -21,6 +21,7 @@ from .redact import redact, redact_text
 from .terminology import find_violations, with_policy
 from .timefmt import tsi as _tsi
 from .tracing import child_config
+from .agent_trace import traced
 
 
 class LlmUnavailable(RuntimeError):
@@ -413,6 +414,7 @@ def _log_terminology(text: str, where: str) -> None:
 
 
 # Analiz isteğinden, ingest gecikmesi ve azami süreyi uygulayarak zaman penceresini üretir.
+@traced()
 def resolve_window(req: AnalysisRequest, cfg: dict, now: datetime | None = None) -> tuple[datetime, datetime, list[str]]:
     """İstekten [start, end) üretir; ingest gecikmesi ve azami süre uygulanır. Notlar rapora girer."""
     now = now or datetime.now(timezone.utc)

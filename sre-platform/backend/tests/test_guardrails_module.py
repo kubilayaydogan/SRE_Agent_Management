@@ -159,7 +159,9 @@ def test_analysis_flow_records_evaluations_without_raw_secrets(api_settings, tmp
     assert {"before_agent", "node_start", "mcp_request", "tool_response", "checkpoint"} <= stages
     passed = [x for x in r["rows"] if x.decision == "passed"]
     assert passed and max(x.count for x in passed) > 1                               # toplu (aggregated) kayıt
-    assert all(x.latency_buckets is not None for x in passed)
+    # Süre sınırını aşan geçen değerlendirme (error="timeout_exceeded") toplanmaz, tek satır yazılır; bucket yalnız toplu kayıtta olur
+    assert all(x.latency_buckets is not None for x in passed if x.error is None)
+    assert {x.error for x in passed} <= {None, "timeout_exceeded"}
     assert r["ov"]["total_evaluations"] >= sum(x.count for x in r["rows"]) - 1
     assert r["ov"]["policies"]["mandatory"] >= 20
     assert r["logs"]["total"] >= 1

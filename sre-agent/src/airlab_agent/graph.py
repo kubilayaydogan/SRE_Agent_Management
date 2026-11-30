@@ -16,6 +16,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from .agent_trace import register_node_functions
 from .tracing import child_config
 from . import report as rpt
 from .attribution import DB_WORKLOAD, LOCK_IDS, alternatives, detect
@@ -386,6 +387,8 @@ NODE_ORDER = ("plan", "collect", "analyze", "extra_evidence", "explain", "finali
 def build_graph(settings, gateway_factory, llm=None, checkpointer=None, persist_files: bool = True):
     fns = make_nodes(settings, gateway_factory, llm, persist_files)
     needs_extra = fns["needs_extra"]
+    # Agent Trace: adım listesinde node'un hangi fonksiyonu çalıştırdığı gösterilir
+    register_node_functions("airlab-sre-analysis", {n: fns[n] for n in NODE_ORDER}, {"needs_extra": needs_extra})
     g = StateGraph(AgentState)
     for name in NODE_ORDER:
         g.add_node(name, guard_node(name, fns[name]))     # Guardrails: before / after node execution

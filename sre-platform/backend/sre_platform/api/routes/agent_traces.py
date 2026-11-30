@@ -23,8 +23,8 @@ from sse_starlette.sse import EventSourceResponse
 
 from airlab_agent.agent_trace import state_diff
 
-from ...db.models import (SYSTEM_AGENT_ID, Agent, AgentRun, AgentTraceEvent, AgentTraceRun, Investigation, Message,
-                          Role, User)
+from ...db.models import (SYSTEM_AGENT_ID, Agent, AgentRun, AgentTraceEvent, AgentTraceRun, GuardrailEvaluation,
+                          Investigation, MemoryEvent, MemoryRetrieval, Message, MiddlewareExecution, Role, User)
 from ...db.session import transaction
 from ...security import sessions as sec_sessions
 from ...security.permissions import P
@@ -37,7 +37,7 @@ router = APIRouter(tags=["agent-trace"])
 CATEGORY = {"node": ("node_start", "node_end", "state_out", "transition", "routing"),
             "llm": ("llm_request", "llm_provider_request", "llm_response"),
             "pydantic": ("parser_input", "parser_output", "validation_error"),
-            "stream": ("stream",), "run": ("run_start", "run_end", "fallback")}
+            "stream": ("stream",), "run": ("run_start", "run_end", "fallback"), "fn": ("fn_call",)}
 
 
 # Kullanıcının görebileceği trace'leri sınırlayan filtreyi üretir (sohbet turunu yalnız sahibi görür).
@@ -239,7 +239,11 @@ def _summary_col():
         "nodes", p["nodes"], "capture_failed", p["_capture_failed"], "streamed", p["streamed"],
         "provider_response_status", p["provider_response_status"],
         "input_tokens", p["usage"]["input_tokens"], "output_tokens", p["usage"]["output_tokens"],
-        "skip_reason", p["node_update"]["extra_decision"]["reason"]))
+        "skip_reason", p["node_update"]["extra_decision"]["reason"],
+        "node_function", p["node_function"], "function_ref", p["function_ref"],
+        # fn_call: node içi fonksiyon çağrısı (ad, tür, tanım yeri, iç içe derinlik, başlangıç anı)
+        "name", p["name"], "kind", p["kind"], "fn", p["fn"], "depth", p["depth"], "started_at", p["started_at"],
+        "fn_dropped", p["fn_dropped"], "arg_key", p["args"]["key"]))
 
 
 # Olay listesinde dönülecek (payload'sız) kolonları döner.
@@ -294,11 +298,39 @@ async def trace_detail(key: str, request: Request, u: User = Depends(perm(P.OBSE
     for k in kids:
         kev = (await s.execute(select(*_meta_cols()).where(AgentTraceEvent.trace_run_id == k.id)
                                .order_by(AgentTraceEvent.sequence))).all()
-        children.append({**_run_out(k), "title": await _title(s, k), "events": [_meta(r) for r in kev]})
-    return {"run": {**_run_out(run), "title": await _title(s, run), **await _agent_info(s, run)},
+        children.append({**_run_out(k), "title": await _title(s, k), "events": [_meta(r) for r in kev],
+                         "related": await _related(s, k.run_id)})
+    return {"run": {**_run_out(run), "title": await _title(s, run), **await _agent_info(s, run),
+                    "related": await _related(s, run.run_id)},
             "events": [_meta(r) for r in evs],
             "children": children, "parent": _run_out(parent) if parent else None, "langsmith_url": url,
             "session": await _session(s, u, run)}
+
+
+# Run'ın diğer gözlem sayfalarındaki kayıtlarını node başına sayar (Guardrails, Agent Memory, Agent Middleware).
+async def _related(s: AsyncSession, run_id: str) -> dict:
+    """Adım listesinde "bu node'da kaç guardrail değerlendirmesi / memory işlemi var" bilgisini verir; kayıtların
+    kendisi kendi sayfalarında kalır (bağlantı run_id ile). Node'u olmayan kayıtlar "" anahtarında toplanır.
+    Sayım hatası trace detayını bozmaz: savepoint geri alınır ve boş döner."""
+    out: dict = {"guardrail": {}, "memory": {}, "middleware": 0}
+    try:
+        async with s.begin_nested():
+            ge = GuardrailEvaluation
+            for node, total, stopped, changed in (await s.execute(
+                    select(ge.node, func.count(),
+                           func.count().filter(ge.decision.in_(("blocked", "approval_required", "terminated"))),
+                           func.count().filter(ge.decision.in_(("redacted", "sanitized"))))
+                    .where(ge.run_id == run_id).group_by(ge.node))).all():
+                out["guardrail"][node or ""] = {"total": total, "stopped": stopped, "changed": changed}
+            for model in (MemoryEvent, MemoryRetrieval):
+                for node, total in (await s.execute(select(model.node, func.count()).where(model.run_id == run_id)
+                                                    .group_by(model.node))).all():
+                    out["memory"][node or ""] = out["memory"].get(node or "", 0) + total
+            out["middleware"] = (await s.execute(select(func.count()).select_from(MiddlewareExecution)
+                                                 .where(MiddlewareExecution.run_id == run_id))).scalar_one()
+    except Exception:  # noqa: BLE001 — yardımcı bilgi; trace detayı yine döner
+        return {"guardrail": {}, "memory": {}, "middleware": 0}
+    return out
 
 
 # Özel agent çalıştırması için agent adını ve node etiket / tür sözlüğünü döner.

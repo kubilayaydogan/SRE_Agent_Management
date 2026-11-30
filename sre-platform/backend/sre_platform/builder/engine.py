@@ -826,6 +826,9 @@ class Runner:
                "sre_route": self.n_sre_route, "sre_recall": self.n_sre_recall, "sre_respond": self.n_sre_respond,
                **{t: self.n_sre_step for t in D.SRE_STATE_TYPES}}
         nodes = {n.id: n for n in self.d.workflow.nodes}
+        # Agent Trace: adım listesinde node'un hangi fonksiyonu çalıştırdığı gösterilir
+        from airlab_agent.agent_trace import register_node_functions
+        register_node_functions(f"agent-{self.spec.agent_key}", {n.id: fns[n.type] for n in nodes.values()})
         for n in nodes.values():
             g.add_node(n.id, self._wrap(n, fns[n.type]))
         start = next(n for n in nodes.values() if n.type == "start")

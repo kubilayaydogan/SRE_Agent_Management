@@ -12,6 +12,7 @@ from typing import Any
 
 from .redact import strip_fields
 from .signals import Window, _agg, last_point, num, split_series
+from .agent_trace import traced
 
 TS_FIELDS = {
     "http": ["n", "t", "mx"], "hikari": ["a", "pe", "mx", "to"], "jvm_gc": ["gc", "gcmax", "ov"], "jvm_heap": ["used"],
@@ -44,6 +45,7 @@ def _qr(results: dict, key: str) -> dict:
 
 
 # MCP query sonuçlarından pencere bazında uygulama, host, container ve DB feature'larını çıkarır.
+@traced()
 def extract(results: dict[str, Any], ws: list[Window], cfg: dict) -> dict[str, dict]:
     """results: signal → QueryResult (veya dict). Dönüş: pencere adı → özellikler."""
     F = {w.name: _empty_window() for w in ws}
@@ -274,6 +276,7 @@ def extract(results: dict[str, Any], ws: list[Window], cfg: dict) -> dict[str, d
 
 # ---------------------------------------------------------------- veri kalitesi
 # Her signal'ın veri kalitesini (OK, EMPTY, STALE gibi) hedef pencereye göre değerlendirir.
+@traced()
 def assess_quality(results: dict[str, Any], target: Window, cfg: dict) -> dict[str, dict]:
     q = cfg["quality"]
     out: dict[str, dict] = {}
@@ -322,5 +325,6 @@ def rolling_median(values: list[float | None]) -> float | None:
 
 
 # Baseline ve inceleme pencerelerini oluşturur.
+@traced()
 def window_list(start: datetime, end: datetime, baseline_minutes: int) -> list[Window]:
     return [Window("baseline", start - timedelta(minutes=baseline_minutes), start), Window("window", start, end)]

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from .agent_trace import traced
 
 
 @dataclass(frozen=True)
@@ -237,6 +238,7 @@ WATCH_SIGNALS = ["http", "spans", "hikari", "hosts", "db_conn", "collector"]
 
 
 # İstenen signal'lar için (ad, DQL) çiftlerini üretir.
+@traced()
 def build_queries(ws: list[Window], cfg: dict, keys: list[str] | None = None) -> list[tuple[str, str]]:
     return [(k, CATALOG[k](ws, cfg)) for k in (keys or list(CATALOG))]
 

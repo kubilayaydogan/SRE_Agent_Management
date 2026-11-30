@@ -18,6 +18,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from .redact import redact_text
 from .tracing import ToolSpan, parent_config
+from .agent_trace import traced as trace_fn
 
 SERVER = "dynatrace"
 DQL_TOOL = "execute-dql"
@@ -253,6 +254,7 @@ class McpGateway:
 
     # ---- sorgu
     # Tek mantıksal MCP çağrısını tek call_id ve tek trace span'i altında çalıştırır.
+    @trace_fn("execute_dql", kind="tool")
     async def _one(self, session, key: str, dql: str) -> QueryResult:
         """Tek MANTIKSAL MCP çağrısı: retry denemeleri aynı `call_id` altında; trace'te tek tool span'i (kimliği
         call_id, platformdaki çağrı kaydının kimliği de aynı)."""
@@ -450,6 +452,7 @@ class McpGateway:
             raise McpUnavailable(msg, kind="integrity")
 
     # Verilen query'leri çalıştırır ve signal adına göre sonuç sözlüğü döner.
+    @trace_fn("mcp.run_many")
     def run_many(self, items: list[tuple[str, str]]) -> dict[str, QueryResult]:
         """Sorguları tek MCP oturumunda (sınırlı eşzamanlılıkla) çalıştırır. MCP yoksa McpUnavailable."""
         if not items:

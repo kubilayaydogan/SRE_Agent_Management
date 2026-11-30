@@ -16,7 +16,7 @@ import { NODE_TR, useAgents } from "@/features/agentbuilder/api";
 import { NODE_GUIDE } from "@/features/agentbuilder/guide";
 import { streamRun } from "@/services/sse";
 import { cn, danismaId, fmtDuration, fmtTime } from "@/lib/utils";
-import type { NodeExec, Snapshot, TraceCapture, TraceChildRun, TraceDetail, TraceEventFull, TraceEventMeta, TraceEventType, TraceSessionRun } from "@/types/api";
+import type { NodeExec, Snapshot, TraceCapture, TraceChildRun, TraceDetail, TraceEventFull, TraceEventMeta, TraceEventType, TraceRelated, TraceSessionRun } from "@/types/api";
 
 // ---------------------------------------------------------------- sözlük
 export const EVENT_TR: Record<TraceEventType, string> = {
@@ -35,10 +35,12 @@ export const EVENT_TR: Record<TraceEventType, string> = {
   parser_output: "Validated Output",
   validation_error: "Validation Error",
   fallback: "Fallback",
+  fn_call: "Fonksiyon çağrısı",
 };
-type Cat = "all" | "node" | "llm" | "pydantic" | "stream" | "errors";
+type Cat = "all" | "node" | "fn" | "llm" | "pydantic" | "stream" | "errors";
 const CATS: Record<Exclude<Cat, "all" | "errors">, TraceEventType[]> = {
   node: ["node_start", "node_end", "state_out", "transition", "routing", "run_start", "run_end", "fallback"],
+  fn: ["fn_call"],
   llm: ["llm_request", "llm_provider_request", "llm_response"],
   pydantic: ["parser_input", "parser_output", "validation_error"],
   stream: ["stream"],
@@ -84,7 +86,9 @@ export const NODE_INFO: Record<string, string> = {
 
 /** Özel agent run'ında node kimliği → tasarımdaki etiket ve tür (adım listesinde kimlik yerine gösterilir). */
 type NodeMeta = Record<string, { label?: string | null; type?: string | null }>;
-const TraceCtx = createContext<{ nodes: NodeMeta; custom: boolean }>({ nodes: {}, custom: false });
+/** run_id → o run'ın Guardrails / Agent Memory / Agent Middleware kayıt sayıları. */
+type RelatedMap = Record<string, TraceRelated | undefined>;
+const TraceCtx = createContext<{ nodes: NodeMeta; custom: boolean; graph?: string | null; related?: RelatedMap }>({ nodes: {}, custom: false });
 /** Adımın görünen adı, alt satırı (kimlik · tür) ve ne yaptığı. Gömülü agent'ta node adı ve sabit açıklama kullanılır. */
 function nodeText(c: { nodes: NodeMeta; custom: boolean }, node: string): { title: string; sub: string | null; info: string | undefined } {
   if (!c.custom) return { title: node, sub: null, info: NODE_INFO[node] };
@@ -166,6 +170,20 @@ export function rootErrors(flow: FlowEvent[]): FlowEvent[] {
   return rest.length ? rest : out;
 }
 
+/** Node'un (ya da koşullu kenarın) çalıştırdığı Python fonksiyonu; kayıt sırasında graph tanımından alınır. */
+export interface NodeFn {
+  name: string;
+  qualname?: string | null;
+  module?: string | null;
+  file?: string | null;
+  line?: number | null;
+  is_async?: boolean;
+}
+const asFn = (v: unknown): NodeFn | null => (v && typeof v === "object" && typeof (v as NodeFn).name === "string" ? (v as NodeFn) : null);
+/** `collect()` ve `airlab_agent/graph.py:212` biçiminde gösterim. */
+export const fnCall = (f: NodeFn) => `${f.name}()`;
+export const fnWhere = (f: NodeFn) => (f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : (f.module ?? ""));
+
 /** Bir node run'ı = akıştaki bir adım. */
 export interface Step {
   exec: string;
@@ -183,8 +201,48 @@ export interface Step {
   subRun?: TraceChildRun;
   /** LLM çağrısı başına token (call_id → girdi / çıktı). */
   tok: Record<string, { input: number; output: number }>;
+  /** Node'un çalıştırdığı fonksiyon (eski kayıtlarda yoktur). */
+  fn?: NodeFn | null;
+  /** Node'un içinde çağrılan, `@traced` ile işaretli fonksiyonlar ve dış çağrılar. */
+  calls: FlowEvent[];
+  /** LLM çağrısı başına süre ve sonuç (call_id → yanıt olayı). */
+  done: Record<string, { duration_ms: number | null; error: boolean }>;
+  /** Adımdan sonraki node'u seçen koşullu kenar kararı. */
+  route?: { fn: string; to: string; event_id: string; ref: NodeFn | null };
   /** Bu adımdaki routing kararıyla atlanan node'lar. */
   skipped?: { nodes: string[]; fn: string; to: string; reason?: string };
+}
+
+/** Bir adımdaki fonksiyon çağrıları, gösterim için gruplanmış. */
+export interface CallGroup {
+  name: string;
+  kind: string;
+  depth: number;
+  items: FlowEvent[];
+  /** Gruptaki en uzun çağrı (paralel çağrılarda toplam yanıltıcı olur). */
+  maxMs: number | null;
+  errors: number;
+}
+
+/** Çağrıları başlangıç anına göre sıralar (olay bitişte yazılır; iç çağrı dıştakinden önce biter) ve art arda gelen
+    aynı çağrıları (ör. tek adımdaki 14 DQL) tek grupta toplar. */
+export function groupCalls(calls: FlowEvent[]): CallGroup[] {
+  const at = (e: FlowEvent) => String(e.summary?.started_at ?? "");
+  const depth = (e: FlowEvent) => num(e.summary?.depth) || 1;
+  const sorted = [...calls].sort((a, b) => at(a).localeCompare(at(b)) || depth(a) - depth(b) || a.idx - b.idx);
+  const out: CallGroup[] = [];
+  for (const e of sorted) {
+    const name = String(e.summary?.name ?? "fonksiyon");
+    const g = out.at(-1);
+    if (g && g.name === name && g.depth === depth(e)) g.items.push(e);
+    else out.push({ name, kind: String(e.summary?.kind ?? "fn"), depth: depth(e), items: [e], maxMs: null, errors: 0 });
+  }
+  for (const g of out) {
+    const ms = g.items.map((e) => e.duration_ms).filter((v): v is number => v !== null);
+    g.maxMs = ms.length ? Math.max(...ms) : null;
+    g.errors = g.items.filter((e) => e.status === "error").length;
+  }
+  return out;
 }
 
 /** Olay akışından adım listesini çıkarır; alt run'ın adımları, içinde çalıştığı adımın `sub` alanına girer. */
@@ -197,7 +255,7 @@ export function buildSteps(flow: FlowEvent[], children: TraceChildRun[] = [], ru
     const k = `${e.runKey}|${e.node_exec_id}`;
     let st = by.get(k);
     if (!st) {
-      st = { exec: e.node_exec_id, node: e.node, runKey: e.runKey, depth: e.depth, first: e, status: running ? "running" : "unknown", duration_ms: null, llm: [], errors: 0, fallback: false, attempt: e.attempt, sub: [], tok: {} };
+      st = { exec: e.node_exec_id, node: e.node, runKey: e.runKey, depth: e.depth, first: e, status: running ? "running" : "unknown", duration_ms: null, llm: [], errors: 0, fallback: false, attempt: e.attempt, sub: [], tok: {}, done: {}, calls: [] };
       by.set(k, st);
       const host = e.depth > 0 && e.parentExec ? [...by.values()].find((s) => s.depth === 0 && s.exec === e.parentExec) : undefined;
       if (host) {
@@ -205,19 +263,25 @@ export function buildSteps(flow: FlowEvent[], children: TraceChildRun[] = [], ru
         host.subRun ??= children.find((c) => c.run_id === e.runKey);
       } else top.push(st);
     }
-    if (e.event_type === "node_start") st.first = e;
+    if (e.event_type === "node_start") {
+      st.first = e;
+      st.fn = asFn(e.summary?.node_function);
+    }
     if (e.event_type === "node_end") {
       st.status = e.status === "error" ? "error" : "ok";
       st.duration_ms = e.duration_ms;
       if (st.skipped && typeof e.summary?.skip_reason === "string") st.skipped.reason = e.summary.skip_reason;
     }
     if (e.event_type === "llm_request") st.llm.push(e);
+    if (e.event_type === "fn_call") st.calls.push(e);
+    if (e.event_type === "llm_response" && e.call_id) st.done[e.call_id] = { duration_ms: e.duration_ms, error: e.status === "error" };
     if (e.event_type === "llm_response" && e.call_id && (e.summary?.input_tokens != null || e.summary?.output_tokens != null))
       st.tok[e.call_id] = { input: num(e.summary.input_tokens), output: num(e.summary.output_tokens) };
     if (e.event_type === "routing") {
       const fn = String(e.summary?.function ?? "");
       const res = e.summary?.result;
       const to = String(Array.isArray(res) ? (res[0] ?? "") : (res ?? ""));
+      st.route = { fn, to, event_id: e.event_id, ref: asFn(e.summary?.function_ref) };
       const chain = ROUTE_CHAIN[fn];
       const nodes = chain ? chain.slice(0, Math.max(0, chain.indexOf(to))).filter((x) => x !== st!.node) : [];
       if (nodes.length) st.skipped = { nodes, fn, to };
@@ -455,7 +519,8 @@ function TraceDetailView({ traceKey }: { traceKey: string }) {
     const next = all[Math.max(0, Math.min(all.length - 1, i < 0 ? 0 : i + (e.key === "ArrowDown" ? 1 : -1)))];
     select(next.first.event_id);
   };
-  const ctx = { nodes: run.nodes ?? {}, custom: run.kind === "custom_agent" };
+  const related: RelatedMap = { [run.run_id]: run.related, ...Object.fromEntries(data.children.map((c) => [c.run_id, c.related])) };
+  const ctx = { nodes: run.nodes ?? {}, custom: run.kind === "custom_agent", graph: run.graph, related };
   return (
     <TraceCtx.Provider value={ctx}>
     <Page wide>
@@ -563,6 +628,7 @@ function RunHeader({ d, liveState, steps, flow }: { d: TraceDetail; liveState: s
   const llm = all.reduce((n, s) => n + s.llm.length, 0);
   const errors = rootErrors(flow).length;
   const tok = tokenTotals(flow);
+  const mw = (r.related?.middleware ?? 0) + d.children.reduce((n, c) => n + (c.related?.middleware ?? 0), 0);
   return (
     <Card className="p-3">
       {r.title && (
@@ -605,6 +671,13 @@ function RunHeader({ d, liveState, steps, flow }: { d: TraceDetail; liveState: s
           </Meta>
         )}
         <Meta k="Token (girdi / çıktı)">{tok.calls ? `${fmtTok(tok.input)} / ${fmtTok(tok.output)}` : "—"}</Meta>
+        {mw > 0 && (
+          <Meta k="Middleware kaydı">
+            <Link to={`/agent-middleware?run_id=${encodeURIComponent(r.run_id)}`} className="text-accent-text hover:underline">
+              {mw}
+            </Link>
+          </Meta>
+        )}
       </dl>
       <details className="mt-2 border-t border-line pt-2 text-xs">
         <summary className="cursor-pointer text-muted">Teknik kimlikler</summary>
@@ -691,30 +764,76 @@ function StepRow({ s, n, total, selected, onSelect }: { s: Step; n: string; tota
         </span>
         <span className="block pl-8">
           {t.info && <span className="line-clamp-2 block text-2xs text-muted">{t.info}</span>}
+          {s.fn && (
+            <span className="block truncate font-mono text-2xs text-muted" title={`Bu node'un çalıştırdığı fonksiyon: ${s.fn.qualname ?? s.fn.name}${s.fn.is_async ? " (async)" : ""}`}>
+              <span className="text-ink-2">{fnCall(s.fn)}</span>
+              {fnWhere(s.fn) && <span className="ml-1.5">{fnWhere(s.fn)}</span>}
+            </span>
+          )}
           <DurationBar ms={s.duration_ms} total={total} />
         </span>
       </button>
+      {s.calls.length > 0 && <CallRows calls={s.calls} onSelect={onSelect} />}
+      <RelatedRow rel={tc.related?.[s.runKey]} node={s.node} runKey={s.runKey} />
       {(s.llm.length > 0 || s.errors > 0 || s.fallback) && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pb-1 pl-11 text-2xs">
-          {s.llm.map((c) => (
-            <button key={c.event_id} type="button" className="text-accent-text hover:underline" onClick={() => onSelect(c.event_id)}>
-              LLM: {String(c.summary?.task ?? "çağrı")}
-              {c.attempt && c.attempt > 1 ? ` #${c.attempt}` : ""}
-              {c.call_id && s.tok[c.call_id] && (
-                <span className="ml-1 text-muted tabular-nums" title="girdi / çıktı token">
-                  {fmtTok(s.tok[c.call_id].input)} / {fmtTok(s.tok[c.call_id].output)} token
+        <div className="pb-1 pl-11 text-2xs">
+          {s.llm.map((c) => {
+            const tok = c.call_id ? s.tok[c.call_id] : undefined;
+            const done = c.call_id ? s.done[c.call_id] : undefined;
+            const model = typeof c.summary?.model === "string" ? c.summary.model : null;
+            return (
+              <button
+                key={c.event_id}
+                type="button"
+                className="flex w-full items-baseline gap-x-2 pr-3 text-left hover:underline"
+                onClick={() => onSelect(c.event_id)}
+              >
+                <span className={cn("shrink-0", done?.error ? "text-st-critical-ink" : "text-accent-text")}>
+                  LLM: {String(c.summary?.task ?? "çağrı")}
+                  {c.attempt && c.attempt > 1 ? ` #${c.attempt}` : ""}
                 </span>
-              )}
-            </button>
-          ))}
-          {s.fallback && <span className="text-st-warning-ink">fallback</span>}
-          {s.errors > 0 && <span className="text-st-critical-ink">{s.errors} hata</span>}
+                {model && <span className="truncate font-mono text-muted" title="model">{model}</span>}
+                {tok && (
+                  <span className="shrink-0 text-muted tabular-nums" title="girdi / çıktı token">
+                    {fmtTok(tok.input)} / {fmtTok(tok.output)} token
+                  </span>
+                )}
+                <span className="ml-auto shrink-0 text-muted tabular-nums">{done ? (done.error ? "hata" : fmtDuration(done.duration_ms)) : "yanıt bekleniyor"}</span>
+              </button>
+            );
+          })}
+          {(s.fallback || s.errors > 0) && (
+            <div className="flex gap-x-2">
+              {s.fallback && <span className="text-st-warning-ink">fallback</span>}
+              {s.errors > 0 && <span className="text-st-critical-ink">{s.errors} hata</span>}
+            </div>
+          )}
         </div>
+      )}
+      {s.route && (
+        <button
+          type="button"
+          aria-label={`Routing kararı: ${s.route.fn} → ${s.route.to}`}
+          title={s.route.ref ? `Kararı veren fonksiyon: ${fnWhere(s.route.ref)}` : "Sonraki node'u seçen koşullu kenar"}
+          className="flex w-full items-baseline gap-1.5 pr-3 pb-1 pl-11 text-left text-2xs text-muted hover:underline"
+          onClick={() => onSelect(s.route!.event_id)}
+        >
+          <ArrowRight className="size-3 shrink-0 self-center" />
+          <span>karar:</span>
+          <span className="font-mono text-ink-2">{s.route.fn}()</span>
+          <span>→</span>
+          <span className="font-mono text-ink-2">{s.route.to || "END"}</span>
+        </button>
       )}
       {s.sub.length > 0 && (
         <div className="mb-1 ml-8 border-l-2 border-line-strong">
-          <div className="flex items-baseline gap-2 px-3 py-1 text-2xs text-muted">
+          <div className="flex flex-wrap items-baseline gap-x-2 px-3 py-1 text-2xs text-muted" role="note" aria-label="graph geçişi">
             <span className="font-medium text-ink-2">{s.subRun ? KIND_TR[s.subRun.kind] : "Alt akış"}</span>
+            {s.subRun?.graph && (
+              <span title={`${t.title} adımı bu graph'ı çalıştırır; bitince ${tc.graph ?? "üst graph"} kaldığı yerden sürer`}>
+                graph geçişi <span className="font-mono text-ink-2">{tc.graph ?? "üst graph"}</span> → <span className="font-mono text-ink-2">{s.subRun.graph}</span>
+              </span>
+            )}
             {s.subRun && <StatusDot status={s.subRun.status} />}
             {s.subRun && <span className="ml-auto tabular-nums">{fmtDuration(s.subRun.duration_ms)}</span>}
           </div>
@@ -723,6 +842,13 @@ function StepRow({ s, n, total, selected, onSelect }: { s: Step; n: string; tota
               <StepRow key={x.exec} s={x} n={`${n}.${i + 1}`} total={total} selected={selected} onSelect={onSelect} />
             ))}
           </ol>
+          {s.subRun?.graph && s.subRun.status !== "running" && (
+            <div className="flex items-center gap-1.5 px-3 py-1 text-2xs text-muted">
+              <CornerDownRight className="size-3 shrink-0 -scale-y-100" />
+              dönüş → <span className="font-mono text-ink-2">{tc.graph ?? "üst graph"}</span>
+              <span>· {t.title} adımı sürer</span>
+            </div>
+          )}
         </div>
       )}
       {s.skipped && (
@@ -737,6 +863,75 @@ function StepRow({ s, n, total, selected, onSelect }: { s: Step; n: string; tota
         </div>
       )}
     </li>
+  );
+}
+
+/** Bu node'da üretilen guardrail değerlendirmeleri ve memory işlemleri; kayıtlar kendi sayfalarında açılır. */
+function RelatedRow({ rel, node, runKey }: { rel: TraceRelated | undefined; node: string; runKey: string }) {
+  const g = rel?.guardrail?.[node];
+  const m = rel?.memory?.[node] ?? 0;
+  if (!g?.total && !m) return null;
+  return (
+    <div className="flex flex-wrap gap-x-3 pb-1 pl-11 text-2xs text-muted" role="note" aria-label={`${node} ilgili kayıtlar`}>
+      {g && g.total > 0 && (
+        <Link to={`/guardrails?tab=logs&run_id=${encodeURIComponent(runKey)}`} className="hover:underline" title="Bu run'ın guardrail değerlendirmeleri (Guardrails › Kayıtlar)">
+          guardrail: {g.total} değerlendirme
+          {g.stopped > 0 && <span className="ml-1 text-st-critical-ink">{g.stopped} durdurma</span>}
+          {g.changed > 0 && <span className="ml-1 text-st-warning-ink">{g.changed} maskeleme</span>}
+        </Link>
+      )}
+      {m > 0 && (
+        <Link to="/agent-memory" className="hover:underline" title="Bu node'daki memory okuma / yazma işlemleri (Agent Memory)">
+          memory: {m} işlem
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/** Adımın içinde çağrılan fonksiyonlar. Tek çağrı tıklanınca olayı açar; gruplanmış çağrılar (×N) açılıp kapanır. */
+function CallRows({ calls, onSelect }: { calls: FlowEvent[]; onSelect: (id: string) => void }) {
+  const groups = useMemo(() => groupCalls(calls), [calls]);
+  const [open, setOpen] = useState<number | null>(null);
+  return (
+    <ul className="pb-1 pl-11 text-2xs" aria-label="fonksiyon çağrıları">
+      {groups.map((g, i) => {
+        const many = g.items.length > 1;
+        const fn = asFn(g.items[0].summary?.fn);
+        return (
+          <li key={i} style={{ paddingLeft: `${(g.depth - 1) * 0.75}rem` }}>
+            <button
+              type="button"
+              aria-expanded={many ? open === i : undefined}
+              title={fn ? fnWhere(fn) : undefined}
+              className="flex w-full items-baseline gap-x-2 pr-3 text-left hover:underline"
+              onClick={() => (many ? setOpen(open === i ? null : i) : onSelect(g.items[0].event_id))}
+            >
+              <span className="shrink-0 text-muted">{g.kind === "tool" ? "MCP" : "fn"}</span>
+              <span className={cn("truncate font-mono", g.errors ? "text-st-critical-ink" : "text-ink-2")}>{g.name}()</span>
+              {many && <span className="shrink-0 text-muted tabular-nums">×{g.items.length}</span>}
+              {g.errors > 0 && <span className="shrink-0 text-st-critical-ink">{many ? `${g.errors} hata` : "hata"}</span>}
+              <span className="ml-auto shrink-0 text-muted tabular-nums" title={many ? "en uzun çağrı" : undefined}>
+                {many ? "en uzun " : ""}
+                {fmtDuration(g.maxMs)}
+              </span>
+            </button>
+            {many && open === i && (
+              <ul className="mb-0.5 border-l border-line pl-2">
+                {g.items.map((e) => (
+                  <li key={e.event_id}>
+                    <button type="button" className="flex w-full items-baseline gap-x-2 pr-3 text-left hover:underline" onClick={() => onSelect(e.event_id)}>
+                      <span className={cn("truncate font-mono", e.status === "error" ? "text-st-critical-ink" : "text-ink-2")}>{String(e.summary?.arg_key ?? g.name)}</span>
+                      <span className="ml-auto shrink-0 text-muted tabular-nums">{e.status === "error" ? "hata" : fmtDuration(e.duration_ms)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -832,6 +1027,8 @@ function summaryText(e: TraceEventMeta): string {
       return s.combined ? `birleşik: ${j(s.nodes)}` : j(s.nodes);
     case "fallback":
       return `${s.from ?? ""} → ${s.to ?? ""}`;
+    case "fn_call":
+      return [`${s.name ?? "fonksiyon"}()`, s.kind === "tool" ? "MCP" : "", s.arg_key, s.node_error].filter(Boolean).join(" · ");
     case "node_end":
       return s.node_error ? String(s.node_error) : "";
     default:
@@ -865,6 +1062,7 @@ function Timeline({ events, cat, onCat, selected, onSelect }: { events: FlowEven
           options={[
             { value: "all", label: "Tümü" },
             { value: "node", label: "Node" },
+            { value: "fn", label: "Fonksiyon" },
             { value: "llm", label: "LLM" },
             { value: "pydantic", label: "Pydantic" },
             { value: "stream", label: "Stream" },
@@ -1000,6 +1198,7 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
     if (e) onSelect(e.event_id);
   };
   const stream = events.filter((e) => e.node_exec_id === exec && e.event_type === "stream");
+  const nodeFn = asFn(execStart(exec)?.summary?.node_function);
   const calls = [...new Map(events.filter((e) => e.node_exec_id === exec && e.event_type === "llm_request").map((e) => [e.call_id, e])).values()];
   const tabs = [
     { value: "ba", label: "Before / After" },
@@ -1014,6 +1213,15 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
         {tc.custom && nodeText(tc, n.node).title !== n.node && <span className="ml-2 font-normal text-ink-2">{nodeText(tc, n.node).title}</span>}
         {n.status === "error" && <span className="ml-2 text-st-critical-ink">hata</span>}
       </PanelTitle>
+      {nodeFn && (
+        <div className="mb-2 flex flex-wrap items-baseline gap-x-2 text-xs">
+          <span className="text-muted">Fonksiyon:</span>
+          <span className="font-mono text-ink">{fnCall(nodeFn)}</span>
+          {fnWhere(nodeFn) && <span className="font-mono text-ink-2">{fnWhere(nodeFn)}</span>}
+          {nodeFn.qualname && nodeFn.qualname !== nodeFn.name && <span className="font-mono text-2xs text-muted">{nodeFn.qualname}</span>}
+          {nodeFn.is_async && <span className="text-2xs text-muted">async</span>}
+        </div>
+      )}
       <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-ink-2">
         <span className="text-muted">Geçiş:</span>
         {n.transition_in ? (

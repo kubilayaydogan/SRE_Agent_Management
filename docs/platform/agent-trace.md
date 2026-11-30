@@ -27,6 +27,7 @@ sürdürülen tur `-a<n>` ekiyle yeni girişim). Sohbet turunda başlayan analiz
 | State Out (After) | `debug` `checkpoint.payload.values` | Graph adımı sonu, reducer'lar uygulanmış. Paralel adımda **"Bu adımın birleşik state'i"** |
 | Geçiş | `checkpoint.payload.next` | Gözlemlenen sonraki node'lar |
 | Routing kararı | Koşullu kenar fonksiyonunun callback çıktısı (`needs_extra`, `after_route`) | Node run'ının çocuğu, `seq:step` etiketli zincir |
+| Node fonksiyonu | Graph kurulurken `register_node_functions` ile kaydedilen tanım | `node_start.node_function` = ad, qualname, modül, dosya (modül adından; mutlak yol yok), satır. Sarmalayıcılar açılır. Koşullu kenar için `routing.function_ref` |
 | Stream olayları | `updates` + `debug` chunk'ları (mode, namespace, tür) | Payload tekrar edilmez; `data_ref` hangi kayda karşılık geldiğini söyler |
 | LLM Request (Framework payload) | `on_chat_model_start`: roller + mesajlar, invocation params, structured output şeması | |
 | Provider Request (Provider payload) | `TracedChatAnthropic._get_request_payload` dönüşü | API anahtarı client'tadır, payload'da yoktur |
@@ -36,6 +37,8 @@ sürdürülen tur `-a<n>` ekiyle yeni girişim). Sohbet turunda başlayan analiz
 | Parser Input / Validated Output | `PydanticOutputParser` runnable'ının callback girdi/çıktısı | `with_structured_output(..., method="json_schema")` |
 | Validation Error | Parser hatasının exception zincirindeki `pydantic.ValidationError.errors()` | Alan yolu (`loc`) korunur; sonraki retry/fallback bağlantısı |
 | Fallback | Açık işaret (`agent_trace.mark`) | Sohbet yönlendirmesi LLM'den kural tabanlıya düştüğünde |
+| Fonksiyon çağrısı (`fn_call`) | `@traced` dekoratörü (`airlab_agent.agent_trace.traced`) | Çağrı bitince tek olay: ad, tanım yeri, süre, sonuç, iç içe derinlik, başlangıç anı, girdi / çıktı **özeti**. `kind="tool"`: MCP `execute_dql` |
+| İlgili kayıt sayıları | `GET /api/agent-traces/{run_id}` yanıtında `run.related` ve `children[].related` | Guardrail değerlendirmesi ve memory işlemi node başına, middleware kaydı run başına sayılır |
 
 ## 3. Kaydedilemeyen / gözlemlenemeyen veri
 
@@ -126,3 +129,39 @@ Aynı sohbette (conversation) sorulan her soru ayrı bir trace run'ıdır (`chat
 - **Filtre ve arama:** Tür, durum, tetikleyici ya da metin filtresi verildiğinde liste gruplanmaz; filtre tek tek turlara uygulanır (ör. ikinci turun sorusu aranabilir). Satırdaki `N tur` etiketi yine görünür ve detayda şerit aynıdır.
 
 API: `GET /api/agent-traces` yanıtında `session_count`, `session_last_at` ve `grouped` alanları; `group=false` gruplamayı kapatır. `GET /api/agent-traces/{key}` yanıtında `session` (aynı sohbetteki üst düzey çalıştırmalar, başlangıç sırasıyla). Oturum anahtarı `conversation_id`, yoksa `investigation_id`'dir; görünürlük kuralı aynıdır (sohbet turunu yalnız sahibi ve admin görür).
+
+## 11. Adım satırında fonksiyon, LLM ve karar (2026-11-30)
+
+Adım listesindeki her satır, node'un altında şunları gösterir:
+
+- **Fonksiyon:** node'un çalıştırdığı Python fonksiyonu ve yeri (ör. `collect()` `airlab_agent/graph.py:212`). Aynı bilgi node detay panelinin başında da vardır. Analiz graph'ında guardrail sarmalayıcısı değil asıl node fonksiyonu, özel agent'ta node türünün işleyicisi (`AgentEngine.n_llm` gibi) gösterilir.
+- **LLM çağrıları:** her çağrı ayrı satırdır: görev adı, model, girdi / çıktı token ve süre. Yanıtı henüz gelmeyen çağrıda "yanıt bekleniyor", hata ile biten çağrıda "hata" yazar.
+- **Karar:** adımdan sonraki node'u bir koşullu kenar seçtiyse `karar: needs_extra() → explain` satırı görünür; tıklanınca routing olayı açılır. Atlanan node notu eskisi gibi ayrıca gösterilir.
+
+Fonksiyon bilgisi kayıt sırasında yazılır; bu değişiklikten önceki run'larda satır görünmez. Yeni graph eklendiğinde `register_node_functions(<kaydedicinin graph adı>, {node: fonksiyon}, {karar_adı: fonksiyon})` çağrılmalıdır; çağrılmazsa yalnız fonksiyon satırı eksik kalır. Şema değişmedi (bilgi olay payload'ındadır).
+
+## 12. Graph geçişi, node içi fonksiyonlar ve ilgili kayıtlar (2026-11-30)
+
+**Graph geçişi.** Danışma turunun başlattığı analiz, `investigate` adımının içinde gösterilir. Bloğun başlığında hangi graph'tan hangisine geçildiği (`graph geçişi chat-turn → airlab-sre-analysis`), sonunda dönüş satırı (`dönüş → chat-turn`) yazar. Graph adı run kaydındaki `graph` alanıdır.
+
+**Node içi fonksiyon çağrıları.** `@traced` ile işaretlenen fonksiyonlar, çağrıldıkları node'un altında listelenir:
+
+| Node | İşaretli fonksiyonlar |
+|---|---|
+| plan | `window_list` |
+| collect, extra_evidence | `build_queries`, `mcp.run_many`, her DQL için `execute_dql` (MCP) |
+| analyze | `extract`, `assess_quality`, `score_all`, `detect`, `alternatives` |
+| explain | `deterministic_explanation` (LLM çağrısı ayrı satırdadır) |
+| finalize | `report.build`, `report.save` |
+| route, investigate, recall, respond (danışma) | `heuristic_route`, `resolve_window`, `memory.recall`, `suggestions_for` |
+
+- Satırlar başlangıç anına göre sıralanır; iç çağrılar girintilidir. Art arda gelen aynı çağrılar tek satırda toplanır (`execute_dql() ×14`, yanında en uzun çağrının süresi); satır açılınca çağrılar signal adıyla listelenir.
+- Olayda girdi ve çıktının **özeti** vardır, içeriği yoktur: skaler değer aynen, koleksiyonda tür ve uzunluk (dict'te ilk 20 anahtar), nesnede yalnız tür adı. İçerik gerekiyorsa node'un State In / Node Update kaydına bakılır. Özet de diğer olaylar gibi maskelenir (hassas parametre adları `***`, `dql` şablona çevrilir).
+- Run başına en fazla 400 `fn_call` olayı yazılır; fazlası `run_end.fn_dropped` alanında sayılır.
+- Kaydedici yokken (`SRE_AGENT_TRACE=0`, testler, CLI dışı kullanım) dekoratör fonksiyonu aynen çağırır.
+- Yeni bir fonksiyonu görünür yapmak için tanımına `@traced()` eklemek yeterlidir (dış sisteme giden çağrıda `@traced("ad", kind="tool")`). Dekoratör yalnız etkin kaydedicinin bağlamında çalışır; ayrı bir thread'e taşınan iş, bağlam kopyalanmadıysa görünmez.
+- "Tüm olaylar" görünümünde **Fonksiyon** filtresi yalnız bu olayları gösterir.
+
+**İlgili kayıtlar.** Adım satırında o node'daki guardrail değerlendirmesi (durdurma ve maskeleme sayısıyla) ve memory işlemi sayısı görünür; bağlantılar Guardrails › Kayıtlar (`?tab=logs&run_id=`) ve Agent Memory sayfalarını açar. Middleware kayıtlarında node bilgisi olmadığı için sayı başlık kartında run düzeyindedir (`/agent-middleware?run_id=`). MCP çağrıları `execute_dql` satırlarıdır; ham kayıt MCP Çağrıları sayfasındadır.
+
+Şema değişmedi: `fn_call` yeni bir `event_type` değeridir, sayılar mevcut tablolardan okunur. Bu değişiklikten önceki run'larda fonksiyon satırları yoktur.

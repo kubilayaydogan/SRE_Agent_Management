@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from .scoring import latency_ratio
+from .agent_trace import traced
 
 
 # None olabilen sözlükten anahtarı güvenli biçimde okur.
@@ -448,6 +449,7 @@ def idle_in_transaction(cur: dict, base: dict, cfg: dict, imp: dict, mechs: list
 
 
 # Tüm mechanism kurallarını çalıştırır; kaynak ve etkilenen uygulama attribution'ını üretir.
+@traced()
 def detect(cur: dict, base: dict, cfg: dict, evidence_ids: dict[str, str | None]) -> dict[str, Any]:
     m = cfg["mechanisms"]
     imp = impacted_apps(cur, base, cfg)
@@ -724,6 +726,7 @@ def detect(cur: dict, base: dict, cfg: dict, evidence_ids: dict[str, str | None]
 
 
 # Rapor için alternatif açıklamaları ve dikkat notlarını deterministik olarak üretir.
+@traced()
 def alternatives(attr: dict, quality: dict) -> list[str]:
     """Rapor için alternatif açıklamalar ve dikkat notları (deterministik)."""
     ids = {m["id"] for m in attr["mechanisms"]}

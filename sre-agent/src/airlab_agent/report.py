@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .redact import redact
+from .agent_trace import traced
 
 
 
@@ -85,6 +86,7 @@ def human_review(attr: dict, quality: dict, scores: dict) -> list[str]:
 
 
 # Graph state'inden maskelenmiş nihai rapor sözlüğünü oluşturur.
+@traced("report.build")
 def build(state: dict) -> dict:
     attr = state.get("attribution") or {"mechanisms": [], "impacted": {}, "unexplained_impacted": []}
     scores = state.get("scores") or {"apps": {}, "overall": {"score": None, "band": None, "coverage": 0.0}}
@@ -239,6 +241,7 @@ def _join(items: list[str]) -> str:
 
 
 # LLM olmadan, rapordaki ölçümlerden kural tabanlı Türkçe açıklama üretir.
+@traced()
 def deterministic_explanation(r: dict) -> str:
     """Claude yokken kural tabanlı, paragraf düzeninde Türkçe rapor. Yalnız rapordaki ölçülmüş değerleri kullanır."""
     o, c = r["risk"]["overall"], r["causality"]
@@ -316,6 +319,7 @@ def deterministic_explanation(r: dict) -> str:
 
 
 # Raporu JSON ve Markdown dosyası olarak kaydeder.
+@traced("report.save")
 def save(r: dict, reports_dir: Path) -> tuple[Path, Path]:
     reports_dir.mkdir(parents=True, exist_ok=True)
     j, m = reports_dir / f"{r['id']}.json", reports_dir / f"{r['id']}.md"

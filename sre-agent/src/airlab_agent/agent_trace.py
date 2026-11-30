@@ -22,6 +22,8 @@ uygulanmaz; payload kırpılmaz. Maskeleme kalıcı depoya, canlı yayına ve lo
 from __future__ import annotations
 
 import contextvars
+import functools
+import inspect
 import json
 import logging
 import re
@@ -42,6 +44,7 @@ MAX_STR = 20_000                  # tek string
 MAX_ITEMS = 200                   # liste / dict öğe sayısı
 MAX_DEPTH = 14
 MAX_CHUNKS = 400                  # streaming chunk kaydı
+MAX_FN_CALLS = 400                # run başına `fn_call` olayı; fazlası sayılır, yazılmaz
 PREVIEW_CHARS = 16_000
 
 _SENSITIVE_KEY = re.compile(r"(?i)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key|"
@@ -52,6 +55,49 @@ _DQL_KEYS = {"dql", "dqlQueryString"}
 ACTIVE: contextvars.ContextVar["TraceRecorder | None"] = contextvars.ContextVar("airlab_agent_trace", default=None)
 # Adaptör sınırındaki LLM çağrısı (kaydedici, LangChain run id)
 _CALL: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("airlab_agent_trace_call", default=None)
+# İç içe `@traced` çağrılarının derinliği (1 = node'un doğrudan çağırdığı fonksiyon)
+_FN_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar("airlab_agent_trace_fn_depth", default=0)
+
+
+# ------------------------------------------------------------------ node → fonksiyon
+# graph anahtarı (kaydedicinin `graph` değeri) → {"nodes": {node: fonksiyon bilgisi}, "routers": {ad: fonksiyon bilgisi}}
+_NODE_FUNCS: dict[str, dict[str, dict]] = {}
+
+
+# Fonksiyonun adını, modülünü, paket köküne göreli dosyasını ve satırını döner; sarmalayıcıları açar.
+def describe_function(fn: Any) -> dict | None:
+    """Node ya da koşullu kenar fonksiyonunun kimliği. `functools.wraps` / `partial` sarmalayıcıları açılır
+    (ör. guardrail sarmalayıcısı yerine asıl node fonksiyonu). Dosya yolu modül adından türetilir (mutlak yol yazılmaz)."""
+    try:
+        for _ in range(8):
+            if isinstance(fn, functools.partial):
+                fn = fn.func
+            elif getattr(fn, "__wrapped__", None) is not None:
+                fn = fn.__wrapped__
+            else:
+                break
+        if not callable(fn):
+            return None
+        name = getattr(fn, "__name__", None) or type(fn).__name__
+        mod = getattr(fn, "__module__", None) or ""
+        code = getattr(fn, "__code__", None)
+        return {"name": name, "qualname": getattr(fn, "__qualname__", None) or name, "module": mod or None,
+                "file": (mod.replace(".", "/") + ".py") if mod else None,
+                "line": getattr(code, "co_firstlineno", None), "is_async": inspect.iscoroutinefunction(fn)}
+    except Exception:  # noqa: BLE001 — tanım bilgisi yalnız gözlem içindir
+        return None
+
+
+# Bir graph'ın node ve koşullu kenar fonksiyonlarını Agent Trace için kaydeder.
+def register_node_functions(graph: str, nodes: dict[str, Any], routers: dict[str, Any] | None = None) -> None:
+    """Graph kurulurken çağrılır. Kaydedici, `node_start` olayına node'un fonksiyonunu (`node_function`), `routing`
+    olayına kararı veren fonksiyonu (`function_ref`) ekler. Hata graph kurulumunu durdurmaz."""
+    try:
+        _NODE_FUNCS[graph] = {
+            "nodes": {k: d for k, d in ((k, describe_function(f)) for k, f in (nodes or {}).items()) if d},
+            "routers": {k: d for k, d in ((k, describe_function(f)) for k, f in (routers or {}).items()) if d}}
+    except Exception as e:  # noqa: BLE001
+        log.warning("agent trace: node fonksiyonları kaydedilemedi graph=%s hata=%s", graph, type(e).__name__)
 
 
 # ------------------------------------------------------------------ maskeleme ve boyut
@@ -220,6 +266,8 @@ class TraceRecorder:
         self._runs: dict[str, dict] = {}              # LangChain run id → {parent, name, kind, exec, t0, ...}
         self._llm_by_exec: dict[tuple, int] = {}
         self._last_llm: dict[str, str] = {}           # exec → son LLM çağrısı (parser eşlemesi)
+        self.fn_calls = 0                             # yazılan `fn_call` olayı
+        self.fn_dropped = 0                           # MAX_FN_CALLS aşıldığı için yazılmayan çağrı
         self.callback = AgentTraceCallback(self)
 
     # -------------------------------------------------- olay
@@ -287,7 +335,8 @@ class TraceRecorder:
                 self._step_tasks.setdefault(step, []).append(tid)
             self.emit("stream", {"mode": "debug", "namespace": ns, "type": "task", "step": step,
                                  "data_ref": "State In"}, node=node, node_exec_id=tid, step=step, attempt=att)
-            self.emit("node_start", {"state_in": p.get("input"), "triggers": list(p.get("triggers") or [])},
+            self.emit("node_start", {"state_in": p.get("input"), "triggers": list(p.get("triggers") or []),
+                                     "node_function": self.function_of(node)},
                       node=node, node_exec_id=tid, step=step, attempt=att, status="running")
         elif typ == "task_result":
             tid, node = p.get("id"), p.get("name")
@@ -318,6 +367,10 @@ class TraceRecorder:
                                          "routing": {k: v for k, v in routes.items() if v} or None,
                                          "observed_by": "checkpoint.next"}, step=step)
 
+    # Bu graph'ta kayıtlı node (ya da koşullu kenar) fonksiyonunun bilgisini döner.
+    def function_of(self, name: str | None, kind: str = "nodes") -> dict | None:
+        return ((_NODE_FUNCS.get(self.graph or "") or {}).get(kind) or {}).get(name or "")
+
     # Verilen node'un en son yürütme kimliğini döner.
     def _latest_exec(self, node: str) -> str | None:
         for tid in reversed(list(self._execs)):
@@ -337,21 +390,130 @@ class TraceRecorder:
         self._safe(self.emit, event_type, payload, **kw)
 
 
-# Aktif kaydedici varsa, bulunulan node'a bağlı bir trace olayı ekler.
-def mark(event_type: str, payload: Any = None) -> None:
-    """Etkin kaydedici varsa olay ekler; yoksa no-op. Çağrıldığı LangGraph node'una otomatik bağlanır."""
-    rec = ACTIVE.get()
-    if rec is None:
-        return
+# Çağrının içinde çalıştığı LangGraph node yürütmesini (kimlik, bilgi) bulur.
+def _current_exec(rec: "TraceRecorder") -> tuple[str | None, dict]:
     md = {}
     try:
         from langchain_core.runnables.config import var_child_runnable_config
         md = (var_child_runnable_config.get() or {}).get("metadata") or {}
     except Exception:  # noqa: BLE001
         pass
-    tid, ex = rec.exec_of(md)
+    return rec.exec_of(md)
+
+
+# Aktif kaydedici varsa, bulunulan node'a bağlı bir trace olayı ekler.
+def mark(event_type: str, payload: Any = None) -> None:
+    """Etkin kaydedici varsa olay ekler; yoksa no-op. Çağrıldığı LangGraph node'una otomatik bağlanır."""
+    rec = ACTIVE.get()
+    if rec is None:
+        return
+    tid, ex = _current_exec(rec)
     rec.record(event_type, payload, node=ex.get("node"), node_exec_id=tid, step=ex.get("step"),
                attempt=ex.get("attempt"))
+
+
+# ------------------------------------------------------------------ node içi fonksiyon çağrıları
+# Değerin kısa özetini döner: skaler aynen, koleksiyon tür + uzunluk, nesne yalnız tür adı.
+def _brief(v: Any) -> Any:
+    """Fonksiyon girdisi / çıktısı için ÖZET. İçerik kopyalanmaz (state ve telemetri zaten node olaylarındadır):
+    koleksiyonlarda tür, uzunluk ve ilk anahtarlar; nesnelerde yalnız tür adı ve varsa `status`."""
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    if isinstance(v, str):
+        return v if len(v) <= 300 else v[:300] + "…"
+    if isinstance(v, dict):
+        return {"_type": "dict", "len": len(v), "keys": [str(k)[:60] for k in list(v)[:20]]}
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return {"_type": type(v).__name__, "len": len(v)}
+    out: dict[str, Any] = {"_type": type(v).__name__}
+    try:
+        st = vars(v).get("status") if hasattr(v, "__dict__") else None
+        if isinstance(st, (str, int, bool)):
+            out["status"] = st if not isinstance(st, str) else st[:60]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+# Biten fonksiyon çağrısını `fn_call` olayı olarak yazar (run başına sınırlı).
+def _fn_event(rec: "TraceRecorder", label: str, kind: str, info: dict | None, args: Any, result: Any,
+              error: BaseException | None, t0: float, started: str) -> None:
+    with rec._lock:
+        if rec.fn_calls >= MAX_FN_CALLS:
+            rec.fn_dropped += 1
+            return
+        rec.fn_calls += 1
+    tid, ex = _current_exec(rec)
+    rec.emit("fn_call", {
+        "name": label, "kind": kind, "fn": info, "depth": _FN_DEPTH.get(), "started_at": started, "args": args,
+        "result": None if error is not None else _brief(result),
+        "error": {"error_type": type(error).__name__, "message": str(error)[:500]} if error is not None else None},
+        node=ex.get("node"), node_exec_id=tid, step=ex.get("step"), attempt=ex.get("attempt"),
+        status="error" if error is not None else "ok", duration_ms=int((time.monotonic() - t0) * 1000))
+
+
+# Fonksiyonu Agent Trace'te görünür yapar: etkin kaydedici varsa her çağrı bir `fn_call` olayıdır.
+def traced(name: str | None = None, *, kind: str = "fn"):
+    """Node'un çağırdığı önemli fonksiyonlar için dekoratör (sync / async). Kaydedici yoksa tek bir ContextVar
+    okumasıyla fonksiyonu aynen çağırır. Olay: ad, tanım yeri, süre, sonuç ve girdi / çıktının ÖZETİ (`_brief`);
+    dönüş değeri ve hata değişmez. `kind="tool"`: dış sisteme giden çağrı (ör. MCP `execute_dql`)."""
+    def deco(fn):
+        info = describe_function(fn)
+        label = name or (info or {}).get("name") or "fonksiyon"
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            sig = None
+
+        def brief_args(a, kw):
+            try:
+                bound = sig.bind_partial(*a, **kw).arguments if sig else {}
+                return {k: _brief(v) for k, v in bound.items() if k not in ("self", "cls")}
+            except Exception:  # noqa: BLE001
+                return {"_args": len(a) + len(kw)}
+
+        def done(rec, a, kw, result, error, t0, started):
+            rec._safe(_fn_event, rec, label, kind, info, brief_args(a, kw), result, error, t0, started)
+
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def awrapper(*a, **kw):
+                rec = ACTIVE.get()
+                if rec is None:
+                    return await fn(*a, **kw)
+                tok = _FN_DEPTH.set(_FN_DEPTH.get() + 1)
+                t0, started = time.monotonic(), datetime.now(timezone.utc).isoformat()
+                try:
+                    out = await fn(*a, **kw)
+                except BaseException as e:
+                    done(rec, a, kw, None, e, t0, started)
+                    raise
+                else:
+                    done(rec, a, kw, out, None, t0, started)
+                    return out
+                finally:
+                    _FN_DEPTH.reset(tok)
+            return awrapper
+
+        @functools.wraps(fn)
+        def wrapper(*a, **kw):
+            rec = ACTIVE.get()
+            if rec is None:
+                return fn(*a, **kw)
+            tok = _FN_DEPTH.set(_FN_DEPTH.get() + 1)
+            t0, started = time.monotonic(), datetime.now(timezone.utc).isoformat()
+            try:
+                out = fn(*a, **kw)
+            except BaseException as e:
+                done(rec, a, kw, None, e, t0, started)
+                raise
+            else:
+                done(rec, a, kw, out, None, t0, started)
+                return out
+            finally:
+                _FN_DEPTH.reset(tok)
+        return wrapper
+    return deco
 
 
 # ------------------------------------------------------------------ LangChain callback
@@ -471,7 +633,8 @@ class AgentTraceCallback(_handler_base()):
                      and (isinstance(outputs, str) or (isinstance(outputs, list) and all(isinstance(x, str) for x in outputs))))
         if is_branch:
             self.rec._routes.setdefault(info["exec"], []).append({"function": info["name"], "result": outputs})
-            self.rec.emit("routing", {"function": info["name"], "result": outputs, "source": info.get("node")},
+            self.rec.emit("routing", {"function": info["name"], "result": outputs, "source": info.get("node"),
+                                      "function_ref": self.rec.function_of(info["name"], "routers")},
                           node=info.get("node"), node_exec_id=info["exec"], step=info["step"],
                           attempt=info["node_attempt"], status="ok", duration_ms=dur)
 

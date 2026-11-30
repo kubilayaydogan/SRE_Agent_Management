@@ -20,6 +20,7 @@ from airlab_agent.llm import LlmUnavailable, _log_terminology, _usage_view, boun
 from airlab_agent.redact import redact_text
 from airlab_agent.terminology import with_policy
 from airlab_agent.tracing import child_config
+from airlab_agent.agent_trace import traced
 
 MECHANISMS = ("row_lock", "pool_saturation", "global_connection_pressure", "db_cpu", "app_vm_cpu", "app_container_cpu",
               "network_path_latency", "independent_load", "deadlock", "serialization_conflict", "temp_file_pressure", "write_pressure", "update_churn",
@@ -189,6 +190,7 @@ _NEW_DATA = re.compile(r"\b(\d+|bir|iki|üç|yarım)\s*(saat|dakika|dk|gün)\b|\
 
 
 # LLM yokken soruyu anahtar kelimelerle kural tabanlı route'a çevirir.
+@traced()
 def heuristic_route(question: str, apps: list[str], app: str | None = None) -> ChatRoute:
     q = question or ""
     low = q.lower()

@@ -728,7 +728,7 @@ export type TraceCapture = "complete" | "truncated" | "partial" | "failed" | "no
 export type TraceEventType =
   | "run_start" | "run_end" | "node_start" | "node_end" | "state_out" | "transition" | "routing" | "stream"
   | "llm_request" | "llm_provider_request" | "llm_response" | "parser_input" | "parser_output" | "validation_error"
-  | "fallback";
+  | "fallback" | "fn_call";
 
 export interface TraceRunRow {
   trace_id: string | null;
@@ -805,6 +805,14 @@ export interface TraceRun {
   agent_name?: string | null;
   /** Özel agent: node kimliği → tasarımdaki etiket ve tür. */
   nodes?: Record<string, { label?: string | null; type?: string | null }>;
+  /** Bu run'ın diğer gözlem sayfalarındaki kayıt sayıları; node anahtarı "" = node'a bağlı olmayan kayıt. */
+  related?: TraceRelated;
+}
+
+export interface TraceRelated {
+  guardrail: Record<string, { total: number; stopped: number; changed: number }>;
+  memory: Record<string, number>;
+  middleware: number;
 }
 
 /** Alt run: olayları üst run'ın akışına yerleştirilir. */

@@ -12,6 +12,7 @@ Genel puan = uygulama puanlarının en yükseği (null olanlar hariç; hepsi nul
 from __future__ import annotations
 
 from typing import Any
+from .agent_trace import traced
 
 
 # Değeri alt ve üst eşik arasında 0–1 aralığına doğrusal olarak ölçekler.
@@ -105,6 +106,7 @@ def band(score: float | None, cfg: dict) -> str | None:
 
 
 # Tüm uygulamaların risk score'unu ve genel score'u hesaplar.
+@traced()
 def score_all(cur_fw: dict, base_fw: dict, cfg: dict) -> dict[str, Any]:
     apps = {}
     for app in cfg["apps"]:

@@ -66,6 +66,23 @@ def test_analysis_graph_nodes_state_transitions_llm(tmp_path):
     assert tr[("collect",)]["to"] == ["analyze"] and tr[("collect",)]["routing"] is None
     assert tr[("analyze",)]["routing"]["analyze"][0]["function"] == "needs_extra"
     assert tr[("analyze",)]["to"] == [tr[("analyze",)]["routing"]["analyze"][0]["result"]]
+    # node'un çalıştırdığı fonksiyon: guardrail sarmalayıcısı değil asıl node fonksiyonu; mutlak yol yazılmaz
+    fn = starts["collect"]["payload"]["node_function"]
+    assert fn["name"] == "collect" and fn["file"] == "airlab_agent/graph.py" and fn["line"] > 0
+    assert fn["module"] == "airlab_agent.graph" and "make_nodes" in fn["qualname"]
+    assert {e["payload"]["node_function"]["name"] for e in by(evs, "node_start")} <= set(starts)
+    ref = by(evs, "routing")[0]["payload"]["function_ref"]
+    assert ref["name"] == "needs_extra" and ref["file"] == "airlab_agent/graph.py"
+    # node içi fonksiyon çağrıları (@traced): çağıran node'a bağlı, girdi / çıktı yalnız özet
+    calls = {e["payload"]["name"]: e for e in by(evs, "fn_call")}
+    assert {"build_queries", "extract", "assess_quality", "score_all", "detect", "report.build"} <= set(calls)
+    assert calls["build_queries"]["node"] == "collect" and calls["extract"]["node"] == "analyze"
+    assert calls["extract"]["node_exec_id"] == a_start["node_exec_id"] and calls["extract"]["status"] == "ok"
+    ex_call = calls["extract"]["payload"]
+    assert ex_call["fn"]["file"] == "airlab_agent/features.py" and ex_call["depth"] == 1 and ex_call["kind"] == "fn"
+    assert ex_call["args"]["results"]["_type"] == "dict" and "records" not in json.dumps(ex_call["args"])
+    assert ex_call["result"]["_type"] == "dict" and calls["extract"]["duration_ms"] >= 0
+    assert rec.fn_calls == len(by(evs, "fn_call")) and rec.fn_dropped == 0
     # tekrar çalışan node: extra_evidence attempt'leri artar (row_lock senaryosunda en az bir kez)
     ex = by(evs, "node_start", node="extra_evidence")
     assert [e["attempt"] for e in ex] == list(range(1, len(ex) + 1)) and len(ex) >= 1
@@ -238,3 +255,70 @@ def test_recorder_failure_does_not_stop_analysis(tmp_path):
                        trace_recorder=rec)
     assert out["report"]["risk"] == base["report"]["risk"] and out["status"] == base["status"]
     assert rec.capture_errors > 0
+
+
+def test_describe_function_unwraps_and_unknown_graph_is_silent():
+    import functools
+
+    from airlab_agent.agent_trace import describe_function, register_node_functions
+    from airlab_agent.guardrails.runtime import guard_node
+
+    def inner(state):
+        return {}
+
+    async def ainner(state):
+        return {}
+
+    d = describe_function(functools.partial(guard_node("x", inner)))
+    assert d["name"] == "inner" and d["is_async"] is False and d["file"].endswith("test_agent_trace.py")
+    assert describe_function(guard_node("y", ainner))["is_async"] is True
+    # kayıtlı olmayan graph / node: alan boş kalır, kayıt sürer
+    evs, sink = rec_sink()
+    rec = TraceRecorder("r-fn", sink, graph="kayitsiz-graph")
+    assert rec.function_of("collect") is None
+    register_node_functions("g-fn", {"a": inner, "bozuk": None}, {"pick": inner})
+    rec2 = TraceRecorder("r-fn2", sink, graph="g-fn")
+    assert rec2.function_of("a")["name"] == "inner" and rec2.function_of("pick", "routers")["name"] == "inner"
+    assert rec2.function_of("yok") is None and rec2.function_of("bozuk") is None
+
+
+
+def test_traced_decorator_sync_async_error_limit_and_noop():
+    import asyncio
+
+    import airlab_agent.agent_trace as at
+
+    @at.traced()
+    def inner(token, rows):
+        return {"n": len(rows)}
+
+    @at.traced("dis.cagri", kind="tool")
+    async def outer(x):
+        return inner("gizli-deger", [1, 2, 3])
+
+    @at.traced()
+    def boom(q):
+        raise ValueError("olmadı")
+
+    # kaydedici yokken: dönüş ve hata aynen, olay yok
+    assert inner("t", [1]) == {"n": 1} and asyncio.run(outer(1)) == {"n": 3}
+    evs, sink = rec_sink()
+    rec = TraceRecorder("r-tr", sink, graph="g")
+    tok = ACTIVE.set(rec)
+    try:
+        assert asyncio.run(outer(7)) == {"n": 3}
+        with pytest.raises(ValueError):
+            boom("s")
+        calls = by(evs, "fn_call")
+        assert [c["payload"]["name"] for c in calls] == ["inner", "dis.cagri", "boom"]     # iç çağrı önce biter
+        assert [c["payload"]["depth"] for c in calls] == [2, 1, 1] and calls[1]["payload"]["kind"] == "tool"
+        assert calls[0]["payload"]["args"] == {"token": "***", "rows": {"_type": "list", "len": 3}}   # hassas ad maskeli
+        assert calls[0]["payload"]["started_at"] >= calls[1]["payload"]["started_at"]
+        assert calls[2]["status"] == "error" and calls[2]["payload"]["error"]["error_type"] == "ValueError"
+        assert calls[2]["payload"]["result"] is None and calls[2]["node"] is None            # node dışında: bağsız
+        # sınır: fazlası yazılmaz, sayılır; fonksiyon çalışmaya devam eder
+        rec.fn_calls = at.MAX_FN_CALLS
+        assert inner("t", []) == {"n": 0}
+        assert rec.fn_dropped == 1 and len(by(evs, "fn_call")) == 3
+    finally:
+        ACTIVE.reset(tok)

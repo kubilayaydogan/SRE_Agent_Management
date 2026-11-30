@@ -111,6 +111,26 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     assert any(d["path"].startswith("attribution") for d in ana["diff"]["changes"])
     assert ana["transition_out"]["routing"]["analyze"][0]["function"] == "needs_extra"
     assert ana["step"] == col["step"] + 1 and not ana["after"]["combined"]
+    # Node'un fonksiyonu ve node içi çağrılar olay özetinde (payload açılmadan adım listesi çizilir)
+    starts = {e["node"]: e for e in det["events"] if e["event_type"] == "node_start"}
+    assert starts["collect"]["summary"]["node_function"]["name"] == "collect"
+    assert starts["collect"]["summary"]["node_function"]["file"] == "airlab_agent/graph.py"
+    routing = next(e for e in det["events"] if e["event_type"] == "routing")
+    assert routing["summary"]["function"] == "needs_extra" and routing["summary"]["function_ref"]["name"] == "needs_extra"
+    calls = [e for e in det["events"] if e["event_type"] == "fn_call"]
+    names = {e["summary"]["name"] for e in calls}
+    assert {"build_queries", "mcp.run_many", "execute_dql", "extract", "score_all", "detect", "report.build"} <= names
+    dql = [e for e in calls if e["summary"]["name"] == "execute_dql"]
+    assert all(e["node"] in ("collect", "extra_evidence") and e["summary"]["kind"] == "tool"
+               and e["summary"]["depth"] == 2 and e["summary"]["started_at"] for e in dql)
+    assert {"http", "db_conn"} <= {e["summary"]["arg_key"] for e in dql}
+    assert all(e["node_exec_id"] == starts["analyze"]["node_exec_id"] for e in calls if e["summary"]["name"] == "extract")
+    assert det["events"][-1]["summary"].get("fn_dropped") is None
+    # İlgili kayıtlar: sayılar node adına göre; guardrail değerlendirmesi varsa anahtar gerçek bir node'dur
+    rel = run["related"]
+    assert set(rel) == {"guardrail", "memory", "middleware"} and isinstance(rel["middleware"], int)
+    assert set(rel["guardrail"]) <= set(starts) | {""}
+    assert all(set(v) == {"total", "stopped", "changed"} and v["total"] >= v["stopped"] for v in rel["guardrail"].values())
     # Canlı takip: tüm olaylar sırayla; Last-Event-ID=5 → yalnız 6.. (yineleme yok); bitince trace_done
     ids = [int(e[1]) for e in r["sse_all"] if e[0] == "trace_event"]
     assert ids == seqs and r["sse_all"][-1][0] == "trace_done"
