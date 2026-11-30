@@ -20,3 +20,6 @@ app-vm/sre-platform.env
 
 # graphify bilgi grafı (yerelde üretilir; graphify update . ile yenilenir)
 graphify-out/
+
+# Claude Code makineye özel ayarlar
+.claude/settings.local.json
