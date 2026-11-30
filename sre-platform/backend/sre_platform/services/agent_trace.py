@@ -94,10 +94,12 @@ class TraceSession:
         except Exception:  # noqa: BLE001
             pass
         r = self.recorder
+        r.close()                               # kalan fonksiyon özetleri; otomatik yakalama bu run için biter
+        await self.flush()
         try:
             r.emit("run_end", {"status": status, "error": error, "events": r.events + 1,
                                "capture_errors": r.capture_errors, "truncated": r.truncated,
-                               "fn_calls": r.fn_calls, "fn_dropped": r.fn_dropped or None},
+                               "fn_calls": r.fn_calls, "fn_paths": r.fn_auto, "fn_dropped": r.fn_dropped or None},
                    status="error" if status == "failed" else "ok")
         except Exception:  # noqa: BLE001
             pass

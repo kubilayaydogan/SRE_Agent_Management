@@ -422,6 +422,52 @@ describe("AgentTracePage", () => {
     expect(await screen.findByText("Fonksiyon çağrısı", { selector: "h2" })).toBeInTheDocument();
   });
 
+  it("çağrı ağacı: otomatik yakalanan tüm fonksiyonlar, ×N sayısı, dal açma / kapama", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    const row = (name: string, sort: string, s: Record<string, unknown> = {}, p: Partial<TraceEventMeta> = {}) =>
+      ev({ event_type: "fn_call", node: "collect", node_exec_id: "t-col", step: 1, status: "ok", duration_ms: 0, ...p,
+        summary: { name, kind: "fn", depth: sort.split(".").length, sort, auto: true, count: 1, max_ms: 0.2, failed: 0, fn: { name, file: "airlab_agent/signals.py", line: 10 }, ...s } });
+    const events = [
+      ev({ event_type: "node_start", node: "collect", node_exec_id: "t-col", step: 1, attempt: 1 }),
+      // @traced çağrıları tek tek ve bitince yazılır; otomatik satırlar node biterken ağaç sırasıyla gelir
+      row("execute_dql", "0000.0005.0006", { kind: "tool", auto: undefined, count: undefined, arg_key: "http", started_at: "2026-11-26T10:00:02+00:00" }, { duration_ms: 900 }),
+      row("execute_dql", "0000.0005.0006", { kind: "tool", auto: undefined, count: undefined, arg_key: "edges", started_at: "2026-11-26T10:00:03+00:00" }, { duration_ms: 700 }),
+      row("guard_node.node", "0000", {}, { duration_ms: 2400 }),
+      row("build_queries", "0000.0001", { auto: undefined, count: undefined, started_at: "2026-11-26T10:00:01+00:00" }, { duration_ms: 3 }),
+      row("q_http", "0000.0001.0002", { count: 1 }),
+      row("iso", "0000.0001.0002.0003", { count: 14, failed: 1, max_ms: 0.4 }, { duration_ms: 2, status: "error" }),
+      row("mcp.run_many", "0000.0005", { auto: undefined, count: undefined, started_at: "2026-11-26T10:00:02+00:00" }, { duration_ms: 1700 }),
+      ev({ event_type: "node_end", node: "collect", node_exec_id: "t-col", step: 1, attempt: 1, status: "ok", duration_ms: 2400 }),
+    ];
+    const groups = groupCalls(buildSteps(mergeFlow("rep-t", events, []), [])[0].calls);
+    expect(groups.map((g) => [g.name, g.depth, g.count, g.parent, g.auto])).toEqual([
+      ["guard_node.node", 1, 1, true, true], ["build_queries", 2, 1, true, false], ["q_http", 3, 1, true, true], ["iso", 4, 14, false, true],
+      ["mcp.run_many", 2, 1, true, false], ["execute_dql", 3, 2, false, false],
+    ]);
+    expect(groups[3]).toMatchObject({ errors: 1, totalMs: 2, maxMs: 0.4 });
+    const d: TraceDetail = { ...detail, run: { ...detail.run, run_id: "rep-t", event_count: events.length }, events, children: [] };
+    mockFetch([["/api/auth/me", USER], ["/api/agent-traces/rep-t", d]]);
+    wrap("/agent-trace/rep-t");
+    const list = await screen.findByRole("list", { name: "adım akışı" });
+    const rows = within(within(list).getByRole("list", { name: "fonksiyon çağrıları" }));
+    // varsayılan: ilk iki düzey; daha derindeki dallar kapalı
+    expect(rows.getByText("guard_node.node()")).toBeInTheDocument();
+    expect(rows.getByText("build_queries()")).toBeInTheDocument();
+    expect(rows.queryByText("q_http()")).not.toBeInTheDocument();
+    expect(within(list).getByText(/6 fonksiyon satırı, 3 görünüyor/)).toBeInTheDocument();
+    await userEvent.click(rows.getByRole("button", { name: "build_queries alt çağrıları" }));
+    expect(rows.getByText("q_http()")).toBeInTheDocument();
+    expect(rows.queryByText("iso()")).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "tümünü aç" }));
+    const iso = rows.getByRole("button", { name: /iso\(\)/ });
+    expect(iso).toHaveTextContent("×14");
+    expect(iso).toHaveTextContent("1 hata");
+    expect(rows.getByRole("button", { name: /execute_dql\(\)/ })).toHaveTextContent("×2");
+    expect(rows.getByRole("button", { name: /q_http\(\)/ })).toHaveTextContent("<1 ms");
+    await userEvent.click(within(list).getByRole("button", { name: "daralt" }));
+    expect(rows.queryByText("iso()")).not.toBeInTheDocument();
+  });
+
   it("oturum: aynı danışmanın soruları listede tek satır, detayda tek sayfada sekmeler", async () => {
     tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
     const row: TraceRunRow = {

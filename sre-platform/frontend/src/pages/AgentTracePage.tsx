@@ -203,7 +203,7 @@ export interface Step {
   tok: Record<string, { input: number; output: number }>;
   /** Node'un çalıştırdığı fonksiyon (eski kayıtlarda yoktur). */
   fn?: NodeFn | null;
-  /** Node'un içinde çağrılan, `@traced` ile işaretli fonksiyonlar ve dış çağrılar. */
+  /** Node'un içinde çağrılan fonksiyonlar: otomatik yakalanan çağrı yolları ve `@traced` çağrıları. */
   calls: FlowEvent[];
   /** LLM çağrısı başına süre ve sonuç (call_id → yanıt olayı). */
   done: Record<string, { duration_ms: number | null; error: boolean }>;
@@ -222,26 +222,41 @@ export interface CallGroup {
   /** Gruptaki en uzun çağrı (paralel çağrılarda toplam yanıltıcı olur). */
   maxMs: number | null;
   errors: number;
+  /** Çağrı sayısı: otomatik yakalanan satırda kaydedicinin saydığı, diğerlerinde olay sayısı. */
+  count: number;
+  /** Çağrı ağacındaki yol ("0003.0007"); eski kayıtlarda boş. */
+  path: string;
+  /** Otomatik yakalanan çağrı yolu (çağrı başına ayrı olay yok; sayı ve süre toplamdır). */
+  auto: boolean;
+  totalMs: number | null;
+  /** Altında başka çağrı var. */
+  parent: boolean;
 }
 
-/** Çağrıları başlangıç anına göre sıralar (olay bitişte yazılır; iç çağrı dıştakinden önce biter) ve art arda gelen
-    aynı çağrıları (ör. tek adımdaki 14 DQL) tek grupta toplar. */
+/** Çağrıları çağrı ağacı sırasına dizer ve art arda gelen aynı çağrıları (ör. tek adımdaki 14 DQL) tek grupta toplar.
+    Ağaç yolu olmayan eski kayıtlar başlangıç anına göre sıralanır (olay bitişte yazılır; iç çağrı önce biter). */
 export function groupCalls(calls: FlowEvent[]): CallGroup[] {
   const at = (e: FlowEvent) => String(e.summary?.started_at ?? "");
   const depth = (e: FlowEvent) => num(e.summary?.depth) || 1;
-  const sorted = [...calls].sort((a, b) => at(a).localeCompare(at(b)) || depth(a) - depth(b) || a.idx - b.idx);
+  const path = (e: FlowEvent) => String(e.summary?.sort ?? "");
+  const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  const sorted = [...calls].sort((a, b) => cmp(path(a), path(b)) || cmp(at(a), at(b)) || depth(a) - depth(b) || a.idx - b.idx);
   const out: CallGroup[] = [];
   for (const e of sorted) {
     const name = String(e.summary?.name ?? "fonksiyon");
     const g = out.at(-1);
-    if (g && g.name === name && g.depth === depth(e)) g.items.push(e);
-    else out.push({ name, kind: String(e.summary?.kind ?? "fn"), depth: depth(e), items: [e], maxMs: null, errors: 0 });
+    if (g && g.name === name && g.depth === depth(e) && g.path === path(e)) g.items.push(e);
+    else out.push({ name, kind: String(e.summary?.kind ?? "fn"), depth: depth(e), items: [e], maxMs: null, errors: 0, count: 0, path: path(e), auto: e.summary?.auto === true, totalMs: null, parent: false });
   }
-  for (const g of out) {
+  out.forEach((g, i) => {
     const ms = g.items.map((e) => e.duration_ms).filter((v): v is number => v !== null);
-    g.maxMs = ms.length ? Math.max(...ms) : null;
-    g.errors = g.items.filter((e) => e.status === "error").length;
-  }
+    const own = g.items.map((e) => num(e.summary?.max_ms)).filter((v) => v > 0);
+    g.maxMs = g.auto ? (own.length ? Math.max(...own) : 0) : ms.length ? Math.max(...ms) : null;
+    g.totalMs = ms.length ? ms.reduce((x, y) => x + y, 0) : null;
+    g.errors = g.items.reduce((n, e) => n + (g.auto ? num(e.summary?.failed) : e.status === "error" ? 1 : 0), 0);
+    g.count = g.items.reduce((n, e) => n + (num(e.summary?.count) || 1), 0);
+    g.parent = !!g.path && !!out[i + 1]?.path.startsWith(`${g.path}.`);
+  });
   return out;
 }
 
@@ -893,45 +908,85 @@ function RelatedRow({ rel, node, runKey }: { rel: TraceRelated | undefined; node
 function CallRows({ calls, onSelect }: { calls: FlowEvent[]; onSelect: (id: string) => void }) {
   const groups = useMemo(() => groupCalls(calls), [calls]);
   const [open, setOpen] = useState<number | null>(null);
+  // Kapalı dallar. null = varsayılan: ilk iki düzey görünür, daha derindeki dallar kapalı.
+  const [shut, setShut] = useState<Set<string> | null>(null);
+  const parents = groups.filter((g) => g.parent);
+  const isShut = (g: CallGroup) => g.parent && (shut ? shut.has(g.path) : g.depth >= 2);
+  const toggle = (g: CallGroup) => {
+    const next = new Set(shut ?? parents.filter((x) => x.depth >= 2).map((x) => x.path));
+    if (next.has(g.path)) next.delete(g.path);
+    else next.add(g.path);
+    setShut(next);
+  };
+  const rows: [CallGroup, number][] = [];
+  let hide: string | null = null;
+  groups.forEach((g, i) => {
+    if (hide !== null && g.path.startsWith(`${hide}.`)) return;
+    hide = isShut(g) ? g.path : null;
+    rows.push([g, i]);
+  });
+  const allOpen = shut !== null && shut.size === 0;
   return (
-    <ul className="pb-1 pl-11 text-2xs" aria-label="fonksiyon çağrıları">
-      {groups.map((g, i) => {
-        const many = g.items.length > 1;
-        const fn = asFn(g.items[0].summary?.fn);
-        return (
-          <li key={i} style={{ paddingLeft: `${(g.depth - 1) * 0.75}rem` }}>
-            <button
-              type="button"
-              aria-expanded={many ? open === i : undefined}
-              title={fn ? fnWhere(fn) : undefined}
-              className="flex w-full items-baseline gap-x-2 pr-3 text-left hover:underline"
-              onClick={() => (many ? setOpen(open === i ? null : i) : onSelect(g.items[0].event_id))}
-            >
-              <span className="shrink-0 text-muted">{g.kind === "tool" ? "MCP" : "fn"}</span>
-              <span className={cn("truncate font-mono", g.errors ? "text-st-critical-ink" : "text-ink-2")}>{g.name}()</span>
-              {many && <span className="shrink-0 text-muted tabular-nums">×{g.items.length}</span>}
-              {g.errors > 0 && <span className="shrink-0 text-st-critical-ink">{many ? `${g.errors} hata` : "hata"}</span>}
-              <span className="ml-auto shrink-0 text-muted tabular-nums" title={many ? "en uzun çağrı" : undefined}>
-                {many ? "en uzun " : ""}
-                {fmtDuration(g.maxMs)}
-              </span>
-            </button>
-            {many && open === i && (
-              <ul className="mb-0.5 border-l border-line pl-2">
-                {g.items.map((e) => (
-                  <li key={e.event_id}>
-                    <button type="button" className="flex w-full items-baseline gap-x-2 pr-3 text-left hover:underline" onClick={() => onSelect(e.event_id)}>
-                      <span className={cn("truncate font-mono", e.status === "error" ? "text-st-critical-ink" : "text-ink-2")}>{String(e.summary?.arg_key ?? g.name)}</span>
-                      <span className="ml-auto shrink-0 text-muted tabular-nums">{e.status === "error" ? "hata" : fmtDuration(e.duration_ms)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </li>
-        );
-      })}
-    </ul>
+    <div className="pb-1 pl-11 text-2xs">
+      {parents.some((g) => g.depth >= 2) && (
+        <div className="flex gap-x-2 pr-3 text-muted">
+          <span>
+            {groups.length} fonksiyon satırı{rows.length < groups.length ? `, ${rows.length} görünüyor` : ""}
+          </span>
+          <button type="button" className="ml-auto hover:underline" onClick={() => setShut(allOpen ? null : new Set())}>
+            {allOpen ? "daralt" : "tümünü aç"}
+          </button>
+        </div>
+      )}
+      <ul aria-label="fonksiyon çağrıları">
+        {rows.map(([g, i]) => {
+          const many = g.items.length > 1;
+          const fn = asFn(g.items[0].summary?.fn);
+          const dur = many ? g.maxMs : g.auto ? g.totalMs : g.items[0].duration_ms;
+          return (
+            <li key={i} style={{ paddingLeft: `${Math.min(g.depth - 1, 12) * 0.75}rem` }}>
+              <div className="flex items-baseline">
+                {g.parent ? (
+                  <button type="button" className="w-3 shrink-0 text-muted hover:text-ink" aria-expanded={!isShut(g)} aria-label={`${g.name} alt çağrıları`} onClick={() => toggle(g)}>
+                    {isShut(g) ? "▸" : "▾"}
+                  </button>
+                ) : (
+                  <span className="w-3 shrink-0" />
+                )}
+                <button
+                  type="button"
+                  aria-expanded={many ? open === i : undefined}
+                  title={fn ? fnWhere(fn) : undefined}
+                  className="flex min-w-0 flex-1 items-baseline gap-x-2 pr-3 text-left hover:underline"
+                  onClick={() => (many ? setOpen(open === i ? null : i) : onSelect(g.items[0].event_id))}
+                >
+                  <span className="shrink-0 text-muted">{g.kind === "tool" ? "MCP" : "fn"}</span>
+                  <span className={cn("truncate font-mono", g.errors ? "text-st-critical-ink" : "text-ink-2")}>{g.name}()</span>
+                  {g.count > 1 && <span className="shrink-0 text-muted tabular-nums">×{g.count}</span>}
+                  {g.errors > 0 && <span className="shrink-0 text-st-critical-ink">{g.count > 1 ? `${g.errors} hata` : "hata"}</span>}
+                  <span className="ml-auto shrink-0 text-muted tabular-nums" title={many ? "en uzun çağrı" : g.auto && g.count > 1 ? `toplam; en uzun ${fmtDuration(Math.round(g.maxMs ?? 0))}` : undefined}>
+                    {many ? "en uzun " : ""}
+                    {g.auto && !dur ? "<1 ms" : fmtDuration(dur)}
+                  </span>
+                </button>
+              </div>
+              {many && open === i && (
+                <ul className="mb-0.5 ml-3 border-l border-line pl-2">
+                  {g.items.map((e) => (
+                    <li key={e.event_id}>
+                      <button type="button" className="flex w-full items-baseline gap-x-2 pr-3 text-left hover:underline" onClick={() => onSelect(e.event_id)}>
+                        <span className={cn("truncate font-mono", e.status === "error" ? "text-st-critical-ink" : "text-ink-2")}>{String(e.summary?.arg_key ?? g.name)}</span>
+                        <span className="ml-auto shrink-0 text-muted tabular-nums">{e.status === "error" ? "hata" : fmtDuration(e.duration_ms)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -1028,7 +1083,7 @@ function summaryText(e: TraceEventMeta): string {
     case "fallback":
       return `${s.from ?? ""} → ${s.to ?? ""}`;
     case "fn_call":
-      return [`${s.name ?? "fonksiyon"}()`, s.kind === "tool" ? "MCP" : "", s.arg_key, s.node_error].filter(Boolean).join(" · ");
+      return [`${s.name ?? "fonksiyon"}()`, s.kind === "tool" ? "MCP" : "", num(s.count) > 1 ? `×${num(s.count)}` : "", s.arg_key, s.node_error].filter(Boolean).join(" · ");
     case "node_end":
       return s.node_error ? String(s.node_error) : "";
     default:

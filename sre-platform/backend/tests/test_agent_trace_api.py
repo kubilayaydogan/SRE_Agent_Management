@@ -122,7 +122,14 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     assert {"build_queries", "mcp.run_many", "execute_dql", "extract", "score_all", "detect", "report.build"} <= names
     dql = [e for e in calls if e["summary"]["name"] == "execute_dql"]
     assert all(e["node"] in ("collect", "extra_evidence") and e["summary"]["kind"] == "tool"
-               and e["summary"]["depth"] == 2 and e["summary"]["started_at"] for e in dql)
+               and e["summary"]["depth"] >= 2 and e["summary"]["started_at"] for e in dql)
+    # otomatik yakalama: işaretsiz fonksiyonlar çağrı yolu başına tek satır; özet ağaç sırasını ve sayıyı taşır
+    auto = [e for e in calls if e["summary"].get("auto")]
+    assert len(auto) > 50 and {"q_http", "iso"} <= {e["summary"]["name"] for e in auto}
+    assert all(e["summary"]["sort"] and e["summary"]["count"] >= 1 and e["node"] in starts for e in auto)
+    many = max(dql, key=lambda e: e["summary"]["sort"])
+    assert many["summary"]["sort"].count(".") == many["summary"]["depth"] - 1
+    assert det["events"][-1]["event_type"] == "run_end"
     assert {"http", "db_conn"} <= {e["summary"]["arg_key"] for e in dql}
     assert all(e["node_exec_id"] == starts["analyze"]["node_exec_id"] for e in calls if e["summary"]["name"] == "extract")
     assert det["events"][-1]["summary"].get("fn_dropped") is None
@@ -174,6 +181,11 @@ def test_chat_turn_trace_child_fallback_and_owner_only(api_settings, tmp_path):
     assert d["run"]["kind"] == "chat_turn" and d["run"]["thread_id"] == str(r["tid"])
     nodes = [e["node"] for e in d["events"] if e["event_type"] == "node_start"]
     assert nodes[:2] == ["route", "investigate"]
+    # async graph: route node'unda kural tabanlı yönlendirme (@traced) ve altındaki işaretsiz fonksiyonlar
+    rcalls = [e for e in d["events"] if e["event_type"] == "fn_call" and e["node"] == "route"]
+    hr = next(e for e in rcalls if e["summary"]["name"] == "heuristic_route")
+    assert not hr["summary"].get("auto") and any(e["summary"].get("auto") for e in rcalls)
+    assert all(e["node_exec_id"] == hr["node_exec_id"] for e in rcalls)
     assert r["fb"] and r["fb"][0]["node"] == "route" and r["fb"][0]["node_exec_id"]
     assert r["child"]["kind"] == "analysis" and r["child"]["parent_run_id"] == d["run"]["run_id"]
     assert r["child"]["investigation_id"] == r["res"]["investigation"]["investigation_id"]

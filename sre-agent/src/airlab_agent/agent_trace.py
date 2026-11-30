@@ -27,6 +27,8 @@ import inspect
 import json
 import logging
 import re
+import os
+import sys
 import threading
 import time
 import uuid
@@ -44,7 +46,8 @@ MAX_STR = 20_000                  # tek string
 MAX_ITEMS = 200                   # liste / dict öğe sayısı
 MAX_DEPTH = 14
 MAX_CHUNKS = 400                  # streaming chunk kaydı
-MAX_FN_CALLS = 400                # run başına `fn_call` olayı; fazlası sayılır, yazılmaz
+MAX_FN_CALLS = 400                # run başına `@traced` çağrı olayı; fazlası sayılır, yazılmaz
+MAX_FN_NODES = 600                # node yürütmesi başına otomatik yakalanan farklı çağrı yolu; fazlası sayılır
 PREVIEW_CHARS = 16_000
 
 _SENSITIVE_KEY = re.compile(r"(?i)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[-_]?key|"
@@ -55,8 +58,8 @@ _DQL_KEYS = {"dql", "dqlQueryString"}
 ACTIVE: contextvars.ContextVar["TraceRecorder | None"] = contextvars.ContextVar("airlab_agent_trace", default=None)
 # Adaptör sınırındaki LLM çağrısı (kaydedici, LangChain run id)
 _CALL: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("airlab_agent_trace_call", default=None)
-# İç içe `@traced` çağrılarının derinliği (1 = node'un doğrudan çağırdığı fonksiyon)
-_FN_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar("airlab_agent_trace_fn_depth", default=0)
+# İçinde bulunulan fonksiyon çağrısı (çağrı ağacındaki düğüm); None = node'un doğrudan çağırdığı düzey
+_FN_NODE: contextvars.ContextVar["_FnNode | None"] = contextvars.ContextVar("airlab_agent_trace_fn_node", default=None)
 
 
 # ------------------------------------------------------------------ node → fonksiyon
@@ -92,6 +95,13 @@ def describe_function(fn: Any) -> dict | None:
 def register_node_functions(graph: str, nodes: dict[str, Any], routers: dict[str, Any] | None = None) -> None:
     """Graph kurulurken çağrılır. Kaydedici, `node_start` olayına node'un fonksiyonunu (`node_function`), `routing`
     olayına kararı veren fonksiyonu (`function_ref`) ekler. Hata graph kurulumunu durdurmaz."""
+    for fn in list((nodes or {}).values()) + list((routers or {}).values()):
+        try:
+            code = getattr(inspect.unwrap(fn.func if isinstance(fn, functools.partial) else fn), "__code__", None)
+            if code is not None:
+                _CODE[code] = False          # adım başlığında zaten görünür; çağrı listesinde tekrar edilmez
+        except Exception:  # noqa: BLE001
+            pass
     try:
         _NODE_FUNCS[graph] = {
             "nodes": {k: d for k, d in ((k, describe_function(f)) for k, f in (nodes or {}).items()) if d},
@@ -246,6 +256,9 @@ def state_diff(before: Any, after: Any, limit: int = 5000) -> list[dict]:
 
 
 # ------------------------------------------------------------------ kaydedici
+_ALL = object()
+
+
 class TraceRecorder:
     """Bir agent çalıştırmasının olaylarını sıra numarasıyla üretir ve `sink`'e verir. Thread-safe.
     Olay: event_id, sequence, timestamp, event_type, node, node_exec_id, step, attempt, call_id, related_call_id,
@@ -267,7 +280,15 @@ class TraceRecorder:
         self._llm_by_exec: dict[tuple, int] = {}
         self._last_llm: dict[str, str] = {}           # exec → son LLM çağrısı (parser eşlemesi)
         self.fn_calls = 0                             # yazılan `fn_call` olayı
-        self.fn_dropped = 0                           # MAX_FN_CALLS aşıldığı için yazılmayan çağrı
+        self.fn_dropped = 0                           # sınır aşıldığı için yazılmayan çağrı
+        self.fn_auto = 0                              # otomatik yakalanan çağrı yolu satırı
+        self._fn_tree: dict[str | None, dict] = {}    # node yürütmesi → {(üst düğüm, fonksiyon): _FnNode}
+        self._fn_done: set = set()                    # fonksiyon özeti yazılmış node yürütmeleri
+        self._open: dict[int, list] = {}              # çalışan frame → [düğüm, başlangıç, önceki düğüm]
+        self.auto_fn = _auto_enabled() and _install_auto()
+        self._closed = False
+        if self.auto_fn:
+            _auto_users(+1)
         self.callback = AgentTraceCallback(self)
 
     # -------------------------------------------------- olay
@@ -275,6 +296,16 @@ class TraceRecorder:
     def emit(self, event_type: str, payload: Any = None, *, node: str | None = None, node_exec_id: str | None = None,
              step: int | None = None, attempt: int | None = None, call_id: str | None = None,
              related_call_id: str | None = None, status: str | None = None, duration_ms: int | None = None) -> None:
+        busy, _TL.busy = getattr(_TL, "busy", False), True      # kaydın kendi yardımcıları çağrı ağacına girmez
+        try:
+            self._emit(event_type, payload, node, node_exec_id, step, attempt, call_id, related_call_id, status,
+                       duration_ms)
+        finally:
+            _TL.busy = busy
+
+    # Maskeleme, sıra numarası ve sink yazımı.
+    def _emit(self, event_type, payload, node, node_exec_id, step, attempt, call_id, related_call_id, status,
+              duration_ms) -> None:
         try:
             data, trunc, size = safe_copy(payload if payload is not None else {}, limit=False)
         except Exception as e:  # noqa: BLE001 — maskeleme başarısızsa veri YAZILMAZ (sızıntı yerine kayıp)
@@ -342,6 +373,7 @@ class TraceRecorder:
             tid, node = p.get("id"), p.get("name")
             ex = self._execs.get(tid, {})
             err = p.get("error")
+            self.flush_functions(tid)
             self.emit("stream", {"mode": "debug", "namespace": ns, "type": "task_result", "step": step,
                                  "data_ref": "Node Update"}, node=node, node_exec_id=tid, step=step,
                       attempt=ex.get("attempt"))
@@ -366,6 +398,37 @@ class TraceRecorder:
                 self.emit("transition", {"from": nodes or ["__start__"], "from_exec_ids": tasks, "to": nxt,
                                          "routing": {k: v for k, v in routes.items() if v} or None,
                                          "observed_by": "checkpoint.next"}, step=step)
+
+    # Kalan fonksiyon özetlerini yazar ve otomatik yakalamayı bu kaydedici için bırakır (birden çok çağrı zararsız).
+    def close(self) -> None:
+        """Run bitince çağrılır. Etkin kaydedici kalmayınca izleme olayları kapanır; kaydedici yokken proje
+        kodu ek maliyet ödemez. Çağrılmazsa yalnız bu maliyet (çağrı başına ~0,5 µs) sürer."""
+        self._safe(self.flush_functions)
+        with self._lock:
+            done, self._closed = self._closed, True
+        if self.auto_fn and not done:
+            _auto_users(-1)
+
+    # Otomatik yakalanan fonksiyon çağrılarını çağrı ağacı sırasıyla `fn_call` olayı olarak yazar.
+    def flush_functions(self, exec_id: Any = _ALL) -> None:
+        """Her çağrı yolu tek olaydır: çağrı sayısı, toplam ve en uzun süre, hata sayısı. Node bitince o node'un,
+        run kapanırken kalan her şeyin özeti yazılır. `@traced` çağrıları kendi olaylarını zaten yazmıştır."""
+        with self._lock:
+            keys = list(self._fn_tree) if exec_id is _ALL else [exec_id] if exec_id in self._fn_tree else []
+            nodes = [n for k in keys for n in self._fn_tree.pop(k).values()]
+            self._fn_done.update(k for k in (keys if exec_id is _ALL else [exec_id]) if k is not None)
+            if exec_id is _ALL:
+                self._open.clear()
+        for n in sorted(nodes, key=lambda x: x.sort):
+            if n.explicit or not n.count:
+                continue
+            self.fn_auto += 1
+            self._safe(self.emit, "fn_call", {
+                "name": n.name, "kind": "fn", "fn": n.info, "depth": n.depth, "sort": n.sort, "started_at": n.first,
+                "auto": True, "count": n.count, "total_ms": round(n.total * 1000, 3),
+                "max_ms": round(n.max * 1000, 3), "failed": n.errors},
+                node=n.ex.get("node"), node_exec_id=n.exec, step=n.ex.get("step"), attempt=n.ex.get("attempt"),
+                status="error" if n.errors else "ok", duration_ms=int(n.total * 1000))
 
     # Bu graph'ta kayıtlı node (ya da koşullu kenar) fonksiyonunun bilgisini döner.
     def function_of(self, name: str | None, kind: str = "nodes") -> dict | None:
@@ -435,31 +498,84 @@ def _brief(v: Any) -> Any:
     return out
 
 
-# Biten fonksiyon çağrısını `fn_call` olayı olarak yazar (run başına sınırlı).
+class _FnNode:
+    """Çağrı ağacında bir düğüm: bir node yürütmesinde, belirli bir üst çağrının altındaki bir fonksiyon."""
+    __slots__ = ("rec", "exec", "ex", "sort", "depth", "name", "info", "explicit", "count", "total", "max", "errors",
+                 "first")
+
+    def __init__(self, rec, exec_id, ex, sort, depth, name, info, explicit):
+        self.rec, self.exec, self.ex, self.sort, self.depth = rec, exec_id, ex, sort, depth
+        self.name, self.info, self.explicit = name, info, explicit
+        self.count, self.total, self.max, self.errors, self.first = 0, 0.0, 0.0, 0, None
+
+
+# Çağrı ağacında (üst düğüm, fonksiyon) çiftinin düğümünü bulur ya da oluşturur.
+def _fn_node(rec: "TraceRecorder", parent: "_FnNode | None", key: Any, name: str, info: dict | None,
+             explicit: bool) -> "_FnNode | None":
+    """`sort`: ağaçta ilk görülme sırasıyla yol ("0003.0007"); arayüz bu anahtarla çağrı ağacı sırasını kurar.
+    Otomatik yakalamada node dışındaki çağrılar ve MAX_FN_NODES'u aşan yeni yollar kaydedilmez."""
+    if parent is not None:
+        tid, ex = parent.exec, parent.ex
+    else:
+        tid, ex = _current_exec(rec)
+        if not explicit and (tid is None or not ex):
+            return None
+    with rec._lock:
+        if not explicit and tid in rec._fn_done:
+            return None
+        tree = rec._fn_tree.setdefault(tid, {})
+        k = (id(parent) if parent is not None else 0, key)
+        n = tree.get(k)
+        if n is None:
+            if not explicit and len(tree) >= MAX_FN_NODES:
+                rec.fn_dropped += 1
+                return None
+            sort = (parent.sort + "." if parent is not None else "") + f"{len(tree):04d}"
+            n = tree[k] = _FnNode(rec, tid, ex, sort, (parent.depth if parent is not None else 0) + 1, name, info,
+                                  explicit)
+        return n
+
+
+# Bu kaydediciye ait, içinde bulunulan çağrı düğümünü döner.
+def _fn_parent(rec: "TraceRecorder") -> "_FnNode | None":
+    p = _FN_NODE.get()
+    return p if p is not None and p.rec is rec else None
+
+
+# Biten `@traced` çağrısını `fn_call` olayı olarak yazar (run başına sınırlı).
 def _fn_event(rec: "TraceRecorder", label: str, kind: str, info: dict | None, args: Any, result: Any,
-              error: BaseException | None, t0: float, started: str) -> None:
+              error: BaseException | None, t0: float, started: str, node: "_FnNode | None") -> None:
     with rec._lock:
         if rec.fn_calls >= MAX_FN_CALLS:
             rec.fn_dropped += 1
             return
         rec.fn_calls += 1
-    tid, ex = _current_exec(rec)
+    if node is not None:
+        tid, ex = node.exec, node.ex
+    else:
+        tid, ex = _current_exec(rec)
     rec.emit("fn_call", {
-        "name": label, "kind": kind, "fn": info, "depth": _FN_DEPTH.get(), "started_at": started, "args": args,
+        "name": label, "kind": kind, "fn": info, "depth": node.depth if node is not None else 1,
+        "sort": node.sort if node is not None else None, "started_at": started, "args": args,
         "result": None if error is not None else _brief(result),
         "error": {"error_type": type(error).__name__, "message": str(error)[:500]} if error is not None else None},
         node=ex.get("node"), node_exec_id=tid, step=ex.get("step"), attempt=ex.get("attempt"),
         status="error" if error is not None else "ok", duration_ms=int((time.monotonic() - t0) * 1000))
 
 
-# Fonksiyonu Agent Trace'te görünür yapar: etkin kaydedici varsa her çağrı bir `fn_call` olayıdır.
+# Fonksiyonu Agent Trace'te çağrı başına ayrı olayla, girdi / çıktı özetiyle görünür yapar.
 def traced(name: str | None = None, *, kind: str = "fn"):
-    """Node'un çağırdığı önemli fonksiyonlar için dekoratör (sync / async). Kaydedici yoksa tek bir ContextVar
-    okumasıyla fonksiyonu aynen çağırır. Olay: ad, tanım yeri, süre, sonuç ve girdi / çıktının ÖZETİ (`_brief`);
-    dönüş değeri ve hata değişmez. `kind="tool"`: dış sisteme giden çağrı (ör. MCP `execute_dql`)."""
+    """Proje kodundaki fonksiyonlar zaten otomatik yakalanır (çağrı yolu başına tek özet satırı). Bu dekoratör
+    çağrıyı TEK TEK kaydeder: ad, tanım yeri, süre, sonuç ve girdi / çıktının ÖZETİ (`_brief`); dönüş değeri ve hata
+    değişmez. `kind="tool"`: dış sisteme giden çağrı (ör. MCP `execute_dql`). Kaydedici yoksa tek bir ContextVar
+    okumasıyla fonksiyonu aynen çağırır."""
     def deco(fn):
         info = describe_function(fn)
         label = name or (info or {}).get("name") or "fonksiyon"
+        code = getattr(inspect.unwrap(fn), "__code__", None)
+        if code is not None:
+            _CODE[code] = False               # otomatik yakalama aynı çağrıyı ikinci kez saymaz
+        key = ("traced", label, id(code))
         try:
             sig = inspect.signature(fn)
         except (TypeError, ValueError):
@@ -472,8 +588,12 @@ def traced(name: str | None = None, *, kind: str = "fn"):
             except Exception:  # noqa: BLE001
                 return {"_args": len(a) + len(kw)}
 
-        def done(rec, a, kw, result, error, t0, started):
-            rec._safe(_fn_event, rec, label, kind, info, brief_args(a, kw), result, error, t0, started)
+        def enter(rec):
+            node = rec._safe(_fn_node, rec, _fn_parent(rec), key, label, info, True)
+            return node, (_FN_NODE.set(node) if node is not None else None)
+
+        def done(rec, a, kw, result, error, t0, started, node):
+            rec._safe(_fn_event, rec, label, kind, info, brief_args(a, kw), result, error, t0, started, node)
 
         if inspect.iscoroutinefunction(fn):
             @functools.wraps(fn)
@@ -481,18 +601,19 @@ def traced(name: str | None = None, *, kind: str = "fn"):
                 rec = ACTIVE.get()
                 if rec is None:
                     return await fn(*a, **kw)
-                tok = _FN_DEPTH.set(_FN_DEPTH.get() + 1)
+                node, tok = enter(rec)
                 t0, started = time.monotonic(), datetime.now(timezone.utc).isoformat()
                 try:
                     out = await fn(*a, **kw)
                 except BaseException as e:
-                    done(rec, a, kw, None, e, t0, started)
+                    done(rec, a, kw, None, e, t0, started, node)
                     raise
                 else:
-                    done(rec, a, kw, out, None, t0, started)
+                    done(rec, a, kw, out, None, t0, started, node)
                     return out
                 finally:
-                    _FN_DEPTH.reset(tok)
+                    if tok is not None:
+                        _FN_NODE.reset(tok)
             return awrapper
 
         @functools.wraps(fn)
@@ -500,20 +621,188 @@ def traced(name: str | None = None, *, kind: str = "fn"):
             rec = ACTIVE.get()
             if rec is None:
                 return fn(*a, **kw)
-            tok = _FN_DEPTH.set(_FN_DEPTH.get() + 1)
+            node, tok = enter(rec)
             t0, started = time.monotonic(), datetime.now(timezone.utc).isoformat()
             try:
                 out = fn(*a, **kw)
             except BaseException as e:
-                done(rec, a, kw, None, e, t0, started)
+                done(rec, a, kw, None, e, t0, started, node)
                 raise
             else:
-                done(rec, a, kw, out, None, t0, started)
+                done(rec, a, kw, out, None, t0, started, node)
                 return out
             finally:
-                _FN_DEPTH.reset(tok)
+                if tok is not None:
+                    _FN_NODE.reset(tok)
         return wrapper
     return deco
+
+
+# ------------------------------------------------------------------ otomatik fonksiyon yakalama (sys.monitoring)
+# Node çalışırken proje kodundaki HER fonksiyon çağrısı yakalanır; işaret koymak gerekmez.
+#   * Yalnız _AUTO_ROOTS altındaki dosyalar izlenir. Kütüphane kodu ilk çağrısında DISABLE ile kapatılır; sonraki
+#     çağrıları hiç geri çağırım üretmez.
+#   * Çağrılar tek tek yazılmaz: çağrı yolu (üst → fonksiyon) başına sayı ve süre toplanır, node bitince yazılır.
+#   * Geri çağırımlar izlenen kodun içinde çalışır; hiçbir hata dışarı çıkmamalıdır (hepsi yutulur).
+#   * `SRE_AGENT_TRACE_FUNCS=0` yakalamayı kapatır; `@traced` olayları yazılmaya devam eder.
+_AUTO_ROOTS = ["airlab_agent", "sre_platform"]
+_CODE: dict = {}                     # code nesnesi → fonksiyon bilgisi | False (izlenmez)
+_TL = threading.local()              # busy: kaydedici olay yazıyor
+_TOOL_ID = 4
+_AUTO_STATE: dict = {"on": None}
+_INSTALL_LOCK = threading.Lock()
+
+
+# Otomatik fonksiyon yakalamanın ortam değişkeniyle açık olup olmadığını döner.
+def _auto_enabled() -> bool:
+    return os.getenv("SRE_AGENT_TRACE_FUNCS", "1").lower() not in ("0", "false", "no", "off")
+
+
+# Kod nesnesinin izlenip izlenmeyeceğini ve gösterilecek bilgisini belirler (sonuç önbelleğe alınır).
+def _code_info(code) -> Any:
+    v = _CODE.get(code)
+    if v is None:
+        v = False
+        f = code.co_filename.replace("\\", "/")
+        if not code.co_name.startswith("<"):
+            for root in _AUTO_ROOTS:
+                i = f.rfind("/" + root + "/")
+                if i >= 0 and not f.endswith("/agent_trace.py"):
+                    rel = f[i + 1:]
+                    qual = getattr(code, "co_qualname", code.co_name)
+                    v = {"name": qual.replace(".<locals>", ""), "qualname": qual,
+                         "module": rel[:-3].replace("/", "."), "file": rel, "line": code.co_firstlineno,
+                         "is_async": bool(code.co_flags & (inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR))}
+                    break
+        _CODE[code] = v
+    return v
+
+
+def _mon_start(code, offset):
+    try:
+        info = _code_info(code)
+        if info is False:
+            return sys.monitoring.DISABLE
+        rec = ACTIVE.get()
+        if rec is None or not rec.auto_fn or getattr(_TL, "busy", False):
+            return None
+        prev = _FN_NODE.get()
+        node = _fn_node(rec, prev if prev is not None and prev.rec is rec else None, code, info["name"], info, False)
+        if node is None:
+            return None
+        if node.first is None:
+            node.first = datetime.now(timezone.utc).isoformat()
+        rec._open[id(sys._getframe(1))] = [node, time.perf_counter(), prev]
+        _FN_NODE.set(node)
+    except Exception:  # noqa: BLE001 — gözlem hatası izlenen fonksiyona sızmaz
+        pass
+    return None
+
+
+# Biten (dönen ya da hata ile çıkan) çağrıyı düğümüne işler.
+def _mon_finish(code, failed: bool):
+    info = _CODE.get(code)
+    if not info:
+        return info
+    rec = ACTIVE.get()
+    if rec is None:
+        return None
+    ent = rec._open.pop(id(sys._getframe(2)), None)
+    if ent is None:
+        return None
+    node, t0, prev = ent
+    dt = time.perf_counter() - t0
+    _FN_NODE.set(prev)
+    with rec._lock:
+        node.count += 1
+        node.total += dt
+        node.max = max(node.max, dt)
+        node.errors += int(failed)
+    return None
+
+
+def _mon_return(code, offset, retval):
+    try:
+        if _mon_finish(code, False) is False:
+            return sys.monitoring.DISABLE
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _mon_unwind(code, offset, exc):
+    try:
+        _mon_finish(code, not isinstance(exc, (GeneratorExit, StopIteration, StopAsyncIteration)))
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+# Coroutine / generator askıya alındı: çağıran taraf kendi düğümüne döner.
+def _mon_yield(code, offset, retval):
+    try:
+        info = _CODE.get(code)
+        if info is False:
+            return sys.monitoring.DISABLE
+        rec = ACTIVE.get()
+        ent = rec._open.get(id(sys._getframe(1))) if info and rec is not None else None
+        if ent is not None:
+            _FN_NODE.set(ent[2])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+# Coroutine / generator kaldığı yerden sürüyor (normal ya da içine hata atılarak).
+def _mon_resume(code, offset, *_):
+    try:
+        info = _CODE.get(code)
+        if info is False:
+            return sys.monitoring.DISABLE if not _ else None       # PY_THROW yerel olay değildir
+        rec = ACTIVE.get()
+        ent = rec._open.get(id(sys._getframe(1))) if info and rec is not None else None
+        if ent is not None:
+            ent[2] = _FN_NODE.get()
+            _FN_NODE.set(ent[0])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+# Etkin kaydedici sayısını günceller; ilk kaydedicide izleme olaylarını açar, sonuncusu kapanınca kapatır.
+def _auto_users(delta: int) -> None:
+    with _INSTALL_LOCK:
+        n = _AUTO_STATE["users"] = max(0, _AUTO_STATE.get("users", 0) + delta)
+        try:
+            if _AUTO_STATE["on"] and (n > 0) != _AUTO_STATE.get("armed", False):
+                sys.monitoring.set_events(_TOOL_ID, _AUTO_STATE["events"] if n > 0 else 0)
+                _AUTO_STATE["armed"] = n > 0
+        except Exception as e:  # noqa: BLE001
+            log.info("agent trace: monitoring olayları değiştirilemedi (%s)", type(e).__name__)
+
+
+# sys.monitoring geri çağırımlarını bir kez kurar; kurulamazsa otomatik yakalama kapalı kalır.
+def _install_auto() -> bool:
+    if _AUTO_STATE["on"] is not None:
+        return _AUTO_STATE["on"]
+    with _INSTALL_LOCK:
+        if _AUTO_STATE["on"] is None:
+            try:
+                m = sys.monitoring
+                if m.get_tool(_TOOL_ID) is not None:
+                    raise RuntimeError("tool id dolu")
+                m.use_tool_id(_TOOL_ID, "airlab-agent-trace")
+                ev = m.events
+                for e, cb in ((ev.PY_START, _mon_start), (ev.PY_RETURN, _mon_return), (ev.PY_UNWIND, _mon_unwind),
+                              (ev.PY_YIELD, _mon_yield), (ev.PY_RESUME, _mon_resume), (ev.PY_THROW, _mon_resume)):
+                    m.register_callback(_TOOL_ID, e, cb)
+                _AUTO_STATE["events"] = (ev.PY_START | ev.PY_RETURN | ev.PY_UNWIND | ev.PY_YIELD | ev.PY_RESUME
+                                         | ev.PY_THROW)
+                _AUTO_STATE["on"] = True
+            except Exception as e:  # noqa: BLE001 — Python < 3.12 ya da başka bir araç aynı kimliği kullanıyor
+                log.info("agent trace: otomatik fonksiyon yakalama kurulamadı (%s)", type(e).__name__)
+                _AUTO_STATE["on"] = False
+    return _AUTO_STATE["on"]
 
 
 # ------------------------------------------------------------------ LangChain callback

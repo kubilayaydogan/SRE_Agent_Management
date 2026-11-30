@@ -243,7 +243,9 @@ def _summary_col():
         "node_function", p["node_function"], "function_ref", p["function_ref"],
         # fn_call: node içi fonksiyon çağrısı (ad, tür, tanım yeri, iç içe derinlik, başlangıç anı)
         "name", p["name"], "kind", p["kind"], "fn", p["fn"], "depth", p["depth"], "started_at", p["started_at"],
-        "fn_dropped", p["fn_dropped"], "arg_key", p["args"]["key"]))
+        "fn_dropped", p["fn_dropped"], "arg_key", p["args"]["key"],
+        # otomatik yakalanan çağrı yolu: ağaç sırası, çağrı sayısı, en uzun çağrı, hatalı çağrı sayısı
+        "sort", p["sort"], "auto", p["auto"], "count", p["count"], "max_ms", p["max_ms"], "failed", p["failed"]))
 
 
 # Olay listesinde dönülecek (payload'sız) kolonları döner.

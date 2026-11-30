@@ -74,15 +74,35 @@ def test_analysis_graph_nodes_state_transitions_llm(tmp_path):
     ref = by(evs, "routing")[0]["payload"]["function_ref"]
     assert ref["name"] == "needs_extra" and ref["file"] == "airlab_agent/graph.py"
     # node içi fonksiyon çağrıları (@traced): çağıran node'a bağlı, girdi / çıktı yalnız özet
-    calls = {e["payload"]["name"]: e for e in by(evs, "fn_call")}
+    calls = {e["payload"]["name"]: e for e in by(evs, "fn_call") if not e["payload"].get("auto")}
     assert {"build_queries", "extract", "assess_quality", "score_all", "detect", "report.build"} <= set(calls)
     assert calls["build_queries"]["node"] == "collect" and calls["extract"]["node"] == "analyze"
     assert calls["extract"]["node_exec_id"] == a_start["node_exec_id"] and calls["extract"]["status"] == "ok"
     ex_call = calls["extract"]["payload"]
-    assert ex_call["fn"]["file"] == "airlab_agent/features.py" and ex_call["depth"] == 1 and ex_call["kind"] == "fn"
+    assert ex_call["fn"]["file"] == "airlab_agent/features.py" and ex_call["kind"] == "fn"
     assert ex_call["args"]["results"]["_type"] == "dict" and "records" not in json.dumps(ex_call["args"])
     assert ex_call["result"]["_type"] == "dict" and calls["extract"]["duration_ms"] >= 0
-    assert rec.fn_calls == len(by(evs, "fn_call")) and rec.fn_dropped == 0
+    assert rec.fn_calls == len(calls_all := [e for e in by(evs, "fn_call") if not e["payload"].get("auto")])
+    assert calls_all and rec.fn_dropped == 0
+    # otomatik yakalama: node çalışırken proje kodundaki HER fonksiyon, çağrı yolu başına tek satır
+    auto = [e for e in by(evs, "fn_call") if e["payload"].get("auto")]
+    assert rec.auto_fn and rec.fn_auto == len(auto) > 50
+    col = [e for e in auto if e["node"] == "collect"]
+    names = {e["payload"]["name"] for e in col}
+    assert {"q_http", "q_spans", "iso", "Engine.evaluate"} <= names                 # işaretsiz yardımcılar da görünür
+    assert not names & {"collect", "TraceRecorder.emit", "safe_copy"}                  # node'un kendisi ve kayıt altyapısı yok
+    assert all(e["payload"]["fn"]["file"].startswith(("airlab_agent/", "sre_platform/")) for e in auto)
+    assert all(e["node_exec_id"] == c_end["node_exec_id"] and e["sequence"] < c_end["sequence"] for e in col)
+    # ağaç: çocuk, üstünün yolunu taşır ve bir düzey derindedir; @traced çağrısı da aynı ağaçtadır
+    bq = calls["build_queries"]["payload"]
+    kids = [e["payload"] for e in col if e["payload"]["sort"].startswith(bq["sort"] + ".")]
+    assert {"q_http", "q_spans"} <= {k["name"] for k in kids if k["depth"] == bq["depth"] + 1}
+    assert ex_call["depth"] == len(ex_call["sort"].split(".")) >= 1
+    root = next(e["payload"] for e in col if e["payload"]["depth"] == 1)
+    assert "." not in root["sort"] and root["count"] == 1 and root["total_ms"] >= root["max_ms"] > 0
+    iso = [e["payload"] for e in col if e["payload"]["name"] == "iso"]
+    assert max(p["count"] for p in iso) >= 2 and all(p["failed"] == 0 and p["started_at"] for p in iso)
+    assert len({e["payload"]["sort"] for e in col}) == len(col)                        # yol başına tek satır
     # tekrar çalışan node: extra_evidence attempt'leri artar (row_lock senaryosunda en az bir kez)
     ex = by(evs, "node_start", node="extra_evidence")
     assert [e["attempt"] for e in ex] == list(range(1, len(ex) + 1)) and len(ex) >= 1
@@ -312,6 +332,7 @@ def test_traced_decorator_sync_async_error_limit_and_noop():
         calls = by(evs, "fn_call")
         assert [c["payload"]["name"] for c in calls] == ["inner", "dis.cagri", "boom"]     # iç çağrı önce biter
         assert [c["payload"]["depth"] for c in calls] == [2, 1, 1] and calls[1]["payload"]["kind"] == "tool"
+        assert calls[0]["payload"]["sort"].startswith(calls[1]["payload"]["sort"] + ".")     # üstünün altında
         assert calls[0]["payload"]["args"] == {"token": "***", "rows": {"_type": "list", "len": 3}}   # hassas ad maskeli
         assert calls[0]["payload"]["started_at"] >= calls[1]["payload"]["started_at"]
         assert calls[2]["status"] == "error" and calls[2]["payload"]["error"]["error_type"] == "ValueError"
@@ -322,3 +343,92 @@ def test_traced_decorator_sync_async_error_limit_and_noop():
         assert rec.fn_dropped == 1 and len(by(evs, "fn_call")) == 3
     finally:
         ACTIVE.reset(tok)
+
+
+def test_auto_function_capture_tree_async_errors_and_switch(monkeypatch):
+    """Otomatik yakalama: işaretsiz fonksiyonlar çağrı yolu başına toplanır; coroutine askıdayken çağıran taraf kendi
+    düğümüne döner; hata sayılır ve aynen yükselir; kapatılınca hiçbir satır yazılmaz."""
+    import asyncio
+    import airlab_agent.agent_trace as at
+    from airlab_agent.agent_trace import ACTIVE, TraceRecorder
+    monkeypatch.setattr(at, "_AUTO_ROOTS", at._AUTO_ROOTS + ["tests"])
+
+    def leaf(x):
+        return x + 1
+
+    def mid(x):
+        return leaf(x) + leaf(x)
+
+    async def aleaf(x):
+        await asyncio.sleep(0)
+        return leaf(x)
+
+    async def amain():
+        a, b = await asyncio.gather(aleaf(1), aleaf(2))
+        return a + b + mid(1)
+
+    def bad():
+        raise KeyError("yok")
+
+    def gen():
+        yield leaf(1)
+        yield leaf(2)
+
+    for f in (leaf, mid, aleaf, amain, bad, gen):
+        at._CODE.pop(f.__code__, None)                    # önceki testte "izlenmez" diye önbelleğe alınmış olabilir
+
+    def run(rec):
+        tok = ACTIVE.set(rec)
+        rec._execs["t1"] = {"node": "n1", "step": 1, "attempt": 1, "t0": 0.0}
+        monkeypatch.setattr(at, "_current_exec", lambda r: ("t1", r._execs["t1"]))
+        try:
+            assert asyncio.run(amain()) == 9
+            with pytest.raises(KeyError):
+                bad()
+            assert [v for v in gen()] == [2, 3] and mid(5) == 12
+        finally:
+            ACTIVE.reset(tok)
+        rec.flush_functions("t1")
+
+    evs, sink = rec_sink()
+    rec = TraceRecorder("r-auto", sink, graph="g")
+    if not rec.auto_fn:
+        pytest.skip("sys.monitoring yok (Python < 3.12)")
+    run(rec)
+    rows = [e["payload"] for e in by(evs, "fn_call")]
+    assert all(r["auto"] and r["kind"] == "fn" for r in rows) and all(e["node"] == "n1" for e in by(evs, "fn_call"))
+    assert [r["sort"] for r in rows] == sorted(r["sort"] for r in rows)                # ağaç sırasıyla yazılır
+    by_name = {}
+    for r in rows:
+        by_name.setdefault(r["name"].rsplit(".", 1)[-1], []).append(r)
+    top = {n: r for n, rs in by_name.items() for r in rs if r["depth"] == 1}
+    assert set(top) == {"amain", "bad", "gen", "mid"}
+    assert top["bad"]["failed"] == 1 and top["gen"]["failed"] == 0 and top["mid"]["count"] == 1
+    am = top["amain"]
+    under = lambda p: [r for r in rows if r["sort"].startswith(p["sort"] + ".") and r["depth"] == p["depth"] + 1]  # noqa: E731
+    assert {r["name"].rsplit(".", 1)[-1]: r["count"] for r in under(am)} == {"aleaf": 2, "mid": 1}
+    al = next(r for r in under(am) if r["name"].endswith("aleaf"))
+    assert [(r["name"].rsplit(".", 1)[-1], r["count"]) for r in under(al)] == [("leaf", 2)] and al["fn"]["is_async"]
+    # aynı fonksiyon farklı üstlerin altında ayrı satırdır: mid→leaf (amain içinde ×2, üst düzeyde ×2), gen→leaf ×2
+    assert sorted(r["count"] for r in by_name["leaf"]) == [2, 2, 2, 2]
+    assert rec.fn_auto == len(rows) and rec.fn_calls == 0
+    # node özeti yazıldıktan sonra o node için yeni satır açılmaz; sınır aşılınca yol sayılır, yazılmaz
+    tok = ACTIVE.set(rec)
+    try:
+        assert mid(1) == 4
+        rec._fn_done.clear()
+        monkeypatch.setattr(at, "MAX_FN_NODES", 1)
+        assert mid(1) == 4
+    finally:
+        ACTIVE.reset(tok)
+    rec.flush_functions()
+    assert [e["payload"]["name"].rsplit(".", 1)[-1] for e in by(evs, "fn_call")][len(rows):] == ["mid"]
+    assert rec.fn_dropped == 2
+    # kapalı: hiçbir otomatik satır yok
+    monkeypatch.setenv("SRE_AGENT_TRACE_FUNCS", "0")
+    monkeypatch.setattr(at, "MAX_FN_NODES", 600)
+    evs2, sink2 = rec_sink()
+    rec2 = TraceRecorder("r-off", sink2, graph="g")
+    assert rec2.auto_fn is False
+    run(rec2)
+    assert by(evs2, "fn_call") == []

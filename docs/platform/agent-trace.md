@@ -157,11 +157,42 @@ Fonksiyon bilgisi kayıt sırasında yazılır; bu değişiklikten önceki run'l
 
 - Satırlar başlangıç anına göre sıralanır; iç çağrılar girintilidir. Art arda gelen aynı çağrılar tek satırda toplanır (`execute_dql() ×14`, yanında en uzun çağrının süresi); satır açılınca çağrılar signal adıyla listelenir.
 - Olayda girdi ve çıktının **özeti** vardır, içeriği yoktur: skaler değer aynen, koleksiyonda tür ve uzunluk (dict'te ilk 20 anahtar), nesnede yalnız tür adı. İçerik gerekiyorsa node'un State In / Node Update kaydına bakılır. Özet de diğer olaylar gibi maskelenir (hassas parametre adları `***`, `dql` şablona çevrilir).
-- Run başına en fazla 400 `fn_call` olayı yazılır; fazlası `run_end.fn_dropped` alanında sayılır.
+- Run başına en fazla 400 `@traced` çağrı olayı yazılır (otomatik satırların sınırı ayrıdır, 13. bölüm); fazlası `run_end.fn_dropped` alanında sayılır.
 - Kaydedici yokken (`SRE_AGENT_TRACE=0`, testler, CLI dışı kullanım) dekoratör fonksiyonu aynen çağırır.
-- Yeni bir fonksiyonu görünür yapmak için tanımına `@traced()` eklemek yeterlidir (dış sisteme giden çağrıda `@traced("ad", kind="tool")`). Dekoratör yalnız etkin kaydedicinin bağlamında çalışır; ayrı bir thread'e taşınan iş, bağlam kopyalanmadıysa görünmez.
+- Proje fonksiyonları kendiliğinden listelenir (13. bölüm). Çağrıları tek tek ve girdi özetiyle görmek için tanımına `@traced()` eklenir (dış sisteme giden çağrıda `@traced("ad", kind="tool")`). Dekoratör yalnız etkin kaydedicinin bağlamında çalışır; ayrı bir thread'e taşınan iş, bağlam kopyalanmadıysa görünmez.
 - "Tüm olaylar" görünümünde **Fonksiyon** filtresi yalnız bu olayları gösterir.
 
 **İlgili kayıtlar.** Adım satırında o node'daki guardrail değerlendirmesi (durdurma ve maskeleme sayısıyla) ve memory işlemi sayısı görünür; bağlantılar Guardrails › Kayıtlar (`?tab=logs&run_id=`) ve Agent Memory sayfalarını açar. Middleware kayıtlarında node bilgisi olmadığı için sayı başlık kartında run düzeyindedir (`/agent-middleware?run_id=`). MCP çağrıları `execute_dql` satırlarıdır; ham kayıt MCP Çağrıları sayfasındadır.
 
 Şema değişmedi: `fn_call` yeni bir `event_type` değeridir, sayılar mevcut tablolardan okunur. Bu değişiklikten önceki run'larda fonksiyon satırları yoktur.
+
+## 13. Node içinde çalışan tüm fonksiyonlar (2026-11-30)
+
+12. bölümdeki liste yalnız `@traced` ile işaretli fonksiyonları gösteriyordu. Artık node çalışırken **proje kodundaki her fonksiyon çağrısı** yakalanır; işaret koymak gerekmez.
+
+**Nasıl yakalanır.** Kaydedici Python'un `sys.monitoring` arayüzünü kullanır (Python 3.12+). Yalnız `airlab_agent/` ve `sre_platform/` altındaki dosyalar izlenir; kütüphane kodu (LangGraph, httpx, pydantic …) ilk çağrısında kapatılır. Şunlar listeye girmez: node'un kendi fonksiyonu (adım başlığında zaten yazar), kaydın kendi kodu (`agent_trace.py` ve olay yazılırken çağrılan maskeleme), `lambda` ve comprehension gövdeleri.
+
+**Ne yazılır.** Çağrılar tek tek yazılmaz. Her **çağrı yolu** (üst fonksiyon → fonksiyon) için bir `fn_call` olayı vardır:
+
+| Alan | Anlamı |
+|---|---|
+| `auto: true` | Otomatik yakalanan satır |
+| `sort` | Ağaçtaki yol (`0000.0005.0006`); arayüz satırları bu sırayla dizer |
+| `depth` | Düzey (1 = node'un doğrudan çağırdığı) |
+| `count` | Bu yoldan kaç çağrı yapıldı |
+| `total_ms`, `max_ms` | Toplam ve en uzun çağrı süresi. Async fonksiyonda süre, beklemede geçen zamanı da kapsar |
+| `failed` | Hata ile çıkan çağrı sayısı |
+| `fn` | Ad (`Sınıf.metot`), dosya, satır |
+
+Aynı fonksiyon farklı üstlerin altında ayrı satırdır. Girdi ve çıktı kaydedilmez. Olaylar node biterken (`node_end`'den önce) ağaç sırasıyla yazılır.
+
+**`@traced` ne işe yarar.** İşaretli fonksiyonlar aynı ağaçta yer alır ama **çağrı başına** ayrı olay yazar ve girdi / çıktı özetini taşır (ör. her DQL sorgusu signal adıyla). Bir fonksiyonun çağrılarını tek tek görmek gerekiyorsa işaretlenir; yalnız listede görünmesi için gerekmez.
+
+**Arayüz.** Adımın altında çağrı ağacı vardır. Başlangıçta ilk iki düzey açıktır; `▸` bir dalı açar, **tümünü aç** hepsini gösterir. Birden çok kez çağrılan satırda `×N` ve toplam süre yazar (1 ms'nin altı `<1 ms`).
+
+**Sınırlar ve maliyet.**
+
+- Node yürütmesi başına en fazla 600 çağrı yolu tutulur; fazlası `run_end.fn_dropped` alanında sayılır. `run_end.fn_paths` yazılan satır sayısıdır.
+- Ölçülen ek süre: kayıt açıkken proje fonksiyonu çağrısı başına yaklaşık 3 µs. Etkin kaydedici yokken izleme kapalıdır ve ek süre yoktur.
+- `SRE_AGENT_TRACE_FUNCS=0` otomatik yakalamayı kapatır; `@traced` olayları yazılmaya devam eder.
+- Kaydedicinin bağlamı taşınmayan bir thread'de çalışan kod görünmez (12. bölümdeki kısıt aynen geçerlidir).
