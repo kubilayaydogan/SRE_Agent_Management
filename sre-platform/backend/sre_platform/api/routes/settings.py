@@ -430,6 +430,7 @@ async def patch_connector(cid: uuid.UUID, body: ConnectorPatch, u: User = Depend
         c.last_check = {**(c.last_check or {}), "stale": True}
     c.revision += 1
     await s.flush()
+    await s.refresh(c)                                 # updated_at DB'de üretilir; flush sonrası yeniden okunmalı
     await service.audit(s, actor=u.username, action="connector_update", section="connectors", target=c.name,
                         revision=c.revision, before=before, after=_conn_snapshot(c))
     return conn_svc.out(c)
@@ -557,6 +558,7 @@ async def patch_profile(pid: uuid.UUID, body: LlmProfilePatch, request: Request,
         p.last_check = {**(p.last_check or {}), "ok": False, "stale": True}
     p.revision += 1
     await s.flush()
+    await s.refresh(p)                                 # updated_at DB'de üretilir; flush sonrası yeniden okunmalı
     await service.audit(s, actor=u.username, action="llm_profile_update", section="llm", target=p.name,
                         revision=p.revision, before=before, after=_prof_snapshot(p))
     return llm_svc.out(p)

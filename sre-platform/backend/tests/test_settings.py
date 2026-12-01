@@ -147,6 +147,15 @@ def test_secrets_are_never_returned_and_ssrf_blocked(api_settings, tmp_path, set
         r = await c.patch(f"/api/settings/connectors/{ok.json()['id']}", headers=h,
                           json={"revision": 1, "allowed_tools": ["execute-dql"]})
         assert r.status_code == 422
+        # geçerli değişiklik kaydedilir: revision artar, eski revision ile ikinci istek çakışır
+        r = await c.patch(f"/api/settings/connectors/{ok.json()['id']}", headers=h,
+                          json={"revision": 1, "timeout_s": 30, "endpoint": "https://mcp.example.com/mcp2"})
+        assert r.status_code == 200, r.text
+        assert r.json()["endpoint"].endswith("/mcp2") and r.json()["timeout_s"] == 30 and r.json()["revision"] == 2
+        assert r.json()["updated_at"]
+        r = await c.patch(f"/api/settings/connectors/{ok.json()['id']}", headers=h,
+                          json={"revision": 1, "timeout_s": 45})
+        assert r.status_code == 409
     with_client(api_settings, tmp_path, fn)
 
 
