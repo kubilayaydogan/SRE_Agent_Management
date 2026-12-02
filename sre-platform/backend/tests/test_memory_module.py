@@ -243,6 +243,12 @@ def test_chat_history_retrieval_events_and_untrusted_exclusion(api_settings, tmp
     rr = rets[0]
     assert rr.thread_id == str(r["tid"]) and rr.strategy == "fts_fingerprint"
     assert [st["stage"] for st in rr.stages][:3] == ["query", "namespace_filter", "metadata_filter"]
+    # Search aşaması: gerçekten gönderilen SQL komutları (şablon); parametre değeri ve soru metni kayıtta yok
+    sql = next(st for st in rr.stages if st["stage"] == "search")["output"]["sql"]
+    assert sql and all(q["sql"].split()[0] in ("SELECT", "UPDATE", "WITH") and q["duration_ms"] >= 0 for q in sql)
+    assert any("agent_episodes" in q["sql"] for q in sql)
+    joined = " ".join(q["sql"] for q in sql)
+    assert "Geçen hafta" not in joined and str(r["uid"]) not in joined
     assert rr.injection and rr.injection.get("status") in ("injected", "not_injected")
     excluded = [x for x in (rr.excluded or []) if "untrusted" in str(x)]
     assert excluded, "untrusted + unverified semantic kayıt dışlanmalı"

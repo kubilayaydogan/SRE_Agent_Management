@@ -146,7 +146,11 @@ describe("AgentMemoryPage", () => {
       duration_ms: 12, status: "ok", error: null, injection_status: "injected", injected_tokens: 120, filters: {}, selected: [{ ref: "inv:1" }],
       // danışma (recall) kaydında sorgu yapılandırılmış nesnedir
       query: { apps: ["checkin-service"], terms: null, question: "Son 5 dakikada neler oldu", mechanism: "pool_saturation", since_days: null },
-      excluded: [], stages: [{ stage: "query" }, { stage: "namespace_filter" }], injection: { status: "injected" },
+      excluded: [],
+      stages: [{ stage: "query" }, { stage: "namespace_filter" },
+        { stage: "search", duration_ms: 20, output: { strategy: "fts_fingerprint", counts: { episodes: 1 },
+          sql: [{ sql: "SELECT sre.agent_episodes.id FROM sre.agent_episodes WHERE sre.agent_episodes.mechanism IN (%(mechanism_1)s)", duration_ms: 3.2, rows: 4 }] } }],
+      injection: { status: "injected" },
       query_embedding: { status: "not_applicable", note: "embedding kullanılmıyor" }, events: [],
     } as RetrievalDetail;
     const f = mockFetch([
@@ -164,6 +168,11 @@ describe("AgentMemoryPage", () => {
     expect(screen.getByText("Son 5 dakikada neler oldu")).toBeInTheDocument();
     expect(screen.getByText("pool_saturation")).toBeInTheDocument();
     expect(screen.queryByText(/since_days/)).not.toBeInTheDocument();
+    // Search aşaması: gönderilen SQL komutu, süresi ve satır sayısı
+    await userEvent.setup().click(screen.getByText("3. search"));
+    const sqlBox = await screen.findByRole("region", { name: "Gönderilen SQL komutları" });
+    expect(within(sqlBox).getByText(/FROM sre\.agent_episodes WHERE/)).toBeInTheDocument();
+    expect(within(sqlBox).getByText("4 satır")).toBeInTheDocument();
     const urls = f.mock.calls.map((c) => String(c[0]));
     const listUrl = urls.find((x) => x.includes("/api/memory/retrievals?"))!;
     expect(listUrl).toContain("run_id=chat-1");

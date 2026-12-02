@@ -21,7 +21,7 @@ from ..agent.memory import MemoryService
 from ..db.models import MemoryRecord
 from ..db.session import transaction
 from . import context as mctx
-from . import events, policy
+from . import events, policy, sqlcap
 from .registry import DEFAULT_TENANT, EMBEDDED_AGENT
 
 log = logging.getLogger("sre.memory.observed")
@@ -169,6 +169,11 @@ class ObservedMemoryService(MemoryService):
         t1 = time.perf_counter()
         from ..repositories import episodes as ep_repo
         thr_token = ep_repo.THRESHOLD.set(float(threshold)) if threshold is not None else None
+        # Search aşamasında veritabanına gönderilen komutlar (şablon; parametre değeri yok). Blok, semantic kayıt
+        # araması bitene kadar açık kalır.
+        sqlcap.install(self.sm)
+        cap = sqlcap.capture()
+        sql = cap.__enter__()
         try:
             if eff_scope:
                 out = await super().recall(user_id=user_id, question=question, scope=eff_scope, apps=apps,
@@ -181,7 +186,8 @@ class ObservedMemoryService(MemoryService):
         except Exception as e:
             events.publish("MEMORY_BACKEND_ERROR", status="error", error=e, retrieval_id=rid,
                            duration_ms=(time.perf_counter() - t1) * 1000)
-            stages.append({"stage": "search", "status": "error", "output": {"error": type(e).__name__}})
+            cap.__exit__(None, None, None)
+            stages.append({"stage": "search", "status": "error", "output": {"error": type(e).__name__, "sql": sql}})
             self._finish(rid, origin, cfg, stages, {}, [], t0, top_k, eff_scope, user_id, question, error=e)
             raise
         finally:
@@ -200,9 +206,10 @@ class ObservedMemoryService(MemoryService):
                 out["semantic"] = sem
                 out["counts"] = {**out.get("counts", {}), "semantic": len(sem)}
             excluded += sem_exc
+        cap.__exit__(None, None, None)
         search_ms = (time.perf_counter() - t1) * 1000
         stages.append({"stage": "search", "status": "ok", "duration_ms": round(search_ms, 2), "output": {
-            "strategy": "fts_fingerprint", "counts": out.get("counts", {})}})
+            "strategy": "fts_fingerprint", "counts": out.get("counts", {}), "sql": sql}})
         ranking = {"episodes": "belirti parmak izi benzerliği (Jaccard tabanlı) ↓, sonra outcome, sonra yenilik",
                    "investigations": "mechanism/uygulama eşleşmesi + tam metin rank (ts_rank) / yenilik",
                    "runbooks": "mechanism eşleşmesi (3) + tam metin (1) puanı", "known_issues": "aynı",

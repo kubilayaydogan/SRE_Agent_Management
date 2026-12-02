@@ -1357,6 +1357,44 @@ function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
   );
 }
 
+type SqlRow = { sql: string; duration_ms?: number; rows?: number; dropped?: number };
+
+/** Pipeline aşaması. Search aşamasında veritabanına gönderilen SQL komutları ayrı, okunur biçimde listelenir. */
+function StageBody({ stage }: { stage: { stage: string; output?: unknown; [k: string]: unknown } }) {
+  const out = stage.output && typeof stage.output === "object" ? (stage.output as Record<string, unknown>) : null;
+  const sql = Array.isArray(out?.sql) ? (out!.sql as SqlRow[]) : null;
+  if (!sql) return <JsonView value={stage} open={2} maxH="max-h-72" />;
+  const { sql: _sql, ...rest } = out!;
+  const dropped = sql.reduce((n, q) => n + (q.dropped ?? 0), 0);
+  return (
+    <div className="space-y-2">
+      <JsonView value={{ ...stage, output: rest }} open={2} maxH="max-h-72" />
+      <section aria-label="Gönderilen SQL komutları">
+        <p className="pb-1 text-2xs text-muted">
+          Veritabanına gönderilen SQL komutları ({sql.length}). Parametre değerleri kaydedilmez; <span className="font-mono">%(ad)s</span> yer tutucudur.
+        </p>
+        {sql.length === 0 ? (
+          <p className="text-xs text-muted">Bu aşamada SQL komutu gönderilmedi.</p>
+        ) : (
+          <ol className="space-y-2">
+            {sql.map((q, i) => (
+              <li key={i} className="rounded border border-line">
+                <div className="flex gap-3 border-b border-line px-2 py-1 text-2xs text-muted">
+                  <span>#{i + 1}</span>
+                  {q.duration_ms != null && <span>{ms(q.duration_ms)}</span>}
+                  {q.rows != null && <span>{q.rows} satır</span>}
+                </div>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words px-2 py-1 font-mono text-2xs">{q.sql}</pre>
+              </li>
+            ))}
+          </ol>
+        )}
+        {dropped > 0 && <p className="pt-1 text-2xs text-muted">{dropped} komut daha gönderildi; kayıt sınırı nedeniyle gösterilmiyor.</p>}
+      </section>
+    </div>
+  );
+}
+
 /** Retrieval sorgusu: düz metin ya da yapılandırılmış sorgu (soru + dolu olan filtreler). */
 function QueryCell({ q }: { q: string | Record<string, unknown> | null }) {
   if (q == null || q === "") return <>—</>;
@@ -1531,7 +1569,7 @@ function RetrievalDialog({ id, onClose }: { id: string; onClose: () => void }) {
             <CardBody className="space-y-2">
               {(d.stages ?? []).map((s, i) => (
                 <Disclosure key={i} title={`${i + 1}. ${s.stage}`} meta={s.duration_ms != null ? ms(s.duration_ms) : undefined} defaultOpen={i === 0}>
-                  <JsonView value={s} open={2} maxH="max-h-72" />
+                  <StageBody stage={s} />
                 </Disclosure>
               ))}
             </CardBody>
