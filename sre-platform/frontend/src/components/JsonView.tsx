@@ -1,6 +1,6 @@
 /* Katlanabilir JSON ağacı + ham JSON + arama + maskeli JSON kopyalama. Veri sunucuda maskelenmiştir; burada yeniden
    biçimlendirilmez (kopyalanan metin ekrandakiyle aynıdır). */
-import { ChevronRight, Copy } from "lucide-react";
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button, Input, Segmented } from "@/components/ui/primitives";
@@ -56,11 +56,12 @@ function Scalar({ v, q }: { v: unknown; q: string }) {
   );
 }
 
-function Node({ k, v, depth, q, open0, isArrayItem = false }: { k: string | null; v: unknown; depth: number; q: string; open0: number; isArrayItem?: boolean }) {
+/** all: "Tümünü aç" (true) / "Tümünü daralt" (false; kök açık kalır) düğmesinin son seçimi; null → varsayılan derinlik. */
+function Node({ k, v, depth, q, open0, all, isArrayItem = false }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean }) {
   const isObj = v !== null && typeof v === "object";
   const auto = depth < open0 || (q !== "" && countHits(v, q) > 0);
   const [open, setOpen] = useState<boolean | null>(null);
-  const isOpen = open ?? auto;
+  const isOpen = open ?? (all === null ? auto : all || depth === 0);
   const label = k !== null && (
     <span className="text-ink-2">
       {isArrayItem ? k : <Hi text={k} q={q} />}:{" "}
@@ -89,7 +90,7 @@ function Node({ k, v, depth, q, open0, isArrayItem = false }: { k: string | null
       {isOpen && (
         <div className="ml-1.5 border-l border-line pl-1">
           {entries.map(([kk, x]) => (
-            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} isArrayItem={Array.isArray(v)} />
+            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} all={all} isArrayItem={Array.isArray(v)} />
           ))}
           <span className="pl-1 text-muted">{brace[1]}</span>
         </div>
@@ -107,6 +108,8 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
 }) {
   const [mode, setMode] = useState<Mode>("tree");
   const [q, setQ] = useState("");
+  // gen: düğmeye her basışta ağaç yeniden kurulur; tek tek açılıp kapatılmış düğümler de seçime uyar
+  const [fold, setFold] = useState<{ all: boolean | null; gen: number }>({ all: null, gen: 0 });
   const raw = useMemo(() => JSON.stringify(value, null, 2) ?? "null", [value]);
   const ql = q.trim().toLowerCase();
   // Sayı, o an görünen metne göre hesaplanır: ağaçta anahtar ve değerler, ham görünümde JSON metninin tamamı.
@@ -130,6 +133,16 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
           </span>
         )}
         <Input aria-label={`${title ?? "JSON"} içinde ara`} placeholder="Ara" value={q} onChange={(e) => setQ(e.target.value)} className="h-7 w-32 text-xs" />
+        {mode === "tree" && (
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setFold((f) => ({ all: true, gen: f.gen + 1 }))} title="Tümünü aç" aria-label={`${title ?? "JSON"} tümünü aç`}>
+              <ChevronsUpDown className="size-3.5" />
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setFold((f) => ({ all: false, gen: f.gen + 1 }))} title="Tümünü daralt" aria-label={`${title ?? "JSON"} tümünü daralt`}>
+              <ChevronsDownUp className="size-3.5" />
+            </Button>
+          </>
+        )}
         <Segmented<Mode> label="görünüm" value={mode} onChange={setMode} options={[{ value: "tree", label: "Ağaç" }, { value: "raw", label: "Ham JSON" }]} />
         <Button size="sm" variant="ghost" onClick={copy} title="Maskeli JSON'u kopyala" aria-label={`${title ?? "JSON"} kopyala`}>
           <Copy className="size-3.5" />
@@ -141,7 +154,7 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
             <Hi text={raw} q={ql} />
           </pre>
         ) : (
-          <Node k={null} v={value} depth={0} q={ql} open0={open} />
+          <Node key={fold.gen} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} />
         )}
       </div>
     </div>

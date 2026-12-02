@@ -48,3 +48,25 @@ describe("JsonView arama", () => {
     expect(container.querySelector("pre mark")?.textContent).toBe("running");
   });
 });
+
+describe("JsonView tümünü aç / daralt", () => {
+  it("tek tuşla tüm düğümleri açar, tek tuşla daraltır (kök açık kalır); ham görünümde düğmeler yok", () => {
+    const { container } = render(<JsonView value={value} title="State" open={1} />);
+    const openCount = () => container.querySelectorAll('[aria-expanded="true"]').length;
+    expect(container.textContent).not.toContain("checkin-service");
+    fireEvent.click(screen.getByLabelText("State tümünü aç"));
+    expect(container.textContent).toContain("checkin-service");
+    expect(openCount()).toBe(4); // kök, route, focus_apps, items
+    fireEvent.click(screen.getByLabelText("State tümünü daralt"));
+    expect(openCount()).toBe(1);
+    expect(container.textContent).toContain("status");
+    expect(container.textContent).not.toContain("analyze");
+    // elle açılan düğüm, sonraki "tümünü daralt" ile yeniden kapanır
+    fireEvent.click(screen.getByText("route:").closest("button")!);
+    expect(container.textContent).toContain("analyze");
+    fireEvent.click(screen.getByLabelText("State tümünü daralt"));
+    expect(container.textContent).not.toContain("analyze");
+    fireEvent.click(screen.getByText("Ham JSON"));
+    expect(screen.queryByLabelText("State tümünü aç")).toBeNull();
+  });
+});
