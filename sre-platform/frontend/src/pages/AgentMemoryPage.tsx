@@ -1263,8 +1263,21 @@ function CheckpointsTab({ agent }: { agent: string }) {
 function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
   const [origin, setOrigin] = useState("");
   const [page, setPage] = useState(1);
-  const [sel, setSel] = useState<string | null>(null);
-  const list = useMemRetrievals(agent, { origin: origin || undefined, range, page, size: 50 });
+  // Agent Trace'ten gelen bağlantı: ?run_id=… listeyi o run'a daraltır, ?retrieval=… kaydı doğrudan açar.
+  // Run filtresi varken zaman aralığı uygulanmaz (eski bir run'ın kaydı aralığın dışında kalabilir).
+  const [sp, setSp] = useSearchParams();
+  const run = sp.get("run_id") || "";
+  const [sel, setSel] = useState<string | null>(sp.get("retrieval"));
+  const clear = (...keys: string[]) =>
+    setSp(
+      (p) => {
+        const n = new URLSearchParams(p);
+        keys.forEach((k) => n.delete(k));
+        return n;
+      },
+      { replace: true },
+    );
+  const list = useMemRetrievals(agent, { origin: origin || undefined, run_id: run || undefined, range: run ? undefined : range, page, size: 50 });
   return (
     <div className="space-y-4">
       <Playground agent={agent} />
@@ -1273,11 +1286,24 @@ function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
           title="Retrieval history"
           description="Agent'ın gerçek retrieval işlemleri: pipeline aşamaları, seçilen / dışlanan kayıtlar ve context injection"
           actions={
+            <>
+            {run && (
+              <button
+                type="button"
+                onClick={() => (clear("run_id", "retrieval"), setPage(1))}
+                className="rounded border border-line px-2 py-1 font-mono text-2xs hover:bg-surface-2"
+                title="Run filtresini kaldır"
+                aria-label="Run filtresini kaldır"
+              >
+                Run: {short(run, 28)} ✕
+              </button>
+            )}
             <Select aria-label="Origin" value={origin} onChange={(e) => (setOrigin(e.target.value), setPage(1))} className="w-36">
               <option value="">Tüm kaynaklar</option>
               <option value="agent">agent (chat)</option>
               <option value="analysis">analysis</option>
             </Select>
+            </>
           }
         />
         {list.error ? (
@@ -1326,7 +1352,7 @@ function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
         )}
         {list.data && list.data.pages > 1 && <Pagination page={page} pages={list.data.pages} total={list.data.total} onPage={setPage} />}
       </Card>
-      {sel && <RetrievalDialog id={sel} onClose={() => setSel(null)} />}
+      {sel && <RetrievalDialog id={sel} onClose={() => (setSel(null), clear("retrieval"))} />}
     </div>
   );
 }
@@ -1546,13 +1572,13 @@ function EventsTable({ rows, onSelect }: { rows: MemoryEventRow[]; onSelect: (id
 function ActivityTab({ agent, range }: { agent: string; range: MemRange }) {
   const [type, setType] = useState("");
   const [status, setStatus] = useState("");
-  const [run, setRun] = useState("");
+  const [run, setRun] = useState(() => new URLSearchParams(window.location.search).get("run_id") ?? "");
   const [page, setPage] = useState(1);
   const [sel, setSel] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [liveRows, setLiveRows] = useState<MemoryEventRow[]>([]);
   const [liveState, setLiveState] = useState("closed");
-  const ev = useMemEvents(agent, { type: type ? [type] : undefined, status: status || undefined, run_id: run || undefined, range, page, size: 100 });
+  const ev = useMemEvents(agent, { type: type ? [type] : undefined, status: status || undefined, run_id: run || undefined, range: run ? undefined : range, page, size: 100 });
   useEffect(() => {
     if (!live) return;
     const ac = new AbortController();

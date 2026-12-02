@@ -887,7 +887,9 @@ function StepRow({ s, n, total, selected, onSelect }: { s: Step; n: string; tota
 function RelatedRow({ rel, node, runKey }: { rel: TraceRelated | undefined; node: string; runKey: string }) {
   const g = rel?.guardrail?.[node];
   const m = rel?.memory?.[node] ?? 0;
-  if (!g?.total && !m) return null;
+  const rid = rel?.retrieval?.[node];
+  const run = encodeURIComponent(runKey);
+  if (!g?.total && !m && !rid) return null;
   return (
     <div className="flex flex-wrap gap-x-3 pb-1 pl-11 text-2xs text-muted" role="note" aria-label={`${node} ilgili kayıtlar`}>
       {g && g.total > 0 && (
@@ -898,8 +900,17 @@ function RelatedRow({ rel, node, runKey }: { rel: TraceRelated | undefined; node
         </Link>
       )}
       {m > 0 && (
-        <Link to="/agent-memory" className="hover:underline" title="Bu node'daki memory okuma / yazma işlemleri (Agent Memory)">
+        <Link to={`/agent-memory?tab=activity&run_id=${run}`} className="hover:underline" title="Bu run'ın memory okuma / yazma işlemleri (Agent Memory › Memory Activity)">
           memory: {m} işlem
+        </Link>
+      )}
+      {rid && (
+        <Link
+          to={`/agent-memory?tab=retrieval&run_id=${run}&retrieval=${encodeURIComponent(rid)}`}
+          className="text-accent-text hover:underline"
+          title="Bu node'un memory'den neyi aradığı, hangi kayıtları seçtiği ve similarity değerleri (Agent Memory › Memory Retrieval)"
+        >
+          Memory Retrieval kaydını aç
         </Link>
       )}
     </div>

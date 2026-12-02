@@ -314,8 +314,9 @@ async def trace_detail(key: str, request: Request, u: User = Depends(perm(P.OBSE
 async def _related(s: AsyncSession, run_id: str) -> dict:
     """Adım listesinde "bu node'da kaç guardrail değerlendirmesi / memory işlemi var" bilgisini verir; kayıtların
     kendisi kendi sayfalarında kalır (bağlantı run_id ile). Node'u olmayan kayıtlar "" anahtarında toplanır.
+    `retrieval`: node'un son memory retrieval kaydının kimliği (Agent Memory › Memory Retrieval'da doğrudan açılır).
     Sayım hatası trace detayını bozmaz: savepoint geri alınır ve boş döner."""
-    out: dict = {"guardrail": {}, "memory": {}, "middleware": 0}
+    out: dict = {"guardrail": {}, "memory": {}, "middleware": 0, "retrieval": {}}
     try:
         async with s.begin_nested():
             ge = GuardrailEvaluation
@@ -329,10 +330,14 @@ async def _related(s: AsyncSession, run_id: str) -> dict:
                 for node, total in (await s.execute(select(model.node, func.count()).where(model.run_id == run_id)
                                                     .group_by(model.node))).all():
                     out["memory"][node or ""] = out["memory"].get(node or "", 0) + total
+            mr = MemoryRetrieval
+            for node, rid in (await s.execute(select(mr.node, mr.id).where(mr.run_id == run_id)
+                                              .order_by(mr.ts))).all():
+                out["retrieval"][node or ""] = str(rid)          # aynı node'da birden çok varsa sonuncusu
             out["middleware"] = (await s.execute(select(func.count()).select_from(MiddlewareExecution)
                                                  .where(MiddlewareExecution.run_id == run_id))).scalar_one()
     except Exception:  # noqa: BLE001 — yardımcı bilgi; trace detayı yine döner
-        return {"guardrail": {}, "memory": {}, "middleware": 0}
+        return {"guardrail": {}, "memory": {}, "middleware": 0, "retrieval": {}}
     return out
 
 

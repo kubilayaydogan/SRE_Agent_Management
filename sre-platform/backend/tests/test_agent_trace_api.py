@@ -135,7 +135,9 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     assert det["events"][-1]["summary"].get("fn_dropped") is None
     # İlgili kayıtlar: sayılar node adına göre; guardrail değerlendirmesi varsa anahtar gerçek bir node'dur
     rel = run["related"]
-    assert set(rel) == {"guardrail", "memory", "middleware"} and isinstance(rel["middleware"], int)
+    assert set(rel) == {"guardrail", "memory", "middleware", "retrieval"} and isinstance(rel["middleware"], int)
+    # retrieval: node → kayıt kimliği; retrieval'ı olan her node'un memory sayacı da vardır
+    assert set(rel["retrieval"]) <= set(rel["memory"]) and all(len(v) == 36 for v in rel["retrieval"].values())
     assert set(rel["guardrail"]) <= set(starts) | {""}
     assert all(set(v) == {"total", "stopped", "changed"} and v["total"] >= v["stopped"] for v in rel["guardrail"].values())
     # Canlı takip: tüm olaylar sırayla; Last-Event-ID=5 → yalnız 6.. (yineleme yok); bitince trace_done

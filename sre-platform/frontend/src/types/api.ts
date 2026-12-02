@@ -813,6 +813,8 @@ export interface TraceRelated {
   guardrail: Record<string, { total: number; stopped: number; changed: number }>;
   memory: Record<string, number>;
   middleware: number;
+  /** Node'un son memory retrieval kaydının kimliği. */
+  retrieval?: Record<string, string>;
 }
 
 /** Alt run: olayları üst run'ın akışına yerleştirilir. */

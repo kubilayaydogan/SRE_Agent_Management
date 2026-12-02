@@ -177,6 +177,25 @@ describe("AgentTracePage", () => {
     expect(await screen.findByText("Before · State In")).toBeInTheDocument();
   });
 
+  it("ilgili kayıtlar: retrieval yapan node'da Memory Retrieval kaydı doğrudan açılır", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    const withRel: TraceDetail = {
+      ...detail,
+      run: { ...detail.run, related: { guardrail: {}, memory: { collect: 3 }, middleware: 0, retrieval: { collect: "r-77" } } },
+    };
+    mockFetch([
+      ["/api/auth/me", USER],
+      ["/api/agent-traces/man-1", withRel],
+    ]);
+    wrap("/agent-trace/man-1");
+    const note = await screen.findByRole("note", { name: "collect ilgili kayıtlar" });
+    expect(within(note).getByRole("link", { name: "Memory Retrieval kaydını aç" }))
+      .toHaveAttribute("href", "/agent-memory?tab=retrieval&run_id=man-1&retrieval=r-77");
+    expect(within(note).getByRole("link", { name: "memory: 3 işlem" })).toHaveAttribute("href", "/agent-memory?tab=activity&run_id=man-1");
+    // retrieval'ı olmayan node'da bağlantı yok
+    expect(screen.getAllByRole("link", { name: "Memory Retrieval kaydını aç" })).toHaveLength(1);
+  });
+
   it("tek akış: danışma turunun analizi investigate adımının içinde, olayları kendi run'ından okunur", async () => {
     tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
     const at = (sec: number) => `2026-11-26T10:00:${String(sec).padStart(2, "0")}Z`;

@@ -137,4 +137,32 @@ describe("AgentMemoryPage", () => {
     expect(screen.getByText("2. namespace_filter")).toBeInTheDocument();
     expect(screen.getByText(/untrusted ve doğrulanmamış/)).toBeInTheDocument();
   });
+
+  it("Retrieval: Agent Trace bağlantısı kaydı doğrudan açar, listeyi run'a daraltır ve zaman aralığı uygulamaz", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    const det = {
+      retrieval_id: "r1", ts: "2026-11-25T10:00:00Z", agent_id: "sre-agent", origin: "agent", run_id: "chat-1", thread_id: "t1", trace_id: null, node: "recall",
+      strategy: "fts_fingerprint", namespaces: [], memory_types: ["episodic"], top_k: 5, returned_count: 1, empty: false,
+      duration_ms: 12, status: "ok", error: null, injection_status: "injected", injected_tokens: 120, query: "checkin", filters: {}, selected: [{ ref: "inv:1" }],
+      excluded: [], stages: [{ stage: "query" }, { stage: "namespace_filter" }], injection: { status: "injected" },
+      query_embedding: { status: "not_applicable", note: "embedding kullanılmıyor" }, events: [],
+    } as RetrievalDetail;
+    const f = mockFetch([
+      ["/api/auth/me", USER],
+      ["/api/memory/agents", AGENTS],
+      ["/api/memory/overview", OVERVIEW],
+      ["/api/memory/strategies", { implemented: [], not_implemented: [], agent_strategy: "fts_fingerprint" }],
+      ["/api/memory/retrievals/r1", det],
+      ["/api/memory/retrievals", { items: [det], total: 1, page: 1, size: 50, pages: 1 }],
+    ]);
+    wrap(<AgentMemoryPage />, "/?tab=retrieval&run_id=chat-1&retrieval=r1");
+    // tıklamadan: pipeline kaydı açık
+    expect(await screen.findByText("2. namespace_filter")).toBeInTheDocument();
+    const urls = f.mock.calls.map((c) => String(c[0]));
+    const listUrl = urls.find((x) => x.includes("/api/memory/retrievals?"))!;
+    expect(listUrl).toContain("run_id=chat-1");
+    expect(listUrl).not.toContain("range=");
+    // kayıt penceresi açıkken arka plan erişilebilirlik ağacından gizlenir
+    expect(screen.getByRole("button", { name: "Run filtresini kaldır", hidden: true })).toHaveTextContent("chat-1");
+  });
 });
