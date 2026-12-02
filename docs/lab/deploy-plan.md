@@ -1,8 +1,12 @@
 # Kurulum planı — bu ortam (APP_VM 172.20.229.26 · DB_VM 172.20.233.108 · Rocky 10.1 · Dynatrace SaaS)
 
 Bu belge `docs/lab/runbook.md`'nin bu ortama özel, sıralı hâlidir. Her adımın **kabul** satırı
-`docs/lab/acceptance-gate.md` tablosuna işlenir. Dynatrace environment id: `mfi74785`
-(`https://mfi74785.apps.dynatrace.com`, ingest/kurulum API'leri `https://mfi74785.live.dynatrace.com`).
+`docs/lab/acceptance-gate.md` tablosuna işlenir. Dynatrace environment id: `phl52860`
+(`https://phl52860.apps.dynatrace.com`, ingest/kurulum API'leri `https://phl52860.live.dynatrace.com`).
+
+> **Tenant değişimi (2026-12-01):** ilk tenant `mfi74785`'in trial süresi bitti; ortam `phl52860`'a taşındı. Mimari ve
+> veri gönderim yolları aynıdır. Bu belgedeki tarihli doğrulama notları (2026-11-21 – 2026-11-27) ilk tenant'ta
+> yapılmıştır ve o tenant'ın adıyla bırakılmıştır. Taşıma adımları: `docs/platform/sre-agent-runbook.md` §3.
 
 ## 0. Kararlar
 
@@ -13,7 +17,7 @@ Bu belge `docs/lab/runbook.md`'nin bu ortama özel, sıralı hâlidir. Her adım
 | OneAgent modu | APP_VM **full-stack**, DB_VM **infrastructure** | APP_VM'de Java code module (servis, JDBC, JVM) gerekli; DB_VM'de host metrikleri yeterli, PostgreSQL iç metrikleri extension + collector'dan gelir |
 | Micrometer yolu | **A: SaaS Metrics API v2** | OneAgent yerel ingest ucunun container'dan erişimi doğrulanmadı; A yolu yalnız HTTPS çıkışı ister |
 | PostgreSQL extension | `com.dynatrace.extension.postgres` (Hub: "PostgreSQL"), ActiveGate grubu `airlab`, endpoint `172.20.233.108:5432` | Resmî gereksinim: `pg_monitor`, `pg_stat_statements`, `dynatrace` şeması — `create-roles.sql`/`postgresql.lab.conf` bunları zaten yapıyor |
-| MCP | Remote MCP, `https://mfi74785.apps.dynatrace.com/platform-reserved/mcp-gateway/v0.1/servers/dynatrace-mcp/mcp`, `Authorization: Bearer <platform token>` | Resmî doküman (2026-11-09). Araç adları sabitlenmez, `tools/list` ile okunur |
+| MCP | Remote MCP, `https://phl52860.apps.dynatrace.com/platform-reserved/mcp-gateway/v0.1/servers/dynatrace-mcp/mcp`, `Authorization: Bearer <platform token>` | Resmî doküman (2026-11-09). Araç adları sabitlenmez, `tools/list` ile okunur |
 
 > **IP planı (güncel):** VM'ler bu Windows makinesinde Hyper-V **Default Switch** ağında (DHCP/NAT, 172.20.224.0/20).
 > APP_VM `172.20.229.26` (`app-vm`), DB_VM `172.20.233.108` (`db-vm`). Default Switch IP'leri Windows yeniden başlayınca
@@ -133,7 +137,7 @@ ALLOW storage:metrics:read, storage:logs:read, storage:spans:read, storage:event
       storage:entities:read, storage:system:read, storage:smartscape:read;
 ```
 Kapsam/izin eklendikten sonra yeni token gerekir (mevcut token'ın kapsamı değiştirilemez):
-`python3 scripts/mcp-probe.py --env mfi74785 gate --since 1h` → `IZIN_HATASI` kalmamalı (veri yokken `BOS` normal).
+`python3 scripts/mcp-probe.py --env phl52860 gate --since 1h` → `IZIN_HATASI` kalmamalı (veri yokken `BOS` normal).
 
 Tenant ayarı: *Settings → Log Monitoring* açık olmalı (PostgreSQL extension top queries log olarak gelir;
 container stdout logları OneAgent ile alınır — *Log ingest rules* altında `airlab-*` container'larının
@@ -143,7 +147,7 @@ dahil olduğunu kontrol edin).
 
 ```bash
 # Git Bash / Linux; openssl gerekir
-scripts/gen-vm-env.sh --app-ip 172.20.229.26 --db-ip 172.20.233.108 --dt-env mfi74785
+scripts/gen-vm-env.sh --app-ip 172.20.229.26 --db-ip 172.20.233.108 --dt-env phl52860
 scp deploy/out/db-vm.env  root@172.20.233.108:/opt/airlab/db-vm/db-vm.env
 scp deploy/out/app-vm.env root@172.20.229.26:/opt/airlab/app-vm/.env
 scp deploy/out/db-vm-oneagent.sh root@172.20.233.108:/root/
@@ -159,8 +163,8 @@ Parolalar rastgele ve iki dosyada aynıdır; `deploy/out/` git dışıdır. DB_V
 ```bash
 sudo dnf install -y git && sudo git clone <repo-url> /opt/airlab     # veya: scp/rsync ile kopyalayın
 cd /opt/airlab && mkdir -p deploy/evidence
-./scripts/vm-precheck.sh db  mfi74785     # DB_VM'de
-./scripts/vm-precheck.sh app mfi74785     # APP_VM'de
+./scripts/vm-precheck.sh db  phl52860     # DB_VM'de
+./scripts/vm-precheck.sh app phl52860     # APP_VM'de
 ```
 **Kabul:** iki VM'de de `SONUÇ: kuruluma geçilebilir`. Çıktıyı `deploy/evidence/precheck-{app,db}.txt` olarak saklayın.
 
@@ -280,8 +284,8 @@ Deney kayıtlarındaki UTC faz zamanlarını not edin.
 
 ```bash
 export DT_PLATFORM_TOKEN=<T4>      # komut satırına yazmayın; read -s ile girin
-python3 scripts/mcp-probe.py --env mfi74785 list                 # araçlar + sunucu bilgisi
-python3 scripts/mcp-probe.py --env mfi74785 gate --since 2h      # kapı sorgularının tamamı (E2 dahil pencere)
+python3 scripts/mcp-probe.py --env phl52860 list                 # araçlar + sunucu bilgisi
+python3 scripts/mcp-probe.py --env phl52860 gate --since 2h      # kapı sorgularının tamamı (E2 dahil pencere)
 ```
 Probe her sinyal için `VERI_VAR / BOS / HATA / IZIN_HATASI` yazar ve token'sız kanıt dosyasını
 `deploy/evidence/mcp-*.json` altına kaydeder. `docs/lab/acceptance-gate.md` "Telemetri / MCP kapısı" tablosunu

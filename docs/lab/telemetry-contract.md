@@ -203,6 +203,9 @@ Bu kapı geçilmeden Aşama 2 sonuçları "gerçek Dynatrace kanıtı" olarak su
 
 ## J. Gerçek tenant'ta doğrulanan sinyaller ve sorgu biçimleri (`mfi74785`, 2026-11-21, MCP `execute-dql`)
 
+> 2026-12-01'de ortam `phl52860` tenant'ına taşındı. Yeni tenant da Smartscape on Grail modelindedir; aynı sorgu
+> biçimleri değişiklik gerekmeden çalıştı (kanıt `deploy/evidence/mcp-gate-20261201T205722Z.json`).
+
 Kaynak: `scripts/mcp-probe.py gate` (kanıt `deploy/evidence/mcp-gate-*.json`). Bu bölüm, yukarıdaki `DOĞRULANMADI`
 etiketlerinin yerine geçer; çelişki varsa **bu bölüm geçerlidir**.
 

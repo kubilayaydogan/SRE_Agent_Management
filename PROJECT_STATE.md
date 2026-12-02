@@ -39,7 +39,7 @@ Chaos v2 açık maddeleri:
 | Kaynak kod tamamlandı | 4 iş servisi, chaos-controller, db-migrator, lab-common, pg-lock-collector, VM betikleri, belgeler | ✅ derleme + 29 test |
 | Yerelde uçtan uca doğrulandı | Docker Desktop: PG17 + 5 Java container | ✅ smoke 31/31, E1–E8 tek koşu |
 | İki VM üzerinde kuruldu ve doğrulandı | `app-vm` 172.20.229.26 + `db-vm` 172.20.233.108 (Hyper-V, Rocky 10.1) | ✅ PG17 systemd, Docker, 5 servis + collector, smoke 31/31, gerçek kilit zinciri |
-| Gerçek Dynatrace + MCP | tenant `mfi74785`, Remote MCP `execute-dql` | ✅ 13/15 kapı sinyali veriyle okundu; ✅ PostgreSQL extension 2026-11-27'de çalışır hale geldi (fastcheck OK, DB bağlantısı var; tenant'ta `postgres.*` ayrıca sorgulanmadı) |
+| Gerçek Dynatrace + MCP | tenant `phl52860` (2026-12-01'den beri; önceki `mfi74785`'in trial'ı bitti), Remote MCP `execute-dql` | ✅ İlk tenant'ta 13/15 kapı sinyali veriyle okundu; PostgreSQL extension 2026-11-27'de çalışır hale geldi. ✅ Yeni tenant'ta 2026-12-01: OneAgent (iki VM), ActiveGate, extension 3.2.10, collector ve Micrometer aynı mimariyle yeniden kuruldu; S02 kilit senaryosunda agent'ın 18 sinyalinden 17'si veriyle okundu (`pg_error_logs` hata olmadığı için boş), mekanizma `row_lock` |
 | VM'de kontrollü deneyler | E0 → E2 → E1×3 + durdurma testi | ✅ hepsi COMPLETED, 5xx/timeout/drop 0, integrity 0; Dynatrace'te E2 etkisi var, E1'de yok |
 
 Ayrıntı ve kanıt: `docs/lab/acceptance-gate.md`, `deploy/evidence/vm/`, `deploy/evidence/mcp-gate-*.json`.

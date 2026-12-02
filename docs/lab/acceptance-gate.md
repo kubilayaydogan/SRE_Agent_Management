@@ -1,7 +1,7 @@
 # Aşama 1 kabul kapısı
 
 Bu ortam için sıralı kurulum ve kanıt dosyaları: `docs/lab/deploy-plan.md`. Güncel ortam: APP_VM `app-vm` 172.20.229.26,
-DB_VM `db-vm` 172.20.233.108 (Hyper-V, Rocky 10.1), Dynatrace SaaS `mfi74785`. VM kanıtları: `deploy/evidence/vm/`.
+DB_VM `db-vm` 172.20.233.108 (Hyper-V, Rocky 10.1), Dynatrace SaaS `phl52860` (2026-12-01'den beri; önceki tenant `mfi74785`). VM kanıtları: `deploy/evidence/vm/`.
 
 Durum değerleri: **VM ✅** = kullanıcının VM'lerinde çalıştırılarak doğrulandı (2026-11-21) · **YEREL** = yalnız yerel Docker'da
 doğrulandı · **TENANT ✅** = gerçek tenant'ta MCP ile okundu · **AÇIK** = henüz doğrulanmadı.
