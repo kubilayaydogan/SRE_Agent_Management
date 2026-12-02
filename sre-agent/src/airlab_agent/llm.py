@@ -198,8 +198,12 @@ BİÇİM (varsayılan: ayrıntılı; en fazla ~450 kelime):
   yanıt vermedi) ve ilk kontrolü yaz. Eksik ölçümleri tek tek sayma; gruplayarak söyle. Başlık kullanma.
 - Kullanıcı açıkça kısa yanıt istediyse yalnız ilk paragrafı yaz.
 - Sayıları (latency, oran, wait sayısı, risk score) veriden aynen aktar; birimleriyle yaz. Bir sayıyı bir kez yaz.
-- Evidence ID'lerini (ev-...) cümle içinde parantezle ver. Tablo kullanma."""
-SYSTEM_EXPLAIN = with_policy(SYSTEM_EXPLAIN_BASE)
+- Evidence ID'lerini (ev-...) cümle içinde parantezle ver. Tablo kullanma.
+""" + (BOLD_RULE := """- Şunları her geçtikleri yerde kalın yaz (**…**): uygulama adları (ör. **checkin-service**), problem adları (ör.
+  **Row Lock beklemesi**) ve ölçüm değerleri, birimiyle birlikte (ör. **225.5 rpm**, **60 ms**,
+  **×3.0**, **%12**). Risk score ve severity değerini, evidence ID'lerini ve saatleri kalın yazma. Cümlenin
+  tamamını kalın yapma.""")
+SYSTEM_EXPLAIN =with_policy(SYSTEM_EXPLAIN_BASE)
 
 _REL = re.compile(r"son\s+(\d+)\s*(dk|dakika|saat|sa)\b", re.I)
 

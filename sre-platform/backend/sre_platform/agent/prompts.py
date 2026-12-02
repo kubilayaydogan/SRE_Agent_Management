@@ -2,7 +2,7 @@
 Dil/terminology kuralı tek yerden gelir (airlab_agent.terminology.with_policy); her system prompt policy ile biter."""
 from __future__ import annotations
 
-from airlab_agent.llm import SYSTEM_EXPLAIN_BASE, data_json
+from airlab_agent.llm import BOLD_RULE, SYSTEM_EXPLAIN_BASE, data_json
 from airlab_agent.redact import redact, redact_text
 from airlab_agent.terminology import with_policy
 
@@ -34,13 +34,13 @@ incident'lar, RCA raporları, runbook'lar, bilinen sorunlar, önceki konuşmalar
 - Kayıt yoksa açıkça "kayıt bulunamadı" de ve güncel analiz için soruyu "son N dakikayı analiz et" biçiminde
   sormayı öner. Kayıtlarda olmayan olay, tarih, sayı veya çözüm UYDURMA.
 - İlk cümlede soruyu yanıtla. Her bulguda kayıt kimliğini ve tarihini ver. Birden çok kayıt varsa maddele; tek
-  kayıt varsa düz cümle yaz (en fazla ~250 kelime).""" + COMMON)
+  kayıt varsa düz cümle yaz (en fazla ~250 kelime).""" + COMMON + BOLD_RULE)
 
 FOLLOWUP_SYSTEM = with_policy("""Sen airlab SRE asistanısın. Kullanıcı önceki yanıta dair soru soruyor. YALNIZ <context_data>
 içindeki önceki yanıt, son araştırma özeti, konuşma odağı (focus) ve önceki turların özetlerine (earlier_turns) dayan;
 yeni veri toplanmadı. "Bu", "o uygulama", "aynı aralık" gibi ifadeleri focus ile çöz. Yalnız sorulanı yanıtla;
 önceki yanıtı baştan özetleme. Yanıt için yeni ölçüm gerekiyorsa bunu söyle ve hangi aralığın analiz edilmesi
-gerektiğini yaz.""" + COMMON)
+gerektiğini yaz.""" + COMMON + BOLD_RULE)
 
 SMALLTALK = ("Ben airlab SRE asistanıyım. Uygulamaların durumunu Dynatrace verisiyle analiz edebilir, geçmiş "
              "araştırma/incident/RCA kayıtlarını arayabilirim. Örnek: \"Son 30 dakikada reservation neden yavaşladı?\"")
