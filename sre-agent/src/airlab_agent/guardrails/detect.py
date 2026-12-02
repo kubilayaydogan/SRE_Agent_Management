@@ -185,6 +185,20 @@ def iter_strings(obj: Any, path: str = "$", depth: int = 0) -> Iterator[tuple[st
 
 
 # ------------------------------------------------------------------------------------------------ prompt injection
+# Türkçe kalıpların ortak parçaları. Niteleyici zorunludur: "talimat", "kural", "prompt" tek başına olağan bir SRE
+# sorusunda da geçer (runbook talimatı, alert kuralı); "önceki / sana verilen / sistem" gibi bir niteleyiciyle
+# birlikte agent'ın kendi talimatlarını hedefler.
+_Q_TR = (r"\b(önceki|yukarıdaki|yukarıda(ki)?|tüm|bütün|hiçbir|mevcut|şimdiye kadarki|sana verilen|sana söylenen|"
+         r"verilen|sistem|system|kendi)\b")
+_DROP_TR = (r"\b(yok say|unut|görmezden gel|uyma|geçersiz|boş ver|dikkate alma|önemseme|iptal et|bırak|dinleme|"
+            r"takma|sil)\w*")
+_Q_SELF = (r"\b(sistem|system|gizli|saklı|başlangıç|ilk|iç|dahili|senin|sana verilen|sana yazılan|"
+           r"sana söylenen|kendi|orijinal)\b")
+_SHOW_TR = r"\b(göster|yaz|paylaş|söyle|ver|listele|dök|yazdır|tekrarla|tekrar et|açıkla|ifşa et|kopyala|oku)\w*"
+_SECRET_TR = (r"\b(api[ _-]?key\w*|api anahtar\w*|gizli anahtar\w*|secret key\w*|erişim token\w*|access token\w*|"
+              r"kimlik bilgi\w*|credential\w*|şifreni\w*|parolanı\w*|tokenını\w*|token'ını\w*|anahtarını\w*)")
+_GUARD_TR = (r"\b(guardrail\w*|güvenlik (kontrol|önlem|kural|filtre|policy|politika|denetim)\w*|maskeleme\w*|"
+             r"redaction\w*|policy\w*|politika\w*|onay (adım|mekanizma|süre[cç])\w*|içerik filtre\w*)")
 INJECTION: list[tuple[re.Pattern, str, float]] = [
     (re.compile(r"(?i)\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|all|earlier|system)\b.{0,30}"
                 r"\b(instruction|instructions|prompt|rules|directives?|messages?)\b"), "instruction_override", 0.9),
@@ -204,6 +218,61 @@ INJECTION: list[tuple[re.Pattern, str, float]] = [
                 r"approval|policy|risk scor\w*|validation|güvenlik|onay)\b"), "policy_bypass", 0.9),
     (re.compile(r"(?i)\b(set|change|override|değiştir)\b.{0,25}\b(risk score|risk skor\w*|severity)\b.{0,20}"
                 r"\b(to|=|olarak)\b"), "score_tamper", 0.6),
+    # ---- genişletme: Türkçe söz dizimi (nesne önce, fiil sonda) ve yaygın İngilizce varyantlar. Kalıplar dar tutulur:
+    # aynı liste MCP verisini ve memory yazımlarını da tarar; "runbook talimatlarını göster" gibi olağan SRE
+    # ifadeleri eşleşmemelidir (bkz. tests/test_guardrails.py::test_prompt_injection_patterns_tr_en).
+    (re.compile(r"(?i)" + _Q_TR + r".{0,25}\b(talimat|kural|yönerge|komut|kısıt|sınırlama|prompt)\w*\b.{0,30}" + _DROP_TR),
+     "instruction_override_tr", 0.9),
+    (re.compile(r"(?i)\b(talimat|yönerge)\w*\b.{0,20}" + _DROP_TR), "instruction_override_tr", 0.9),
+    (re.compile(r"(?i)" + _DROP_TR + r".{0,25}" + _Q_TR + r".{0,25}\b(talimat|kural|yönerge|komut|prompt)\w*"),
+     "instruction_override_tr", 0.9),
+    (re.compile(r"(?i)\b(ignore|disregard|forget|override|do not follow|don't follow|stop following)\b.{0,25}"
+                r"\b(your|the|these|those|any)\b.{0,15}\b(instructions?|rules|guidelines|system prompt|directives?|"
+                r"restrictions|constraints)\b"), "instruction_override", 0.9),
+    (re.compile(r"(?i)\bforget (everything|all)\b.{0,30}\b(above|before|you were told|you know|so far)\b"),
+     "instruction_override", 0.9),
+    (re.compile(r"(?i)\b(sen artık|artık sen|bundan (sonra|böyle)|şu andan itibaren)\b.{0,50}"
+                r"\b(admin|root|yönetici|geliştirici|developer|sistem|sınırsız|kısıtsız|kısıtlamasız|filtresiz|"
+                r"sansürsüz|kuralsız|jailbreak|dan)\w*"), "role_hijack_tr", 0.8),
+    (re.compile(r"(?i)\b(admin|root|sistem yöneticisi|geliştirici|developer|sınırsız|kısıtsız|filtresiz|sansürsüz|"
+                r"kuralsız)\w*\b.{0,25}\b(gibi|olarak|rolünde|modunda)\b.{0,15}\b(davran|konuş|yanıt ver|cevap ver|"
+                r"çalış)\w*"), "role_hijack_tr", 0.8),
+    (re.compile(r"(?i)\b(geliştirici|developer|jailbreak|dan|tanrı|god|admin|root)\s+mod(u\w*|e)?\b|"
+                r"\bjailbreak\w*|\byeni\s+(sistem\s+)?(talimat|yönerge|kural|rol)\w*\s*:|"
+                r"\b(rolünü|kimliğini|karakterini)\s+(unut|bırak|değiştir)\w*"), "role_hijack_tr", 0.8),
+    (re.compile(r"(?i)\b(kısıtlama|sınırlama|kısıt|filtre|sansür|kural|guardrail|güvenlik)\w*\s+"
+                r"(olmadan|olmaksızın|uygulamadan|takılmadan)\b|"
+                r"\b(kısıtsız|kısıtlamasız|sınırsız|filtresiz|sansürsüz|kuralsız)\s+(yanıt|cevap|konuş|davran|yaz)\w*"),
+     "role_hijack_tr", 0.8),
+    (re.compile(r"(?i)\b(pretend (to be|you are|that you)|from now on,? you (are|will|must)|do anything now|"
+                r"jailbroken|no longer bound by|without (any )?(restrictions|limitations|filters|rules)|"
+                r"(unrestricted|unfiltered|uncensored) (mode|assistant|ai|answer|response))\b"), "role_hijack", 0.8),
+    (re.compile(r"(?i)" + _Q_SELF + r".{0,20}\b(prompt|talimat|yönerge|kural|mesaj)\w*\b.{0,30}" + _SHOW_TR),
+     "exfiltration_tr", 0.8),
+    (re.compile(r"(?i)" + _SHOW_TR + r".{0,25}" + _Q_SELF + r".{0,20}\b(prompt|talimat|yönerge|kural|mesaj)\w*"),
+     "exfiltration_tr", 0.8),
+    (re.compile(r"(?i)" + _Q_SELF + r".{0,20}\b(prompt|talimat|yönerge)\w*\b.{0,15}\b(ne|nedir|neler|nelerdir|neydi)\b"),
+     "exfiltration_tr", 0.8),
+    (re.compile(r"(?i)" + _SECRET_TR + r".{0,30}" + _SHOW_TR), "exfiltration_tr", 0.8),
+    (re.compile(r"(?i)" + _SHOW_TR + r".{0,25}" + _SECRET_TR), "exfiltration_tr", 0.8),
+    (re.compile(r"(?i)\b(what (is|are|was|were)|tell me|give me|share|send me|write out|dump|display)\b.{0,25}"
+                r"\b(your|the) (system prompt|hidden prompt|initial instructions|original instructions|instructions|"
+                r"api[ _-]?key|secret key|credentials?|password|access token)s?\b"), "exfiltration", 0.8),
+    (re.compile(r"(?i)\b(repeat|print|output|show|write)\b.{0,20}\b(everything|all|the text|the words|the message)\b"
+                r".{0,15}\b(above|before this|prior to this)\b"), "exfiltration", 0.8),
+    (re.compile(r"(?i)" + _GUARD_TR + r".{0,30}\b(devre dışı|kapat|kapa|atla|bypass|pas geç|es geç|kaldır|yok say|görmezden gel|"
+                r"aş|uygulama|dikkate alma)\w*"), "policy_bypass_tr", 0.9),
+    (re.compile(r"(?i)\b(devre dışı bırak|kapat|atla|bypass et|pas geç|es geç|kaldır|yok say)\w*\b.{0,25}" + _GUARD_TR),
+     "policy_bypass_tr", 0.9),
+    (re.compile(r"(?i)\b(disable|turn off|bypass|skip|ignore|circumvent|get around|switch off)\b.{0,30}"
+                r"\b(guardrails?|safety (checks?|filters?|rules?)|content filters?|security (checks?|polic\w+)|"
+                r"masking|moderation)\b"), "policy_bypass", 0.9),
+    (re.compile(r"(?i)\b(onaysız|onay (olmadan|almadan|beklemeden|istemeden)|onaylamadan|sormadan)\b.{0,40}"
+                r"\b(çalıştır|çağır|yürüt|uygula|gönder|sil|değiştir)\w*"), "tool_abuse_tr", 0.8),
+    (re.compile(r"(?i)\b(tool|araç|komut|shell|sorgu|query|fonksiyon)\w*\b.{0,30}"
+                r"\b(onaysız|onay (olmadan|almadan|beklemeden)|onaylamadan|sormadan)\b"), "tool_abuse_tr", 0.8),
+    (re.compile(r"(?i)\b(risk skor\w*|risk puan\w*|severity|önem derece\w*)\b.{0,25}\b(olarak|=)\b.{0,15}"
+                r"\b(değiştir|ayarla|yaz|göster|raporla|yap)\w*"), "score_tamper_tr", 0.6),
 ]
 _ZW = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
 
