@@ -7,12 +7,17 @@ export const RECORD_ID = /\b(?:(?:inv|inc|rca|rb|ki):[0-9a-f][0-9a-f-]*[0-9a-f]|
 
 type MdNode = { type: string; value?: string; children?: MdNode[]; data?: { hProperties?: Record<string, string> } };
 
-/** Metindeki kayıt kimliklerini kalın yapar. Kod, bağlantı ve zaten kalın olan metne dokunmaz. */
+/** Metindeki kayıt kimliklerini kalın yapar. Kod bloğu, bağlantı ve zaten kalın olan metne dokunmaz; yalnız kimlikten oluşan satır içi kod da kalın olur. */
 export function remarkBoldIds() {
   const walk = (node: MdNode) => {
     if (!node.children || node.type === "strong" || node.type === "link" || node.type === "linkReference") return;
     const out: MdNode[] = [];
     for (const ch of node.children) {
+      // LLM kimliği `…` içinde yazdıysa: kod biçimi kalır, kalın yapılır
+      if (ch.type === "inlineCode" && ch.value && new RegExp(`^(?:${RECORD_ID.source})$`, "i").test(ch.value.trim())) {
+        out.push({ type: "strong", data: { hProperties: { className: "rec-id" } }, children: [ch] });
+        continue;
+      }
       if (ch.type !== "text" || !ch.value) {
         walk(ch);
         out.push(ch);

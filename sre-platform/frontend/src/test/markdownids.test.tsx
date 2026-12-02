@@ -26,11 +26,17 @@ describe("Markdown kayıt kimlikleri", () => {
 
   it("kod, bağlantı ve zaten kalın metne dokunmaz; kimlik olmayan metni değiştirmez", () => {
     const { container } = render(
-      <Markdown boldIds>{"`ev-ea3a35004a` ve [inv:51b4534b](https://example.com) ile **rb:ccb37285 adımı**; ev-ofis, inv: boş, service:checkin."}</Markdown>,
+      <Markdown boldIds>{"`SELECT ev-ea3a35004a` ve [inv:51b4534b](https://example.com) ile **rb:ccb37285 adımı**; ev-ofis, inv: boş, service:checkin."}</Markdown>,
     );
     expect(bold(container)).toEqual(["rb:ccb37285 adımı"]);
-    expect(container.querySelector("code")?.textContent).toBe("ev-ea3a35004a");
+    expect(container.querySelector("code")?.textContent).toBe("SELECT ev-ea3a35004a");
     expect(container.querySelector("a")?.textContent).toBe("inv:51b4534b");
+  });
+
+  it("yalnız kimlikten oluşan satır içi kod da kalın olur", () => {
+    const { container } = render(<Markdown boldIds>{"Runbook `rb:097a7820-5fc0-4479-bb58-596823139a44` uygun; `pg_stat_activity` değil."}</Markdown>);
+    expect(bold(container)).toEqual(["rb:097a7820-5fc0-4479-bb58-596823139a44"]);
+    expect(container.querySelector("strong.rec-id > code")).not.toBeNull();
   });
 
   it("boldIds verilmezse kimlikler olduğu gibi kalır", () => {
