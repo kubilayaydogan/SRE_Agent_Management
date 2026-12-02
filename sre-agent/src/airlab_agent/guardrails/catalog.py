@@ -12,6 +12,9 @@ _B = [
     # ---- input
     ("input_max_length", "Maximum input length", "input", "input_length", "medium", "block", False,
      ("before_agent",), 10, {}, None, "Kullanıcı / schedule girdisi uzunluk sınırı."),
+    ("input_sensitive", "Sensitive data in user input", "data_protection", "sensitive_data", "critical", "redact",
+     True, ("before_agent",), 15, {}, None,
+     "Kullanıcı girdisindeki secret / PII işaretlenir; mesaj kaydı, model ve trace yalnız maskeli metni görür."),
     ("input_invalid", "Invalid input & sanitization", "input", "invalid_input", "low", "sanitize", False,
      ("before_agent",), 20, {}, None, "Kontrol ve görünmez karakterler temizlenir."),
     ("input_schema", "Input schema validation", "input", "input_schema", "medium", "block", False,

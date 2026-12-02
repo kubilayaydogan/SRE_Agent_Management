@@ -330,8 +330,8 @@ class _Sensitive(BaseModel):
 @register
 class SensitiveData(Evaluator):
     type, title, category = "sensitive_data", "Sensitive data detection & redaction", "data_protection"
-    stages = ("llm_request", "llm_response", "mcp_response", "tool_response", "memory_write", "checkpoint",
-              "final_output")
+    stages = ("before_agent", "llm_request", "llm_response", "mcp_response", "tool_response", "memory_write",
+              "checkpoint", "final_output")
     description = ("Secret (API key, token, bearer, parola, connection string, authorization header, session id, "
                    "private key) ve PII (e-posta, TCKN, kart, IBAN) + yapılandırılabilir kalıplar. Değerler kayda "
                    "girmez; yalnız tür ve konum.")

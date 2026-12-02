@@ -124,9 +124,13 @@ def test_secret_redacted_before_store(adb):
         c = await conversations.create(s, u.id, "t")
         m = await conversations.add_message(s, c.id, MessageRole.USER,
                                             "token dt0c01.ABCDEFGHIJKLMNOPQRSTUVWX.ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUV supersecretvalue123")
-        return m.content
-    out = run(adb(fn))
+        plain = await conversations.add_message(s, c.id, MessageRole.USER, "Reservation neden yavaşladı?")
+        bot = await conversations.add_message(s, c.id, MessageRole.ASSISTANT, "anahtar supersecretvalue123")
+        return m.content, m.meta, plain.meta, bot.meta
+    out, meta, plain_meta, bot_meta = run(adb(fn))
     assert "supersecretvalue123" not in out and "ABCDEFGHIJKLMNOPQRSTUVWX" not in out
+    # UI işareti: yalnız maskelenen kullanıcı mesajında ("gizli değer maskelendi")
+    assert meta.get("redacted") is True and "redacted" not in plain_meta and "redacted" not in bot_meta
 
 
 # ---------------------------------------------------------------- araştırma

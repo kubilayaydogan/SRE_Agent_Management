@@ -76,8 +76,11 @@ async def rename(s: AsyncSession, conv_id: uuid.UUID, user_id: uuid.UUID, title:
 # Konuşmaya maskelenmiş içerikle yeni mesaj ekler.
 async def add_message(s: AsyncSession, conv_id: uuid.UUID, role: MessageRole, content: str,
                       meta: dict[str, Any] | None = None, investigation_id: uuid.UUID | None = None) -> Message:
-    m = Message(conversation_id=conv_id, role=role, content=redact_text(content), meta=redact(meta or {}),
-                investigation_id=investigation_id)
+    clean = redact_text(content)
+    meta = redact(meta or {})
+    if role == MessageRole.USER and clean != content:
+        meta = {**meta, "redacted": True}        # UI: "gizli değer maskelendi" (ham değer hiçbir yerde tutulmaz)
+    m = Message(conversation_id=conv_id, role=role, content=clean, meta=meta, investigation_id=investigation_id)
     s.add(m)
     await s.execute(update(Conversation).where(Conversation.id == conv_id).values(updated_at=func.now()))
     await s.flush()

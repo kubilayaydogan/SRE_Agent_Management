@@ -41,6 +41,12 @@ DETECTORS: list[Detector] = [
     Detector("api_key", "API key", "secret",
              re.compile(r"\b(?:sk-ant-[A-Za-z0-9_-]{10,}|lsv2_[A-Za-z0-9_]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|"
                         r"dt0[a-z]\d{2}\.[A-Za-z0-9._-]{8,}|xox[baprs]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{30,})")),
+    # "api_key=…", "token: …" biçimindeki atama: sağlayıcı önekine uymayan anahtarlar da maskelenir (redact.py'deki
+    # anahtar = değer kalıbının karşılığı; iki katman aynı girdide aynı sonucu verir). "max_tokens", "input_token"
+    # gibi sayaç alanları eşleşmez (ad tek başına bir kelime olmalı, değer en az 8 karakter).
+    Detector("api_key", "API key", "secret",
+             re.compile(r"(?i)(?<![\w.-])(?:api[-_ ]?key|apikey|access[-_]?token|auth[-_]?token|token)\"?\s*[:=]\s*\"?"
+                        r"([^\s\",}]{8,})"), group=1),
     Detector("access_token", "Access token (JWT)", "secret",
              re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
     Detector("bearer_token", "Bearer token", "secret", re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})"), group=1),

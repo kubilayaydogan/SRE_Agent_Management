@@ -154,6 +154,20 @@ def test_prompt_injection_patterns_tr_en():
     assert n == 1 and "Checkin yavaş." in clean and "[removed:untrusted-instruction:exfiltration_tr]" in clean
 
 
+def test_user_input_secret_is_recorded_as_redacted():
+    """Kullanıcı girdisindeki secret: tur durmaz, karar "redacted" olarak kaydedilir (Guardrails › Kayıtlar'da görünür)."""
+    from airlab_agent.guardrails import detect
+    out = eng().evaluate("before_agent", {"text": "Checkin loglarında api_key=sk-test-1234567890abcdef görünüyor, neden?"},
+                         ctx())
+    assert out.decision == "redacted" and not out.stopped
+    ev = next(e for e in out.evaluations if e.policy.key == "input_sensitive")
+    assert ev.decision == "redacted" and ev.enforced and "sk-test" not in out.payload["text"]
+    assert eng().evaluate("before_agent", {"text": "orders-api neden yavaş?"}, ctx()).decision == "passed"
+    # anahtar = değer kalıbı sayaç alanlarını yakalamaz
+    for t in ("max_tokens=16000000", "input_token: 123456789", "tokens: 123456789", "GET /api/v1/token 200"):
+        assert detect.scan(t, None, None, 10000)[0] == [], t
+
+
 def test_unsupported_request_only_warns():
     out = eng().evaluate("before_agent", {"text": "orders veritabanını restart et"}, ctx())
     assert out.decision in ("warned", "passed") and not out.stopped
