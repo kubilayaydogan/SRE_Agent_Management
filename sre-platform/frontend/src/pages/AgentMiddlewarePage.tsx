@@ -44,6 +44,7 @@ const TABS = [
   { value: "catalog", label: "Catalog" },
   { value: "executions", label: "Execution Explorer" },
   { value: "timeline", label: "Run Timeline" },
+  { value: "hits", label: "Takılan Middleware'ler" },
   { value: "dryrun", label: "Dry-run" },
   { value: "settings", label: "Settings" },
 ];
@@ -154,6 +155,9 @@ export default function AgentMiddlewarePage() {
         </TabPanel>
         <TabPanel value="timeline">
           <TimelineTab range={range} run={sp.get("run")} onRun={(r) => set("run", r)} />
+        </TabPanel>
+        <TabPanel value="hits">
+          <HitsTab range={range} run={sp.get("run")} onRun={(r) => set("run", r)} onTimeline={(r) => go("timeline", { run: r })} />
         </TabPanel>
         <TabPanel value="dryrun">
           <DryRunTab />
@@ -897,6 +901,202 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
                   <TreeNode key={n.execution_id} n={n} depth={0} parallel={parallel} onOpen={setOpen} all={all} />
                 ))}
               </ol>
+            </div>
+          )}
+        </CardBody>
+      </Card>
+      <ExecutionDialog id={open} onClose={() => setOpen(null)} />
+    </div>
+  );
+}
+
+/** Middleware'in çağrıya müdahale ettiği kayıt: block / modify / short_circuit kararı ya da middleware hatası. */
+const isHit = (n: Execution) =>
+  n.entry_type === "middleware" && (n.result === "error" || n.decision === "block" || n.decision === "modify" || n.decision === "short_circuit");
+const RUN_KIND: Record<string, string> = { chat_turn: "Danışma", analysis: "Analiz" };
+const runKind = (k: string | null | undefined) => (k ? (RUN_KIND[k] ?? k) : "—");
+
+interface MwPass {
+  n: TimelineNode;
+  /** Middleware'in sardığı model / tool çağrısı (yoksa agent seviyesinde çalışmıştır). */
+  call: TimelineNode | null;
+}
+
+function flattenMw(tree: TimelineNode[]): MwPass[] {
+  const out: MwPass[] = [];
+  const walk = (n: TimelineNode, call: TimelineNode | null) => {
+    if (n.entry_type === "middleware") out.push({ n, call });
+    for (const c of n.children) walk(c, n.entry_type === "call" ? n : call);
+  };
+  tree.forEach((n) => walk(n, null));
+  return out.sort((a, b) => a.n.sequence - b.n.sequence);
+}
+
+/** Danışma / Analiz çalıştırmasında agent'ın hangi middleware'lerden geçtiği ve hangilerine takıldığı. */
+function HitsTab({ range, run, onRun, onTimeline }: { range: MwRange; run: string | null; onRun: (r: string | null) => void; onTimeline: (r: string) => void }) {
+  const [kind, setKind] = useState("");
+  const [onlyHit, setOnlyHit] = useState(false);
+  const runs = useMwRuns(range, kind || undefined);
+  const list = useMemo(() => (runs.data?.items ?? []).filter((r) => !onlyHit || r.blocked + r.errors > 0), [runs.data, onlyHit]);
+  const cur = run ?? list[0]?.run_id ?? null;
+  const curRow = runs.data?.items.find((r) => r.run_id === cur);
+  const tl = useMwTimeline(cur);
+  const [open, setOpen] = useState<string | null>(null);
+  const passes = useMemo(() => flattenMw(tl.data?.tree ?? []), [tl.data]);
+  const hits = useMemo(() => passes.filter((p) => isHit(p.n)), [passes]);
+  const byMw = useMemo(() => {
+    const m = new Map<string, { name: string; hooks: Set<string>; total: number; block: number; modify: number; short_circuit: number; error: number }>();
+    for (const { n } of passes) {
+      const name = n.middleware ?? "—";
+      const x = m.get(name) ?? { name, hooks: new Set<string>(), total: 0, block: 0, modify: 0, short_circuit: 0, error: 0 };
+      x.total++;
+      if (n.hook) x.hooks.add(n.hook);
+      if (n.result === "error") x.error++;
+      if (n.decision === "block" || n.decision === "modify" || n.decision === "short_circuit") x[n.decision]++;
+      m.set(name, x);
+    }
+    const hitCount = (x: { block: number; modify: number; short_circuit: number; error: number }) => x.block + x.modify + x.short_circuit + x.error;
+    return [...m.values()].sort((a, b) => hitCount(b) - hitCount(a) || a.name.localeCompare(b.name));
+  }, [passes]);
+  if (runs.error) return <ErrorState error={runs.error} onRetry={() => runs.refetch()} />;
+  const num = (v: number, tone: string) => <span className={cn("tabular-nums", v ? tone : "text-muted")}>{fmtNum(v)}</span>;
+  return (
+    <div className="grid gap-4 xl:grid-cols-[22rem_1fr]">
+      <Card>
+        <CardHeader
+          title="Çalıştırmalar"
+          actions={
+            <Select aria-label="Çalıştırma türü" value={kind} onChange={(e) => setKind(e.target.value)} className="w-32">
+              <option value="">hepsi</option>
+              <option value="chat_turn">Danışma</option>
+              <option value="analysis">Analiz</option>
+            </Select>
+          }
+        />
+        <label className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-xs text-ink-2">
+          <input type="checkbox" checked={onlyHit} onChange={(e) => setOnlyHit(e.target.checked)} />
+          Yalnız block ya da hata içerenler
+        </label>
+        {runs.isLoading ? (
+          <TableSkeleton rows={8} cols={2} />
+        ) : !list.length ? (
+          <EmptyState title={onlyHit ? "Bu aralıkta block ya da hata içeren çalıştırma yok" : "Bu aralıkta çalıştırma yok"} />
+        ) : (
+          <ul className="max-h-[70vh] divide-y divide-line overflow-auto" aria-label="Çalıştırmalar">
+            {list.map((r) => (
+              <li key={r.execution_id}>
+                <button type="button" onClick={() => onRun(r.run_id)} aria-current={r.run_id === cur}
+                  className={cn("w-full px-3 py-2 text-left text-xs hover:bg-surface-2", r.run_id === cur && "bg-surface-2")}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-ink">{runKind(r.run_kind)}</span>
+                    <span className="text-muted">{fmtTime(r.started_at)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-muted">
+                    <Mono>{short(r.run_id, 22)}</Mono>
+                    <span>
+                      {r.blocked > 0 && <span className="text-st-critical-ink">⛔ {fmtNum(r.blocked)} block</span>}
+                      {r.errors > 0 && <span className="ml-2 text-st-critical-ink">✗ {fmtNum(r.errors)} hata</span>}
+                      {r.blocked + r.errors === 0 && <span>block yok</span>}
+                    </span>
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card>
+        <CardHeader
+          title={cur ? `${runKind(curRow?.run_kind ?? tl.data?.root?.run_kind)} · ${short(cur, 36)}` : "Çalıştırma seçin"}
+          description={tl.data ? `durum: ${tl.data.status} · ${passes.length} middleware adımı · ${hits.length} müdahale` : undefined}
+          actions={
+            cur ? (
+              <span className="flex gap-3 text-xs">
+                <button type="button" className="underline" onClick={() => onTimeline(cur)}>Run Timeline</button>
+                <Link className="underline" to={`/agent-trace/${encodeURIComponent(cur)}`}>Agent Trace</Link>
+              </span>
+            ) : null
+          }
+        />
+        <CardBody>
+          {!cur ? (
+            <EmptyState title="Çalıştırma seçilmedi" />
+          ) : tl.error ? (
+            <ErrorState error={tl.error} onRetry={() => tl.refetch()} />
+          ) : tl.isLoading || !tl.data ? (
+            <TableSkeleton rows={8} cols={5} />
+          ) : !passes.length ? (
+            <EmptyState title="Bu çalıştırmada middleware kaydı yok" />
+          ) : (
+            <div className="space-y-5">
+              <section>
+                <h3 className="mb-1.5 text-xs font-medium text-ink">Takıldığı middleware'ler</h3>
+                {!hits.length ? (
+                  <Notice tone="info">Agent bu çalıştırmada hiçbir middleware'e takılmadı: {passes.length} adımın hepsi çağrıyı değiştirmeden geçirdi.</Notice>
+                ) : (
+                  <TableWrap>
+                    <table className="data-table" aria-label="Müdahaleler">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>Middleware</th>
+                          <th>Hook</th>
+                          <th>Çağrı</th>
+                          <th>Karar</th>
+                          <th>Neden</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {hits.map(({ n, call }) => (
+                          <tr key={n.execution_id} className="cursor-pointer" onClick={() => setOpen(n.execution_id)}>
+                            <td className="text-muted tabular-nums">#{n.sequence}</td>
+                            <td>
+                              <button type="button" className="font-medium text-ink hover:underline" onClick={(e) => { e.stopPropagation(); setOpen(n.execution_id); }}>
+                                {n.middleware}
+                              </button>
+                            </td>
+                            <td><Mono>{n.hook}</Mono></td>
+                            <td className="text-ink-2">{call ? `${call.target_kind}: ${call.target ?? "—"}${call.task ? ` · ${call.task}` : ""}` : "agent"}</td>
+                            <td>{n.result === "error" ? <ResultTag r="error" /> : <DecisionTag d={n.decision} />}</td>
+                            <td className="max-w-[22rem] text-ink-2">{[n.error_code, n.reason, n.policy && `policy: ${n.policy}`, n.changed_fields.length ? `değişen: ${n.changed_fields.join(", ")}` : null].filter(Boolean).join(" · ") || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </TableWrap>
+                )}
+              </section>
+              <section>
+                <h3 className="mb-1.5 text-xs font-medium text-ink">Geçtiği tüm middleware'ler</h3>
+                <TableWrap>
+                  <table className="data-table" aria-label="Middleware özeti">
+                    <thead>
+                      <tr>
+                        <th>Middleware</th>
+                        <th>Hook</th>
+                        <th className="num">Çalışma</th>
+                        <th className="num">Block</th>
+                        <th className="num">Modify</th>
+                        <th className="num">Short-circuit</th>
+                        <th className="num">Hata</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {byMw.map((x) => (
+                        <tr key={x.name}>
+                          <td className="font-medium text-ink">{x.name}</td>
+                          <td className="text-ink-2">{[...x.hooks].join(", ")}</td>
+                          <td className="num">{fmtNum(x.total)}</td>
+                          <td className="num">{num(x.block, "text-st-critical-ink")}</td>
+                          <td className="num">{num(x.modify, "text-st-warning-ink")}</td>
+                          <td className="num">{num(x.short_circuit, "text-st-warning-ink")}</td>
+                          <td className="num">{num(x.error, "text-st-critical-ink")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </TableWrap>
+              </section>
             </div>
           )}
         </CardBody>

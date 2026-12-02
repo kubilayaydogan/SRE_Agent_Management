@@ -174,4 +174,34 @@ describe("AgentMiddlewarePage", () => {
     expect(screen.getByText("desteklenmiyor (cache yok)")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /MCP Çağrısı/ })).toHaveAttribute("href", "/mcp-calls?call=tc-1");
   });
+  it("Takılan Middleware'ler: çalıştırmanın takıldığı ve geçtiği middleware'leri gösterir; satır kayıt detayını açar", async () => {
+    login();
+    const call = { ...EXEC, execution_id: "c1", entry_type: "call" as const, sequence: 1, depth: 1, middleware: null, hook: null, decision: null };
+    const allow = { ...EXEC, execution_id: "e0", sequence: 2, middleware: "pii_redaction", hook: "before_model", decision: "allow" as const, reason: null, error_code: null, policy: null, children: [] };
+    const tl: Timeline = {
+      run_id: "run-a", status: "completed", count: 4, nested_runs: [], parallel_groups: [], config_versions: {}, lost_records: 0, ordering: "sequence",
+      root: { ...EXEC, execution_id: "r", entry_type: "agent", sequence: 0, depth: 0, middleware: null, hook: null, decision: null, run_kind: "chat_turn" },
+      tree: [{ ...EXEC, execution_id: "r", entry_type: "agent", sequence: 0, depth: 0, middleware: null, hook: null, decision: null, children: [{ ...call, children: [allow, { ...EXEC, children: [] }] }] }],
+    };
+    const det: ExecutionDetail = { ...EXEC, before: null, after: null, extra: {}, diff: null, cache: "not_supported", parent: null, links: { agent_trace: null, timeline: null, mcp_call: null, llm_monitoring: null } };
+    mockFetch([
+      ["/api/auth/me", SRE],
+      ["/api/middleware/overview", OVERVIEW],
+      ["/api/middleware/runs/run-a/timeline", tl],
+      ["/api/middleware/runs", { total: 1, items: [{ ...tl.root, executions: 4, blocked: 1, errors: 0, lost_records: 0 }] }],
+      ["/api/middleware/executions/e1", det],
+    ]);
+    wrap(<AgentMiddlewarePage />, "/?tab=hits");
+    const hits = await screen.findByRole("table", { name: "Müdahaleler" });
+    expect(within(screen.getByRole("list", { name: "Çalıştırmalar" })).getByText("Danışma")).toBeInTheDocument();
+    const rows = within(hits).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(1);                                                          // allow kararı müdahale değildir
+    expect(rows[0]).toHaveTextContent("tool_param_validation");
+    expect(rows[0]).toHaveTextContent("tool: execute-dql · logs");
+    expect(rows[0]).toHaveTextContent("dql_rejected · izin verilmeyen komut · policy: validate_dql");
+    const summary = within(screen.getByRole("table", { name: "Middleware özeti" })).getAllByRole("row").slice(1);
+    expect(summary.map((r) => r.textContent)).toEqual(["tool_param_validationwrap_tool_call11000", "pii_redactionbefore_model10000"]);
+    await userEvent.setup().click(rows[0]);
+    expect(await screen.findByText(/Payload yakalanmadı/)).toBeInTheDocument();
+  });
 });
