@@ -7,6 +7,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type K
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { JsonView } from "@/components/JsonView";
+import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
 import { orderState } from "@/features/agenttrace/stateOrder";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
 import { Tabs, TabPanel } from "@/components/ui/overlay";
@@ -1064,7 +1065,65 @@ function Overview({ steps, flow, total, onSelect }: { steps: Step[]; flow: FlowE
           </table>
         </>
       )}
+      <LlmCallTable flow={flow} total={total} onSelect={onSelect} />
     </div>
+  );
+}
+
+/** Run'daki tüm LLM çağrıları (üst + alt run): görev, model, süre, token ve sonuç. Satır çağrının detayını açar. */
+function LlmCallTable({ flow, total, onSelect }: { flow: FlowEvent[]; total: number | null | undefined; onSelect: (id: string) => void }) {
+  const tc = useContext(TraceCtx);
+  const reqs = flow.filter((e) => e.event_type === "llm_request" && e.call_id);
+  if (!reqs.length) return null;
+  const resp = new Map(flow.filter((e) => e.event_type === "llm_response" && e.call_id).map((e) => [`${e.runKey}|${e.call_id}`, e]));
+  const sum = (k: "input_tokens" | "output_tokens") => [...resp.values()].reduce((a, e) => a + num(e.summary?.[k]), 0);
+  const dur = [...resp.values()].reduce((a, e) => a + (e.duration_ms ?? 0), 0);
+  return (
+    <section className="mt-4" aria-label="LLM çağrıları">
+      <div className="mb-1 flex flex-wrap items-baseline gap-x-3 text-xs">
+        <span className="font-medium text-ink-2">LLM çağrıları ({reqs.length})</span>
+        <span className="text-muted">
+          toplam {fmtDuration(dur)}
+          {total && dur ? ` (run süresinin %${Math.round((dur / total) * 100)}'i)` : ""} · {fmtTok(sum("input_tokens"))} girdi / {fmtTok(sum("output_tokens"))} çıktı token
+        </span>
+      </div>
+      <table className="data-table">
+        <thead>
+          <tr>
+            <th>Görev</th>
+            <th>Adım</th>
+            <th>Model</th>
+            <th className="num">Süre</th>
+            <th className="num">Girdi / çıktı token</th>
+            <th>Sonuç</th>
+          </tr>
+        </thead>
+        <tbody>
+          {reqs.map((q) => {
+            const r = resp.get(`${q.runKey}|${q.call_id}`);
+            const rs = (r?.summary ?? {}) as Record<string, unknown>;
+            return (
+              <tr key={`${q.runKey}|${q.event_id}`}>
+                <td>
+                  <button type="button" className="font-mono text-xs text-accent-text hover:underline" onClick={() => onSelect(q.event_id)}>
+                    {String(q.summary?.task ?? "llm")}
+                    {(q.attempt ?? 1) > 1 && ` #${q.attempt}`}
+                  </button>
+                </td>
+                <td className="text-xs text-ink-2">{q.node ? nodeText(tc, q.node).title : "—"}</td>
+                <td className="font-mono text-xs text-ink-2">{String(q.summary?.model ?? "—")}</td>
+                <td className="num text-xs">{r?.duration_ms != null ? fmtDuration(r.duration_ms) : "—"}</td>
+                <td className="num text-xs">{rs.input_tokens != null || rs.output_tokens != null ? `${fmtTok(num(rs.input_tokens))} / ${fmtTok(num(rs.output_tokens))}` : "—"}</td>
+                <td className={cn("text-xs", r?.status === "error" && "text-st-critical-ink")}>
+                  {!r ? "sürüyor" : r.status === "error" ? `hata${rs.error_type ? ` (${String(rs.error_type)})` : ""}` : String(rs.finish_reason ?? "tamamlandı")}
+                  {r && rs.streamed === true && <span className="text-muted"> · streaming</span>}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
   );
 }
 
@@ -1455,7 +1514,7 @@ function MessagesView({ messages }: { messages: unknown }) {
 function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: string; call: string; live: boolean; onSelect: (id: string) => void; events: TraceEventMeta[] }) {
   const { data, isLoading, error } = useTraceCall(traceKey, call, live);
   const [tab, setTab] = useState<string | null>(null);
-  const [reqView, setReqView] = useState<"messages" | "json">("messages");
+  const [reqView, setReqView] = useState<"messages" | "schema" | "json">("messages");
   if (isLoading) return <Skeleton className="h-64" />;
   if (error || !data) return <ErrorState error={error} />;
   const by = (t: TraceEventType) => data.events.find((e) => e.event_type === t);
@@ -1467,6 +1526,7 @@ function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: strin
   const verr = by("validation_error");
   const rp = (resp?.payload ?? {}) as Record<string, unknown>;
   const tabs = [
+    { value: "summary", label: "Özet" },
     req && { value: "req", label: "LLM Request" },
     { value: "preq", label: "Provider Request" },
     resp && { value: "resp", label: "LLM Response" },
@@ -1476,7 +1536,14 @@ function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: strin
   const head = req ?? resp ?? pin;
   const usage = (rp.usage ?? null) as Record<string, unknown> | null;
   const model = req?.payload.model ?? rp.model;
-  const answer = typeof rp.content === "string" ? rp.content : msgText((rp.message as Record<string, unknown> | undefined)?.content);
+  // Yanıt içeriği bloklara ayrılır: düşünme (thinking) blokları yanıt metninden ayrı gösterilir
+  const content = rp.content ?? (rp.message as Record<string, unknown> | undefined)?.content;
+  const blocks = (Array.isArray(content) ? content : []) as unknown[];
+  const isThinking = (b: unknown) => !!b && typeof b === "object" && ["thinking", "redacted_thinking"].includes(String((b as { type?: unknown }).type));
+  const thinking = blocks.filter(isThinking).map((b) => String((b as { thinking?: unknown }).thinking ?? "")).filter(Boolean).join("\n\n");
+  const answer = typeof content === "string" ? content : msgText(blocks.filter((b) => !isThinking(b)));
+  const toolCalls = Array.isArray(rp.tool_calls) ? (rp.tool_calls as unknown[]) : [];
+  const schema = (req?.payload.structured_output as Record<string, unknown> | null | undefined)?.schema ?? req?.payload.structured_output;
   return (
     <div>
       <PanelTitle meta={`${head?.node ? `node ${head.node} · ` : ""}deneme #${head?.attempt ?? 1}${resp?.duration_ms ? ` · ${fmtDuration(resp.duration_ms)}` : ""}`}>
@@ -1501,22 +1568,32 @@ function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: strin
         <span className="font-mono">call_id {data.call_id}</span>
       </div>
       <Tabs value={active} onValueChange={setTab} tabs={tabs}>
+        <TabPanel value="summary">
+          <CallSummary events={data.events} cw={data.context_window} />
+        </TabPanel>
         {req && (
           <TabPanel value="req">
             <div className="mb-1.5 flex flex-wrap items-center gap-2">
               <SourceBadge source="framework" />
-              <Segmented<"messages" | "json">
+              <Segmented<"messages" | "schema" | "json">
                 label="istek görünümü"
                 size="xs"
                 value={reqView}
                 onChange={setReqView}
                 options={[
                   { value: "messages", label: "Mesajlar", title: "Modele giden system / kullanıcı mesajları, düz metin" },
+                  ...(schema ? [{ value: "schema" as const, label: "Çıktı şeması", title: "Modelden istenen yapılandırılmış çıktının alanları" }] : []),
                   { value: "json", label: "JSON", title: "İsteğin tamamı: parametreler, şema, mesajlar" },
                 ]}
               />
             </div>
-            {reqView === "messages" ? <MessagesView messages={req.payload.messages} /> : <JsonView title="LLM Request" value={req.payload} open={2} />}
+            {reqView === "messages" ? (
+              <MessagesView messages={req.payload.messages} />
+            ) : reqView === "schema" && schema ? (
+              <SchemaTable schema={schema} />
+            ) : (
+              <JsonView title="LLM Request" value={req.payload} open={2} />
+            )}
           </TabPanel>
         )}
         <TabPanel value="preq">
@@ -1532,6 +1609,16 @@ function CallPanel({ traceKey, call, live, onSelect, events }: { traceKey: strin
               {rp.finish_reason ? <span>finish_reason {String(rp.finish_reason)}</span> : null}
               {resp.status === "error" && <span className="text-st-critical-ink">hata</span>}
             </div>
+            {thinking && (
+              <details className="mb-3 rounded-md border border-line" aria-label="düşünme">
+                <summary className="flex cursor-pointer items-center justify-between gap-2 bg-surface-2 px-2 py-1 text-2xs">
+                  <span className="font-medium text-ink-2">Düşünme (model yanıttan önce)</span>
+                  <span className="text-muted tabular-nums">{fmtTok(thinking.length)} karakter</span>
+                </summary>
+                <pre className="max-h-96 overflow-auto border-t border-line p-2 font-mono text-2xs break-words whitespace-pre-wrap text-ink-2">{thinking}</pre>
+              </details>
+            )}
+            {toolCalls.length > 0 && <JsonView className="mb-3" title={`Tool çağrıları (${toolCalls.length})`} value={toolCalls} open={2} />}
             {answer && (
               <div className="mb-3 rounded-md border border-line" aria-label="yanıt metni">
                 <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-2 px-2 py-1 text-2xs">

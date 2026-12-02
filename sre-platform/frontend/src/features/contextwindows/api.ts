@@ -77,6 +77,8 @@ export interface CwCallDetail extends CwCall {
   attempts: CwCall[];
   links: { agent_trace: string | null; agent_trace_level: "call" | "run" | null; middleware_timeline: string | null; llm_monitoring: string | null };
   component_labels: Record<string, string>;
+  /** Agent Trace çağrı detayında: kaydın çağrıya nasıl eşlendiği (kimlik ya da zaman aralığı). */
+  match?: "call_id" | "time";
 }
 
 export interface CwOverview {

@@ -82,6 +82,33 @@ def detail_view(r: C, siblings: list[C]) -> dict:
     return out
 
 
+# Agent Trace LLM çağrısına karşılık gelen context window kaydını bulur.
+async def by_trace_call(s: AsyncSession, viewer: Viewer, trace_call_id: str, *, run_id: str | None = None,
+                        node: str | None = None, started=None, ended=None) -> dict | None:
+    """Agent Trace çağrı kimliğiyle (`trace_call_id`) eşleşen kayıt; son deneme + tüm denemeler. Kimliği yazılmamış
+    eski streaming kayıtlarında aynı run + node içinde, çağrının zaman aralığına düşen kayıt alınır (`match: "time"`)."""
+    rows = list((await s.execute(select(C).where(C.trace_call_id == trace_call_id, visible(viewer))
+                                 .order_by(C.attempt_no))).scalars())
+    match = "call_id"
+    if not rows and run_id and started is not None:
+        conds = [C.run_id == run_id, C.trace_call_id.is_(None), visible(viewer),
+                 C.started_at >= started - timedelta(seconds=2)]
+        if ended is not None:
+            conds.append(C.started_at <= ended)
+        if node:
+            conds.append(C.node == node)
+        first = (await s.execute(select(C).where(*conds).order_by(C.started_at).limit(1))).scalar_one_or_none()
+        if first is not None:
+            rows = list((await s.execute(select(C).where(C.logical_call_id == first.logical_call_id)
+                                         .order_by(C.attempt_no))).scalars())
+            match = "time"
+    if not rows:
+        return None
+    out = detail_view(rows[-1], rows)
+    out["match"] = match
+    return out
+
+
 # Seçilen aralıkta context window kullanımının özet sayılarını hesaplar.
 async def overview(s: AsyncSession, viewer: Viewer, rng: str | None = "24h") -> dict:
     conds = [C.started_at >= since_of(rng), visible(viewer)]

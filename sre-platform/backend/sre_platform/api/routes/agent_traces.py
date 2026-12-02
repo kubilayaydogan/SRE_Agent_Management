@@ -25,6 +25,7 @@ from airlab_agent.agent_trace import state_diff
 
 from ...db.models import (SYSTEM_AGENT_ID, Agent, AgentRun, AgentTraceEvent, AgentTraceRun, GuardrailEvaluation,
                           Investigation, MemoryEvent, MemoryRetrieval, Message, MiddlewareExecution, Role, User)
+from ...context_window import queries as cw_queries
 from ...db.session import transaction
 from ...security import sessions as sec_sessions
 from ...security.permissions import P
@@ -428,7 +429,8 @@ async def node_exec(key: str, exec_id: str, u: User = Depends(perm(P.OBSERVABILI
 async def call_detail(key: str, call_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)),
                       s: AsyncSession = Depends(db)) -> dict:
     """LLM çağrısı (request / provider request / response) ve ona bağlı parser olayları; validation error'da takip
-    eden retry ya da fallback."""
+    eden retry ya da fallback. `context_window`: aynı çağrının Context Windows kaydı (HTTP denemeleri, kapasite,
+    bileşenler); kayıt yoksa null."""
     run = await _run(s, u, key)
     evs = await _events(s, run.id, or_(AgentTraceEvent.call_id == call_id,
                                        AgentTraceEvent.related_call_id == call_id))
@@ -443,7 +445,12 @@ async def call_detail(key: str, call_id: str, u: User = Depends(perm(P.OBSERVABI
     for e, d in zip(evs, out):
         if e.event_type == "validation_error":
             d["followup"] = await _followup(s, run.id, e)
-    return {"call_id": llm_id or call_id, "events": out}
+    req = next((e for e in evs if e.event_type == "llm_request"), None)
+    resp = next((e for e in evs if e.event_type == "llm_response"), None)
+    cw = await cw_queries.by_trace_call(
+        s, (str(u.id), getattr(u, "role", None) == Role.ADMIN), llm_id or call_id, run_id=run.run_id,
+        node=req.node if req else None, started=req.ts if req else None, ended=resp.ts if resp else None)
+    return {"call_id": llm_id or call_id, "events": out, "context_window": cw}
 
 
 # Hatadan sonra aynı node'da gelen retry isteğini ya da fallback işaretini bulur.

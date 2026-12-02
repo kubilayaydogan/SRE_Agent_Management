@@ -432,3 +432,68 @@ def test_auto_function_capture_tree_async_errors_and_switch(monkeypatch):
     assert rec2.auto_fn is False
     run(rec2)
     assert by(evs2, "fn_call") == []
+
+
+def test_streaming_cagrisi_provider_request_zarf_ve_ilk_token():
+    """Streaming (astream): langchain-core `_astream`'e run_manager vermez; çağrı yine de aynı call_id'ye bağlanır.
+    Provider Request yazılır, yanıtta stream zarfı (message_start / message_delta) ve ilk token anı bulunur.
+    Gerçek TracedChatAnthropic + SDK; ağ yerine httpx MockTransport (SSE)."""
+    import asyncio
+
+    try:                                                   # Anthropic SDK httpx2 kullanıyorsa yanıt da ondan olmalı
+        import httpx2 as httpx
+    except ImportError:
+        import httpx
+
+    def sse(*events):
+        return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+    body = sse(
+        {"type": "message_start", "message": {"id": "msg_stream_1", "type": "message", "role": "assistant",
+                                               "model": "claude-served", "content": [], "stop_reason": None,
+                                               "stop_sequence": None, "usage": {"input_tokens": 21, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "mer"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "haba"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 9}},
+        {"type": "message_stop"})
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, headers={"content-type": "text/event-stream", "request-id": "req_s1"}, content=body)
+
+    Traced = traced_chat_anthropic_cls()
+    llm = Traced(model="claude-test", api_key="test-only-key", max_tokens=100, max_retries=0,
+                 base_url="http://trace-test.invalid")
+    hc = llm._async_client._client
+    hc._transport = httpx.MockTransport(handler)
+    hc._mounts = {}
+    evs, sink = rec_sink()
+    rec = TraceRecorder("chat-s", sink)
+
+    async def go():
+        tok = ACTIVE.set(rec)
+        try:
+            return [c.content async for c in llm.astream([("human", "selam")], config=with_callback({}, rec))]
+        finally:
+            ACTIVE.reset(tok)
+    parts = asyncio.run(go())
+    assert "".join(p if isinstance(p, str) else "".join(x.get("text", "") for x in p) for p in parts) == "merhaba"
+    assert sent and sent[0]["stream"] is True
+
+    req, preq, resp = by(evs, "llm_request"), by(evs, "llm_provider_request"), by(evs, "llm_response")
+    assert len(req) == len(preq) == len(resp) == 1
+    assert preq[0]["call_id"] == req[0]["call_id"] and preq[0]["payload"]["streaming"] is True
+    assert preq[0]["payload"]["payload"]["messages"]
+    p = resp[0]["payload"]
+    assert p["provider_response_status"] == "not_capturable_streaming" and p["streamed"] is True
+    assert p["stream_envelope"]["message_start"]["id"] == "msg_stream_1"
+    assert p["stream_envelope"]["message_start"]["model"] == "claude-served"
+    assert "content" not in p["stream_envelope"]["message_start"]
+    assert p["stream_envelope"]["message_delta"]["delta"]["stop_reason"] == "end_turn"
+    t = p["stream_timing"]
+    assert t["chunks"] >= 2 and t["first_token_ms"] is not None and t["first_token_ms"] <= t["last_chunk_ms"]
+    assert rec.capture_errors == 0

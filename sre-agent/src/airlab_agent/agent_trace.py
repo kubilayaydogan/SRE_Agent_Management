@@ -998,9 +998,15 @@ class AgentTraceCallback(_handler_base()):
         info = self.rec._runs.get(str(run_id))
         if not info or not self._mine():
             return
+        t_ms = int((time.monotonic() - info["t0"]) * 1000)
+        info["stream_chunks"] = info.get("stream_chunks", 0) + 1
+        info["last_chunk_ms"] = t_ms
+        if token and info.get("first_token_ms") is None:      # ilk boş olmayan metin parçası (thinking hariç)
+            info["first_token_ms"] = t_ms
+        if info.get("first_chunk_ms") is None:
+            info["first_chunk_ms"] = t_ms
         if len(info["chunks"]) < MAX_CHUNKS:
-            info["chunks"].append({"index": len(info["chunks"]) + info["chunks_dropped"], "text": token,
-                                   "t_ms": int((time.monotonic() - info["t0"]) * 1000)})
+            info["chunks"].append({"index": len(info["chunks"]) + info["chunks_dropped"], "text": token, "t_ms": t_ms})
         else:
             info["chunks_dropped"] += 1
 
@@ -1027,6 +1033,9 @@ class AgentTraceCallback(_handler_base()):
             gen = None
         msg = getattr(gen, "message", None)
         prov = info.pop("provider_response", None)
+        info["ended"] = True
+        env = info.pop("stream_envelope", None)
+        streamed = bool(info.get("chunks") or info.get("streaming"))
         payload = {
             "source": "framework", "task": info.get("task"),
             "message": msg if msg is not None else (getattr(gen, "text", None) if gen is not None else None),
@@ -1040,6 +1049,11 @@ class AgentTraceCallback(_handler_base()):
             "provider_response": prov,
             "provider_response_status": "captured" if prov is not None else
             ("not_capturable_streaming" if info.get("chunks") or info.get("streaming") else "not_captured"),
+            # Streaming: sağlayıcının message_start / message_delta olayları (kimlik, yanıtlayan model, usage, stop_reason)
+            "stream_envelope": env,
+            "stream_timing": ({"first_chunk_ms": info.get("first_chunk_ms"), "first_token_ms": info.get("first_token_ms"),
+                               "last_chunk_ms": info.get("last_chunk_ms"), "chunks": info.get("stream_chunks", 0)}
+                              if streamed else None),
             "error": {"error_type": type(error).__name__, "message": str(error)[:2000]} if error else None}
         self.rec.emit("llm_response", payload, node=info.get("node"), node_exec_id=info.get("exec"),
                       step=info.get("step"), attempt=info.get("attempt"), call_id=rid,
@@ -1132,8 +1146,37 @@ def traced_chat_anthropic_cls():
 
         # Aktif çağrı bağlamını (kaydedici, run, streaming) ayarlar.
         def _wrap(self, run_manager, streaming):
-            rec = _rec_of(run_manager)
-            return _CALL.set((rec, str(run_manager.run_id), streaming)) if rec is not None else None
+            if run_manager is not None:
+                rec = _rec_of(run_manager)
+                return _CALL.set((rec, str(run_manager.run_id), streaming)) if rec is not None else None
+            # langchain-core `stream` / `astream`, `_stream` / `_astream`'e run_manager vermez: callback'i kendisi
+            # yönetir. Çağrı, etkin kaydedicide bu modelle açılmış ve henüz bağlanmamış son LLM run'ıdır
+            # (`on_chat_model_start` hemen önce çalışır).
+            rec = ACTIVE.get()
+            if rec is None:
+                return None
+            for rid, info in reversed(list(rec._runs.items())):
+                if info.get("kind") == "llm" and not info.get("ended") and not info.get("bound"):
+                    info["bound"] = True
+                    return _CALL.set((rec, rid, streaming))
+            return None
+
+        # Streaming: sağlayıcının message_start / message_delta olaylarını (içerik değil, zarf) çağrıya ekler.
+        def _make_message_chunk_from_anthropic_event(self, event, **kwargs):
+            cur = _CALL.get()
+            if cur is not None and getattr(event, "type", None) in ("message_start", "message_delta"):
+                rec, rid, _ = cur
+                try:
+                    env = (rec._runs.setdefault(rid, {})).setdefault("stream_envelope", {})
+                    if event.type == "message_start":
+                        m = event.message.model_dump(mode="json")
+                        m.pop("content", None)
+                        env["message_start"] = m
+                    else:
+                        env["message_delta"] = event.model_dump(mode="json")
+                except Exception:  # noqa: BLE001
+                    rec.capture_errors += 1
+            return super()._make_message_chunk_from_anthropic_event(event, **kwargs)
 
         # Sync model çağrısını çağrı bağlamı içinde yapar.
         def _generate(self, messages, stop=None, run_manager=None, **kwargs):
@@ -1155,7 +1198,7 @@ def traced_chat_anthropic_cls():
 
         # Sync streaming çağrısını çağrı bağlamı içinde yapar.
         def _stream(self, messages, stop=None, run_manager=None, **kwargs):
-            tok = self._wrap(run_manager, True) if run_manager else None
+            tok = self._wrap(run_manager, True)
             try:
                 yield from super()._stream(messages, stop=stop, run_manager=run_manager, **kwargs)
             finally:
@@ -1167,7 +1210,7 @@ def traced_chat_anthropic_cls():
 
         # Async streaming çağrısını çağrı bağlamı içinde yapar.
         async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
-            tok = self._wrap(run_manager, True) if run_manager else None
+            tok = self._wrap(run_manager, True)
             try:
                 async for c in super()._astream(messages, stop=stop, run_manager=run_manager, **kwargs):
                     yield c

@@ -886,4 +886,6 @@ export interface NodeExec {
 export interface TraceCall {
   call_id: string;
   events: TraceEventFull[];
+  /** Aynı çağrının Context Windows kaydı (HTTP denemeleri, kapasite, bileşenler); yoksa null. */
+  context_window?: import("@/features/contextwindows/api").CwCallDetail | null;
 }

@@ -296,7 +296,11 @@ describe("AgentTracePage", () => {
     // başlık kartı: girdi, agent bağlantısı, token toplamı, tek hata
     expect(await screen.findByText("son 20 dakikada ne oldu", { selector: "div" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Deneme Agent" })).toHaveAttribute("href", "/agent-builder/ag-1");
-    expect(screen.getByText("1.200 / 34")).toBeInTheDocument();
+    expect(screen.getAllByText("1.200 / 34").length).toBeGreaterThan(0);
+    // özet: run'daki LLM çağrıları tablosu (görev, model, token, sonuç)
+    const llmTable = await screen.findByRole("region", { name: "LLM çağrıları" });
+    expect(within(llmTable).getByRole("button", { name: "llm_1" })).toBeInTheDocument();
+    expect(llmTable).toHaveTextContent("1.200 / 34");
     expect(screen.getByTitle("Aynı hatanın zincirleme tekrarları tek sayılır")).toHaveTextContent("1");
     // adımlar: etiket + kimlik · tür; token; atlanan adım
     const list = await screen.findByRole("list", { name: "adım akışı" });
@@ -313,6 +317,9 @@ describe("AgentTracePage", () => {
     expect(await screen.findByText("En uzun süren adımlar")).toBeInTheDocument();
     // LLM çağrısı: mesajlar düz metin, özet satırı, yanıt metni
     await userEvent.click(within(list).getByRole("button", { name: /LLM: llm_1/ }));
+    // çağrı önce Özet sekmesiyle açılır
+    expect(await screen.findByRole("group", { name: "Girdi token" })).toHaveTextContent("1.200");
+    await userEvent.click(screen.getByRole("tab", { name: "LLM Request" }));
     const msgs = await screen.findByRole("list", { name: "mesajlar" });
     expect(within(msgs).getByText("System")).toBeInTheDocument();
     expect(within(msgs).getByText("Sen bir SRE asistanısın.")).toBeInTheDocument();

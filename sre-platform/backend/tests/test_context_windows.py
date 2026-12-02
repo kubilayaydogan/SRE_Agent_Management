@@ -111,9 +111,25 @@ def test_chat_turn_end_to_end_records_and_api(api_settings, tmp_path, lg_ready):
         h2 = await mkuser(c, h, "cw-other", "sre")
         other = await c.get(f"/api/context-windows/calls/{lst['items'][0]['call_id']}", headers=h2)
         other_list = (await c.get("/api/context-windows/calls", headers=h2, params={"run_id": run_id})).json()
-        return lst, det, ov, other.status_code, other_list
+        # Agent Trace çağrı detayı: aynı çağrının Context Windows kaydı da döner (streaming dahil)
+        tr = (await c.get(f"/api/agent-traces/{run_id}", headers=h)).json()
+        ids = [e["call_id"] for e in tr["events"] if e["event_type"] == "llm_request"]
+        tcalls = [(await c.get(f"/api/agent-traces/{run_id}/calls/{i}", headers=h)).json() for i in ids]
+        return lst, det, ov, other.status_code, other_list, tcalls
 
-    lst, det, ov, other_code, other_list = with_client(api_settings, tmp_path, fn)
+    lst, det, ov, other_code, other_list, tcalls = with_client(api_settings, tmp_path, fn)
+    # Streaming çağrısı da trace çağrısına kimlikle bağlanır: Provider Request, stream zarfı ve Context Windows kaydı
+    assert len(tcalls) == 2
+    t_route, t_ans = tcalls
+    assert t_route["context_window"]["match"] == "call_id" and t_route["context_window"]["node"] == "route"
+    cwd = t_ans["context_window"]
+    assert cwd["match"] == "call_id" and cwd["streaming"] is True and cwd["request_id"] == "req_stream"
+    assert cwd["trace_call_id"] == t_ans["call_id"] and det["links"]["agent_trace_level"] == "call"
+    kinds = {e["event_type"]: e for e in t_ans["events"]}
+    assert kinds["llm_provider_request"]["payload"]["streaming"] is True
+    rp = kinds["llm_response"]["payload"]
+    assert rp["stream_envelope"]["message_start"]["id"] and "content" not in rp["stream_envelope"]["message_start"]
+    assert rp["stream_timing"]["chunks"] >= 1 and rp["stream_timing"]["first_token_ms"] is not None
     assert len(sent) == 2 and sent[1]["stream"] is True
     assert [(i["node"], i["call_seq"], i["streaming"]) for i in lst["items"]] == [
         ("route", 1, False), ("respond", 2, True)]
