@@ -58,7 +58,7 @@ const detail: McpCallDetail = {
   ...rows[0],
   request: { method: "tools/call", connector: "dynatrace", tool: "execute-dql", query_key: "pg_lock_logs", params: { includeTypes: false },
     query_start: "2026-11-25T09:45:00Z", query_end: "2026-11-25T10:00:00Z", limit: 50, omitted_params: [], legacy: null },
-  query: { query_key: "pg_lock_logs", dql_template: 'fetch logs, from:"…", to:"…" | limit 50', dql_chars: 140, dql_sha256: "abcd1234abcd1234", window: "incident" },
+  query: { query_key: "pg_lock_logs", dql_template: 'fetch logs, from:"2026-11-21T10:00:00Z", to:"2026-11-21T10:15:00Z" | filter content == "…" | limit 50', dql_chars: 140, dql_sha256: "abcd1234abcd1234", window: "incident" },
   response: { outcome: "tool_error", failed: true, result_status: "ERROR", duration_ms: 420, http_status: 200, record_count: null,
     error_summary: 'DQL syntax error near "…"', evidence_key: null, dynatrace_query_id: null },
   attempts_log: [{ attempt: 1, elapsed_ms: 410, outcome: "tool_error", http_status: 200, error_type: null }],
@@ -88,7 +88,7 @@ describe("McpCallsPage", () => {
     expect(await within(dlg).findByText("tools/call")).toBeInTheDocument();
     expect(within(dlg).getByText('DQL syntax error near "…"')).toBeInTheDocument();
     expect(within(dlg).getByText("incelenen zaman aralığı")).toBeInTheDocument();
-    expect(within(dlg).getByText('fetch logs, from:"…", to:"…" | limit 50')).toBeInTheDocument();
+    expect(within(dlg).getByText('fetch logs, from:"2026-11-21T10:00:00Z", to:"2026-11-21T10:15:00Z" | filter content == "…" | limit 50')).toBeInTheDocument();
     expect(within(dlg).getByRole("link", { name: /İncelemeyi aç/ })).toHaveAttribute("href", "/investigations/i1?tab=tools");
     expect(within(dlg).getByRole("link", { name: /LangSmith span/ })).toHaveAttribute("href", "https://ls.test/r/c2");
     expect(within(dlg).getByText("Denemeler (1)")).toBeInTheDocument();

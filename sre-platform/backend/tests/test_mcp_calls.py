@@ -161,7 +161,9 @@ def test_call_classes_retry_detail_filters_and_no_raw_data(api_settings, tmp_pat
     assert req["method"] == "tools/call" and req["tool"] == "execute-dql" and req["connector"] == "dynatrace"
     assert req["query_key"] == "http" and req["query_start"] and req["query_end"] and req["params"] == {
         "includeTypes": False}
-    assert q["window"] in ("incident", "baseline") and '"…"' in q["dql_template"] and q["dql_sha256"]
+    assert q["window"] in ("incident", "baseline") and q["dql_sha256"]
+    # from / to zaman damgaları şablonda açık görünür
+    assert f'from:"{req["query_start"]}", to:"{req["query_end"]}"' in q["dql_template"] and '"…"' in q["dql_template"]
     assert rel == {**rel, "mcp_call_id": d["http"]["id"], "run_id": r["run_id"], "investigation_id": str(r["inv_id"]),
                    "step": rows["http"]["step"]}
     assert d["http"]["response"]["evidence_key"] and d["http"]["response"]["http_status"] == 200

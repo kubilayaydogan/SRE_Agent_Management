@@ -93,16 +93,37 @@ PREVIEW_FIELDS: dict[tuple[str, str], dict] = {
 }
 _STR_LIT = re.compile(r'"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)*'")
 _LIMIT = re.compile(r"\|\s*limit\s+(\d+)", re.I)
+# from: / to: karşılığındaki zaman damgası (ISO-8601). Yalnız bu biçime uyan değer açık bırakılır.
+_TIME_LIT = re.compile(r'\b(from|to):(\s*)"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)"')
+_MASKED_RANGE = re.compile(r'\bfrom:(\s*)"…"(\s*,\s*)to:(\s*)"…"')
 _HTTP_STATUS = re.compile(r"(?:\bHTTP\S*|status(?:[ _]code)?|error) ?[:=']? ?([1-5]\d\d)\b", re.I)
 
 
 # DQL'in string literal'leri maskelenmiş güvenli şablonunu üretir.
 def dql_template(dql: str, max_chars: int = 400) -> str:
-    """Güvenli DQL şablonu: tüm string literal'leri (zaman damgaları, filtre değerleri) `"…"` olur; boşluk sadeleşir.
-    Ham DQL kaydedilmez — şablon yalnız query'nin şeklini gösterir."""
-    t = _STR_LIT.sub('"…"', dql or "")
+    """Güvenli DQL şablonu: string literal'ler (filtre değerleri) `"…"` olur; boşluk sadeleşir. `from:` / `to:`
+    karşılığındaki zaman damgaları açık kalır (hassas değildir; query'nin hangi aralığı sorduğunu gösterir).
+    Ham DQL kaydedilmez — şablon query'nin şeklini ve zaman aralığını gösterir."""
+    times: list[str] = []
+
+    def keep(m: re.Match) -> str:
+        times.append(m.group(3))
+        return f"{m.group(1)}:{m.group(2)}\x00{len(times) - 1}\x00"
+    t = _TIME_LIT.sub(keep, dql or "")
+    t = _STR_LIT.sub('"…"', t)
+    t = re.sub(r"\x00(\d+)\x00", lambda m: f'"{times[int(m.group(1))]}"', t)
     t = re.sub(r"\s+", " ", t).strip()
     return t if len(t) <= max_chars else t[:max_chars] + " …"
+
+
+# Eski kayıttaki maskeli from/to değerlerini kayıtlı query aralığıyla doldurur.
+def unmask_time_range(template: str | None, start: str | None, end: str | None) -> str | None:
+    """Zaman damgaları maskelenerek kaydedilmiş eski şablonda (`from:"…", to:"…"`) değerleri geri koyar. Yalnız
+    şablonda TEK aralık varsa yapılır: kayıtta query'nin toplam aralığı tutulur, birden fazla aralıkta hangisinin
+    hangisi olduğu bilinemez."""
+    if not template or not start or not end or len(_MASKED_RANGE.findall(template)) != 1:
+        return template
+    return _MASKED_RANGE.sub(lambda m: f'from:{m.group(1)}"{start}"{m.group(2)}to:{m.group(3)}"{end}"', template)
 
 
 # Gönderilen tools/call parametrelerinden güvenli bir önizleme oluşturur.

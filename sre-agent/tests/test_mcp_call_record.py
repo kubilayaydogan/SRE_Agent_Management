@@ -7,7 +7,7 @@ import contextlib
 from types import SimpleNamespace as NS
 
 from airlab_agent.mcp_gateway import (McpGateway, McpUnavailable, dql_template, http_status_of, request_preview,
-                                      safe_error_summary)
+                                      safe_error_summary, unmask_time_range)
 
 SECRET = "PLAIN-SECRET-VALUE-42"
 DQL = (f'fetch logs, from:"2026-11-21T10:00:00Z", to:"2026-11-21T10:15:00Z" | filter content == "{SECRET}" '
@@ -22,7 +22,8 @@ def test_request_preview_uses_field_list_and_never_raw_dql():
     assert p["omitted_params"] == ["authorization"] and p["dql_chars"] == len(DQL) and len(p["dql_sha256"]) == 16
     blob = repr(p)
     assert SECRET not in blob and DQL not in blob and "Bearer" not in blob
-    assert p["dql_template"].startswith('fetch logs, from:"…", to:"…" | filter content == "…"')
+    # from / to zaman damgaları açık kalır; filtre değeri maskelenir
+    assert p["dql_template"].startswith(f'fetch logs, from:"{p["query_start"]}", to:"{p["query_end"]}" | filter content == "…"')
     # bilinmeyen connector/tool: hiçbir parametre değeri saklanmaz
     q = request_preview("other", "tool", {"q": SECRET, "n": 3})
     assert q["params"] == {} and q["omitted_params"] == ["n", "q"] and SECRET not in repr(q)
@@ -30,6 +31,16 @@ def test_request_preview_uses_field_list_and_never_raw_dql():
 
 def test_template_error_summary_http_status():
     assert dql_template("a  \n  b", 400) == "a b" and dql_template("x" * 500, 10).endswith(" …")
+    # yalnız from: / to: karşılığındaki zaman damgası açık kalır; aynı biçimdeki başka literal ve zaman olmayan değer maskelenir
+    assert (dql_template(f'fetch logs, from: "2026-11-21T10:00:00.000Z", to:"2026-11-21T10:15:00+03:00" | filter ts == "2026-11-21T10:05:00Z"')
+            == 'fetch logs, from: "2026-11-21T10:00:00.000Z", to:"2026-11-21T10:15:00+03:00" | filter ts == "…"')
+    assert dql_template(f'fetch logs, from:"{SECRET}", to:"now()"') == 'fetch logs, from:"…", to:"…"'
+    # eski (maskeli) şablon: tek aralıkta kayıtlı zamanlar geri konur; birden fazla aralıkta ya da zaman yokken dokunulmaz
+    old = 'fetch logs, from:"…", to:"…" | filter a == "…"'
+    assert unmask_time_range(old, "A", "B") == 'fetch logs, from:"A", to:"B" | filter a == "…"'
+    two = old + ' | append [fetch logs, from:"…", to:"…"]'
+    assert unmask_time_range(two, "A", "B") == two and unmask_time_range(old, None, "B") == old
+    assert unmask_time_range(None, "A", "B") is None
     s = safe_error_summary(f'DQL error near "{SECRET}"\nline2 {SECRET}')
     assert s == 'DQL error near "…"' and safe_error_summary(None) is None
     assert http_status_of(NS(response=NS(status_code=403), __cause__=None, __context__=None)) == 403

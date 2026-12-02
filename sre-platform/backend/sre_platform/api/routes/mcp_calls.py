@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from airlab_agent.mcp_gateway import request_preview, safe_error_summary
+from airlab_agent.mcp_gateway import request_preview, safe_error_summary, unmask_time_range
 
 from ...db.models import Investigation, ToolExecution, User
 from ...repositories.base import paginate
@@ -69,7 +69,10 @@ def _base() -> Select:
 def _preview(t: ToolExecution) -> dict[str, Any]:
     """Kayıtlı güvenli önizleme; eski satırda ham DQL'den sunucu tarafında üretilir (ham DQL dönmez)."""
     if t.request_preview:
-        return dict(t.request_preview)
+        p = dict(t.request_preview)
+        # eski kayıt: from/to maskeli saklandı; kayıtlı query aralığından geri konur (tek aralıklı query'de)
+        p["dql_template"] = unmask_time_range(p.get("dql_template"), p.get("query_start"), p.get("query_end"))
+        return p
     dql = (t.tool_arguments or {}).get("dqlQueryString")
     args = {"dqlQueryString": dql, "includeTypes": False} if isinstance(dql, str) else {}
     p = request_preview(t.connector or "dynatrace", t.tool_name, args, t.signal)
