@@ -81,7 +81,7 @@ describe('parseRoute', () => {
   it('hash rotalarını çözer', () => {
     expect(parseRoute('')).toEqual({ view: 'overview', arg: undefined })
     expect(parseRoute('#/live/v2-1')).toEqual({ view: 'live', arg: 'v2-1' })
-    expect(parseRoute('#/builder/S07')).toEqual({ view: 'builder', arg: 'S07' })
+    expect(parseRoute('#/builder/S06')).toEqual({ view: 'builder', arg: 'S06' })
   })
 })
 

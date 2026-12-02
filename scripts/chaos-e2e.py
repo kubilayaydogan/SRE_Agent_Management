@@ -4,7 +4,7 @@ success criteria / expected vs observed / recovery sonuçlarını ve markdown ra
 
 APP_VM'de çalıştırın (kimlik bilgileri app-vm/.env'den okunur, ekrana basılmaz):
   python3 scripts/chaos-e2e.py --out /opt/airlab/deploy/evidence/chaos-v2 [--only S01,S02] [--quick]
-  python3 scripts/chaos-e2e.py --acceptance        # birleşik DB yükü acceptance testi (S17, HIGH)
+  python3 scripts/chaos-e2e.py --acceptance        # birleşik DB yükü acceptance testi (COMPOSITE S04 + S06, HIGH)
 
 Çıkış kodu: tüm deneyler terminal duruma ulaştı, cleanup OK ve zorunlu ölçütler PASS ise 0.
 """
@@ -24,25 +24,14 @@ import urllib.request
 PLAN = {
     "S01": ("MEDIUM", "checkin", "MULTI", ["reservation"]),
     "S02": ("MEDIUM", "reservation", "MULTI", ["reservation", "checkin"]),
-    "S03": ("MEDIUM", "flightops", "AUTO", []),
     "S04": ("MEDIUM", "baggage", "SINGLE", []),
     "S05": ("MEDIUM", "baggage", "MULTI", ["flightops"]),
     "S06": ("MEDIUM", "reservation", "SINGLE", []),
-    "S07": ("MEDIUM", "checkin", "SINGLE", []),
-    "S08": ("MEDIUM", "reservation", "MULTI", ["checkin", "flightops"]),
     "S09": ("MEDIUM", "checkin", "MULTI", ["baggage"]),
     "S10": ("MEDIUM", "flightops", "MULTI", ["baggage"]),
-    "S11": ("MEDIUM", "baggage", "MULTI", ["reservation"]),
     "S12": ("MEDIUM", "reservation", "SINGLE", []),
-    "S13": ("MEDIUM", "checkin", "MULTI", ["flightops"]),
     "S14": ("MEDIUM", "flightops", "MULTI", ["checkin"]),
-    "S15": ("MEDIUM", "reservation", "MULTI", ["baggage"]),
     "S16": ("MEDIUM", "checkin", "MULTI", ["flightops"]),
-    "S17": ("HIGH", "baggage", "AUTO", []),
-    "S18": ("MEDIUM", "reservation", "MULTI", ["checkin"]),
-    "S18H": ("HIGH", "reservation", "ALL", []),
-    "S19": ("MEDIUM", "baggage", "AUTO", []),
-    "S20": ("HIGH", "checkin", "ALL", []),
 }
 
 
@@ -90,10 +79,12 @@ def wait_idle(api: Api, timeout=900):
 
 
 def run_one(api: Api, sid: str, intensity: str, initiator: str, mode: str, targets: list[str], durations: dict,
-            out_dir: str, label: str) -> dict:
+            out_dir: str, label: str, subs: list[str] | None = None) -> dict:
     wait_idle(api)
     body = {"scenarioId": sid, "initiator": initiator, "targetMode": mode, "targets": targets,
             "intensity": intensity, "durations": durations, "seed": 20261123, "label": label}
+    if subs:                                    # COMPOSITE: birden fazla senaryo tek deneyde
+        body["subScenarios"] = subs
     code, res = api.req("POST", "/api/v2/experiments", body)
     if code not in (200, 202):
         return {"scenario": sid, "error": res}
@@ -150,13 +141,16 @@ def main() -> int:
                                   "maxDurationSec": 0})
     results = []
     if a.acceptance:
-        results.append(run_one(api, "S17", "HIGH", "baggage", "AUTO", [], durations, a.out, "cascading acceptance"))
+        # CPU-intensive query + sequential scan birlikte (eski S17'nin karşılığı). Birleşik planda alt senaryolar
+        # bir seviye düşük yoğunlukla çalışır.
+        results.append(run_one(api, "COMPOSITE", "HIGH", "baggage", "ALL", [], durations, a.out,
+                               "cascading acceptance", subs=["S04", "S06"]))
     else:
         only = [s.strip() for s in a.only.split(",") if s.strip()]
         for sid, (inten, init, mode, tg) in PLAN.items():
             if only and sid not in only:
                 continue
-            # "S18H" gibi ekli anahtarlar aynı senaryonun farklı yoğunluğudur (varsayılan çalıştırmada atlanır)
+            # "S04H" gibi ekli anahtarlar aynı senaryonun farklı yoğunluğudur (varsayılan çalıştırmada atlanır)
             if len(sid) > 3 and sid not in only:
                 continue
             results.append(run_one(api, sid[:3], inten, init, mode, tg, durations, a.out, "e2e " + sid))

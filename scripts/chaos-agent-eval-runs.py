@@ -34,55 +34,39 @@ e2e = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(e2e)
 
 # case → (senaryo, intensity, initiator, targetMode, targets). C0 = chaos yok (yalnız sürekli trafik) kontrol penceresi.
-# Tüm senaryolar yalnız PostgreSQL yükü üretir. S03, S04, S10 ve S17 2026-11-24 koşusuyla aynı yük tipidir;
-# S01, S11 ve S13 yeni yük tipleridir (table lock, commit storm, advisory lock) → eval/chaos_v2_labels.yaml'daki
-# eski etiketleri bu case'ler için geçersizdir. Güncel yük tipleri için --set db ve eval/chaos_db_labels.yaml kullanın.
+# Tüm senaryolar yalnız PostgreSQL yükü üretir. 2026-12-02'de katalog 10 senaryoya indirildi; kaldırılan senaryoların
+# case'leri (S03, S11, S13, S17, V11, V13, V03, V19) bu setlerden çıkarıldı. Kalan S04 ve S10 2026-11-24 koşusuyla aynı
+# yük tipidir; S01 o koşudan sonra değişti (table lock) → eval/chaos_v2_labels.yaml'daki eski etiketi geçersizdir.
+# Güncel yük tipleri için --set db ve eval/chaos_db_labels.yaml kullanın.
 CASES = {
     "C0": None,
-    "S03": ("S03", "MEDIUM", "flightops", "AUTO", []),
     "S04": ("S04", "MEDIUM", "baggage", "SINGLE", []),
     "S01": ("S01", "MEDIUM", "checkin", "MULTI", ["reservation"]),
     "S10": ("S10", "MEDIUM", "flightops", "MULTI", ["baggage"]),
-    "S11": ("S11", "HIGH", "baggage", "MULTI", ["reservation"]),
-    "S13": ("S13", "HIGH", "checkin", "MULTI", ["flightops"]),
-    "S17": ("S17", "HIGH", "baggage", "AUTO", []),
 }
 # Doğrulama seti (--set validation): aynı yük tipleri farklı initiator / intensity ile, artı ilk sette olmayan tipler.
 VALIDATION = {
     "V0": None,
     "V10": ("S10", "HIGH", "reservation", "MULTI", ["checkin"]),
-    "V11": ("S11", "HIGH", "reservation", "MULTI", ["flightops"]),
-    "V13": ("S13", "HIGH", "flightops", "MULTI", ["baggage"]),
     "V14": ("S14", "HIGH", "checkin", "MULTI", ["baggage"]),
-    "V03": ("S03", "HIGH", "flightops", "AUTO", []),
-    "V19": ("S19", "MEDIUM", "reservation", "AUTO", []),
 }
-# PostgreSQL yük seti (--set db): S01–S19'un her biri bir kez. Etiketler: sre-agent/eval/chaos_db_labels.yaml.
-# Initiator / intensity, mechanism eşikleri seçilirken kullanılan koşulardan bilerek farklıdır. S20 (rastgele birleşik
-# yük) yoktur: beklenen sonucu tanımsızdır.
+# PostgreSQL yük seti (--set db): katalogdaki 10 senaryonun her biri bir kez. Etiketler:
+# sre-agent/eval/chaos_db_labels.yaml. Initiator / intensity, mechanism eşikleri seçilirken kullanılan koşulardan
+# bilerek farklıdır.
 DB = {
     "D0": None,
     "D01": ("S01", "HIGH", "flightops", "MULTI", ["baggage"]),
     "D02": ("S02", "MEDIUM", "baggage", "MULTI", ["reservation"]),
-    "D03": ("S03", "MEDIUM", "checkin", "AUTO", []),
     "D04": ("S04", "HIGH", "reservation", "SINGLE", []),
     "D05": ("S05", "MEDIUM", "flightops", "SINGLE", []),
     "D06": ("S06", "MEDIUM", "baggage", "SINGLE", []),
-    "D07": ("S07", "HIGH", "reservation", "SINGLE", []),
-    "D08": ("S08", "HIGH", "baggage", "MULTI", ["flightops"]),
     "D09": ("S09", "HIGH", "reservation", "MULTI", ["flightops"]),
     # HIGH: MEDIUM hedefi (%55 connection doluluğu) agent'ın göreli eşiğinin (%60) altında kalır (2026-11-28 koşusu);
     # %55 doluluk bir baskı sayılmadığı için eşik değil case yoğunluğu değiştirildi.
     "D10": ("S10", "HIGH", "checkin", "MULTI", ["reservation"]),
-    "D11": ("S11", "MEDIUM", "flightops", "MULTI", ["checkin"]),
     "D12": ("S12", "HIGH", "baggage", "SINGLE", []),
-    "D13": ("S13", "MEDIUM", "baggage", "MULTI", ["reservation"]),
     "D14": ("S14", "HIGH", "reservation", "MULTI", ["baggage"]),
-    "D15": ("S15", "MEDIUM", "flightops", "MULTI", ["checkin"]),
     "D16": ("S16", "HIGH", "baggage", "MULTI", ["reservation"]),
-    "D17": ("S17", "HIGH", "checkin", "AUTO", []),
-    "D18": ("S18", "HIGH", "flightops", "MULTI", ["baggage"]),
-    "D19": ("S19", "MEDIUM", "checkin", "AUTO", []),
 }
 DURATIONS = {"baselineSec": 210, "rampSec": 30, "durationSec": 270, "recoverySec": 90, "maxDurationSec": 0}
 CONTROL_SEC = 8 * 60

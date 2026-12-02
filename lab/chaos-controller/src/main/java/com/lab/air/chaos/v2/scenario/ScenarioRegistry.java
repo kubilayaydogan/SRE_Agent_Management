@@ -11,18 +11,16 @@ import com.lab.air.chaos.v2.scenario.ScenarioDef.Plan;
 import com.lab.air.chaos.v2.scenario.ScenarioDef.Scope;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Random;
 
 import static com.lab.air.chaos.v2.scenario.Metric.*;
 
 /**
- * 20 GERÇEK chaos senaryosu. Hepsinin kök nedeni paylaşılan PostgreSQL'dir ve hepsi iş uygulamalarını etkileyecek
+ * 10 GERÇEK chaos senaryosu. Hepsinin kök nedeni paylaşılan PostgreSQL'dir ve hepsi iş uygulamalarını etkileyecek
  * biçimde kurulmuştur. Hiçbiri sahte metrik üretmez: her eylem gerçek bir HTTP çağrısıdır ve uygulama, kendi DB
  * rolüyle gerçek SQL çalıştırır (bkz. lab-common ChaosWorkloads).
  *
@@ -37,8 +35,10 @@ import static com.lab.air.chaos.v2.scenario.Metric.*;
  * Her senaryo deney boyunca tüm iş uygulamalarına iş trafiği ister ({@link BusinessTraffic}); etki bu gerçek
  * isteklerin p95'inde, pool'da bekleyen istek sayısında ve error rate'inde ölçülür.
  *
- * <p>S01–S16 ve S18 birbirinden farklı tipte tek bir DB yükü üretir; S17, S19 ve S20 birden fazla yük tipini
- * birleştirir. Yükü, initiator ile birlikte seçilen tüm hedef uygulamalar başlatır ({@link #each}).
+ * <p>Senaryolar (S01, S02, S04, S05, S06, S09, S10, S12, S14, S16) birbirinden farklı tipte tek bir DB yükü üretir;
+ * kimlikler önceki 20'lik setten korunmuştur (eski kayıt ve raporlarla eşleşsin diye yeniden numaralanmadı). Birden
+ * fazla yük tipi COMPOSITE isteğiyle ({@link #composite}) birleştirilir. Yükü, initiator ile birlikte seçilen tüm
+ * hedef uygulamalar başlatır ({@link #each}).
  *
  * <p>Yoğunluk değerleri dizileri [LIGHT, MEDIUM, HIGH, CRITICAL] sırasıyladır. Beklenen uygulama etkisi: LIGHT'ta
  * yok (yalnız DB'de görünür), MEDIUM'da p95 ≥ 1,5×, HIGH'da p95 ≥ 3× ve pool'da bekleyen istek, CRITICAL'da
@@ -48,10 +48,6 @@ import static com.lab.air.chaos.v2.scenario.Metric.*;
 public final class ScenarioRegistry {
 
     private final Map<String, ScenarioDef> defs = new LinkedHashMap<>();
-
-    /** S20'nin rastgele birleştirebileceği, tek başına güvenli (ve birbirinden farklı tipte) DB yükleri. */
-    public static final List<String> CASCADE_POOL = List.of("S02", "S04", "S06", "S07", "S10", "S11", "S12", "S13",
-            "S15", "S16");
 
     /**
      * Hız hedefli yüklerde bir çağrının pool bağlantısını tuttuğu süre (iş + bekleme). Pool dolu olduğunda bir
@@ -288,35 +284,6 @@ public final class ScenarioRegistry {
                             List.of(), params("hotFlights", rec, "holdMs", hold, "cycleMs", cycle), true);
                 }));
 
-        add(new ScenarioDef("S03", "Long-running transactions", "lock",
-                "Uygulama, sıcak bir uçuşun iş satırını kilitleyen transaction'ı uzun süre açık bırakır; aynı "
-                        + "satıra gelen iş istekleri arkasında zincirleme bekler (blocking chain). Gerçek hayattaki "
-                        + "karşılığı: transaction içinde dış servis çağrısı yapan ya da commit etmeyi unutan kod.",
-                List.of("seed'de sıcak uçuşlar (lab.seed hot-flights)"),
-                "transaction'ı açık tutan uygulama",
-                "açık transaction ve tuttuğu iş satırı", 1, true,
-                List.of("En uzun transaction'ın yaşı ve lock bekleyen session sayısı artar",
-                        "O uçuşa giden check-in, booking, kapasite ve bagaj isteklerinde p95 / p99 yükselir; "
-                                + "bekleme lock_timeout'a (8 sn) ulaşırsa 503 döner",
-                        "Bekleyen istekler pool bağlantısını tuttuğu için uygulamanın diğer istekleri de yavaşlar"),
-                stop("En uzun transaction planlanan süreyi 30 sn'den fazla aşarsa (temizlik başarısız demektir)"),
-                "Açık transaction'lar kapatılır; kapanmayan session'lar sonlandırılır. İş verisi değişmez.",
-                c -> {
-                    int dur = txMs(c, c.pick(2000, 2500, 15000, 30000));   // MEDIUM 5 sn iken isteklerin yarısı timeout alıyordu
-                    int w = workersCap(c, c.pick(1, 1, 2, 3));
-                    // LIGHT: zamanın ~%10'u, MEDIUM: ~%50'si; HIGH ve CRITICAL: kesintisiz. MEDIUM kesintisiz olunca
-                    // iş isteklerinin %50 - %85'i hata alıyordu (canlı kalibrasyon, 2026-11-29).
-                    double rate = c.i() == 0 ? 1000.0 / (dur * 10.0) : c.i() == 1 ? 1000.0 / (dur * 2.0) : 0;
-                    List<Action> a = each(c, "long-tx", "/lab/chaos/long-tx",
-                            p("scope", "business", "durationMs", "" + dur, "errorPct", "" + c.err()), w, w, rate, false);
-                    return plan(c, a, null,
-                            List.of(Criterion.atLeast("uzun transaction gözlendi (s)", LONGEST_XACT_SEC, Scope.DB,
-                                            Agg.MAX, Math.min(dur, 8000) / 1000.0 * 0.6),
-                                    new Criterion("blocking: lock waiters ≥ 1", LOCK_WAITERS, Scope.DB, Agg.MAX, true, 1.0,
-                                            0, 0, c.i() >= 1, null)),
-                            List.of(), params("txDurationMs", dur, "apps", participants(c)), true);
-                }));
-
         add(new ScenarioDef("S04", "CPU-intensive queries", "db-cpu",
                 "Uygulama; hash hesaplayan, join ve aggregation yapan pahalı query'ler gönderir. Yük, DB CPU'su "
                         + "seçilen yüzdeye ulaşacak şekilde kendiliğinden ayarlanır ve query'ler uygulamanın pool "
@@ -389,64 +356,6 @@ public final class ScenarioRegistry {
                                     Criterion.rise("query süresi artışı", QUERY_MEAN_MS, Scope.DB, Agg.P90, 1.2, 0.5,
                                             false)),
                             List.of(), params("targetDbCpuPct", tgt, "table", "reservation.booking"), false);
-                }));
-
-        add(new ScenarioDef("S07", "Temporary file pressure", "db-io",
-                "Uygulama, belleğe sığmayan büyük sort'lar yapar; PostgreSQL ara sonucu diskteki temp dosyalarına "
-                        + "yazar. Uzun süren sort'lar uygulamanın pool bağlantılarını tutar. Gerçek hayattaki "
-                        + "karşılığı: work_mem'e sığmayan ORDER BY, hash join ya da büyük bir GROUP BY.",
-                List.of("svc_* temp_file_limit=2GB (disk koruması)"),
-                "sort query'lerini gönderen uygulama",
-                "temp dosyaları, disk ve uygulamanın connection pool'u", 1, false,
-                List.of("temp_files / temp_bytes sayaçları ve disk write artar; PostgreSQL logunda 'temporary"
-                                + " file' satırları görülür",
-                        "Sort query'leri pool'u doldurur; uygulamanın iş istekleri bağlantı bekler",
-                        "Aynı diski kullanan diğer query'ler yavaşlayabilir"),
-                stop("temp_file_limit hataları yaygınlaşırsa",
-                        "Veritabanı boyutu deney başından beri 1 GB'tan fazla artarsa"),
-                "Yük durdurulur; temp dosyalarını PostgreSQL query bitince kendisi siler.",
-                c -> {
-                    double tgt = target(c, c.pick(5.0, 15.0, 40.0, 80.0));
-                    return plan(c, pooled(c, "temp-spill", "/lab/chaos/temp-spill",
-                                    p("kRows", "" + c.pick(100, 200, 400, 800), "errorPct", "" + c.err()), true),
-                            new Control(TEMP_MB_PER_SEC, Scope.DB, tgt, 20),
-                            List.of(Criterion.atLeast("temp yazımı hedefin %50'si (MB/s)", TEMP_MB_PER_SEC, Scope.DB,
-                                    Agg.P90, tgt * 0.5)),
-                            List.of(), params("targetTempMbPerSec", tgt), false);
-                }));
-
-        add(new ScenarioDef("S08", "Serialization conflicts", "lock",
-                "Uygulamalar REPEATABLE READ isolation level'ında sıcak uçuşların iş satırlarını okuyup günceller "
-                        + "(veri değişmez); bu arada satırı başka bir transaction güncellediyse PostgreSQL çakışan "
-                        + "transaction'ı 'could not serialize access' (40001) hatasıyla iptal eder ve uygulama "
-                        + "sınırlı sayıda retry yapar. Gerçek hayattaki karşılığı: yüksek isolation level kullanan "
-                        + "ve iş akışlarıyla aynı kayıtlar üzerinde yarışan batch job'lar.",
-                List.of("seed'de sıcak uçuşlar (lab.seed hot-flights)", "en az 2 uygulama"),
-                "çakışan transaction'ları başlatan ilk uygulama",
-                "sıcak uçuşların eşzamanlı güncellenen iş satırları (snapshot isolation)", 2, true,
-                List.of("PostgreSQL logunda 'could not serialize access due to concurrent update' satırları "
-                                + "ve rollback sayısında artış",
-                        "Çakışan transaction'lar satırı kilitli tuttuğu sürece sıcak uçuşlara giden iş istekleri "
-                                + "row lock için bekler",
-                        "Retry yapan worker'lar pool'u doldurur; uygulamanın diğer istekleri bağlantı bekler"),
-                stop(),
-                "Yük durdurulur; açık transaction kalmaz. İş verisi değişmez.",
-                c -> {
-                    int hold = Math.min(5000, txMs(c, c.pick(50, 100, 150, 250)));
-                    int lock = c.pick(0, 100, 300, 600);
-                    String rec = "" + c.pick(4, 4, 2, 2);
-                    String retries = "" + c.pick(1, 1, 2, 2);
-                    int cycle = c.pick(1500, 1200, 900, 900);
-                    List<Action> a = pooled(c, "serial", "/lab/chaos/serialization",
-                            p("scope", "business", "records", rec, "holdMs", "" + hold, "lockMs", "" + lock,
-                                    "retries", retries, "cycleMs", "" + cycle), false);
-                    return plan(c, a, null,
-                            List.of(Criterion.rise("rollback artışı (/s)", ROLLBACKS_PER_SEC, Scope.DB, Agg.MAX, 1.2,
-                                            0.5, true),
-                                    Criterion.part("40001 → workload hataları", WL_ERROR_PCT, own(c, "serial"), Agg.MAX,
-                                            0.1, false)),
-                            List.of(), params("hotFlights", rec, "holdMs", hold, "lockMs", lock,
-                                    "apps", participants(c)), true);
                 }));
 
         add(new ScenarioDef("S09", "Deadlock", "lock",
@@ -546,31 +455,6 @@ public final class ScenarioRegistry {
                             params("stormConnectionsPerApp", totals, "holdMs", hold, "evictPool", c.i() >= 1), false);
                 }));
 
-        add(new ScenarioDef("S11", "Commit storm", "db-io",
-                "Uygulama tek row'luk INSERT'leri ayrı ayrı commit eder: veri hacmi küçük, commit sayısı çok "
-                        + "yüksektir ve her commit WAL'ın diske yazılmasını (fsync) bekler. Job'lar uygulamanın pool "
-                        + "bağlantılarını tutar. Gerçek hayattaki karşılığı: döngü içinde her kaydı ayrı "
-                        + "transaction'da yazan kod (batch yerine tek tek INSERT).",
-                List.of("chaos.write_sink", "synchronous_commit=on"),
-                "commit yükünü üreten uygulama",
-                "WAL flush (commit yolu) ve uygulamanın connection pool'u", 1, false,
-                List.of("Saniyedeki commit sayısı (TPS) ve WAL flush sıklığı artar; disk write küçük ama çok "
-                                + "sık olur",
-                        "Commit job'ları pool'u doldurur; uygulamanın iş istekleri bağlantı bekler",
-                        "Diğer uygulamaların commit'leri aynı WAL flush sırasına girer"),
-                stop("Veritabanı boyutu deney başından beri 1 GB'tan fazla artarsa"),
-                "Yük durdurulur ve deneyin yazdığı tablo temizlenir.",
-                c -> {
-                    double tgt = target(c, c.pick(200.0, 500.0, 1000.0, 2000.0));
-                    int commits = Math.min(2000, unitsPerCall(c, tgt, 1.0));
-                    return plan(c, pooled(c, "commit-storm", "/lab/chaos/commit-storm",
-                                    p("commits", "" + commits, "payloadBytes", "64", "cycleMs", "" + CYCLE_MS), false),
-                            null,
-                            List.of(Criterion.atLeast("commit hızı hedefin %50'si (TPS)", DB_TPS, Scope.DB, Agg.AVG,
-                                    tgt * 0.5)),
-                            List.of(), params("commitsPerCall", commits, "targetTps", tgt), false);
-                }));
-
         add(new ScenarioDef("S12", "Update churn / dead tuples", "db-maintenance",
                 "Uygulama aynı row'ları sürekli ve toplu hâlde günceller; her UPDATE eski row sürümünü dead tuple "
                         + "olarak bırakır. Tablo, index'ler ve WAL büyür, autovacuum'un işi artar. UPDATE job'ları "
@@ -598,32 +482,6 @@ public final class ScenarioRegistry {
                                     Criterion.rise("dead tuple birikimi", DEAD_TUPLES, Scope.DB, Agg.MAX, 1.0, tgt,
                                             false)),
                             List.of(), params("rowsPerCall", rows * batches, "targetUpdatesPerSec", tgt), false);
-                }));
-
-        add(new ScenarioDef("S13", "Advisory lock contention", "lock",
-                "Uygulamalar az sayıdaki advisory lock key'ini transaction boyunca tutar; aynı key'i isteyen "
-                        + "diğer session'lar sırada bekler. Tablo ya da row lock'lanmaz; bekleyen her session bir "
-                        + "pool bağlantısını tutar. Gerçek hayattaki karşılığı: 'aynı anda tek işlem çalışsın' diye "
-                        + "advisory lock alan job'lar ya da PostgreSQL'in distributed lock olarak kullanılması.",
-                List.of("en az 2 uygulama"),
-                "key'i ilk alan uygulama",
-                "advisory lock key'leri ve uygulamanın connection pool'u", 2, true,
-                List.of("pg_locks'ta bekleyen advisory lock'lar (locktype = advisory) ve Lock wait event'i",
-                        "Lock bekleyen job'lar pool'u doldurur; uygulamanın iş istekleri bağlantı bekler",
-                        "İş tabloları ve satırları lock'lanmaz; etki yalnız pool üzerinden gelir"),
-                stop("lock_timeout hataları yaygınlaşırsa"),
-                "Yük durdurulur; advisory lock'lar transaction bitince kendiliğinden bırakılır.",
-                c -> {
-                    int hold = Math.min(10000, txMs(c, c.pick(200, 400, 600, 1000)));
-                    String keys = "" + c.pick(8, 4, 2, 1);
-                    List<Action> a = pooled(c, "advisory", "/lab/chaos/advisory-lock",
-                            p("keys", keys, "holdMs", "" + hold), false);
-                    return plan(c, a, null,
-                            List.of(Criterion.part("advisory workload'ı çalıştı", WL_CALLS_PER_SEC, own(c, "advisory"),
-                                            Agg.AVG, 0.1, true),
-                                    new Criterion("lock waiters gözlendi", LOCK_WAITERS, Scope.DB, Agg.MAX, true, 1.0, 0,
-                                            0, c.i() >= 1, null)),
-                            List.of(), params("keys", keys, "holdMs", hold, "apps", participants(c)), false);
                 }));
 
         add(new ScenarioDef("S14", "Idle-in-transaction sessions", "connection",
@@ -670,33 +528,6 @@ public final class ScenarioRegistry {
                                     "poolFullEverySec", 3), false);
                 }));
 
-        add(new ScenarioDef("S15", "Parallel query fan-out", "db-cpu",
-                "Uygulama, her biri birkaç parallel worker process'i kullanan query'ler gönderir; tek bir query "
-                        + "aynı anda birden fazla CPU çekirdeğini meşgul eder ve eşzamanlı query'ler sunucunun ortak "
-                        + "worker havuzunu tüketir. Query'ler uygulamanın pool bağlantılarını tutar. Gerçek "
-                        + "hayattaki karşılığı: büyük tablolar üzerinde çalışan analitik ve rapor query'leri.",
-                List.of("chaos.synthetic_data", "max_parallel_workers > 0"),
-                "parallel query'leri gönderen uygulama",
-                "parallel worker havuzu, CPU çekirdekleri ve uygulamanın connection pool'u", 2, false,
-                List.of("Parallel worker process sayısı artar; CPU çekirdeklerinin çoğu aynı anda meşgul olur",
-                        "Rapor query'leri pool'u doldurur; uygulamanın iş istekleri bağlantı bekler",
-                        "CPU paylaşıldığı için diğer uygulamalarda da p95 yükselebilir"),
-                stop("DB CPU, güvenlik sınırını art arda 3 ölçümde aşarsa"),
-                "Yük durdurulur, çalışan query'ler iptal edilir.",
-                c -> {
-                    // Ölçüm (2026-11-27, 6 vCPU): 2 worker'lı tek query ≈ 3 process ≈ %50 DB CPU. Yük, parallel
-                    // worker sayısına göre değil DB CPU'ya göre (çağrı başına iş payıyla) kontrol edilir.
-                    double tgt = target(c, c.pick(30.0, 45.0, 60.0, 75.0));
-                    int perQuery = c.pick(1, 2, 2, 3);
-                    return plan(c, pooled(c, "parallel-query", "/lab/chaos/parallel-query",
-                                    p("workers", "" + perQuery, "scanPct", "" + c.pick(30, 50, 70, 100)), true),
-                            new Control(DB_CPU_PCT, Scope.DB, tgt, 15),
-                            List.of(Criterion.atLeast("parallel worker gözlendi", PARALLEL_WORKERS, Scope.DB, Agg.MAX, 1),
-                                    Criterion.rise("DB CPU artışı", DB_CPU_PCT, Scope.DB, Agg.P90, 1.2, 5, false)),
-                            List.of(), params("targetDbCpuPct", tgt, "workersPerQuery", perQuery,
-                                    "apps", participants(c)), false);
-                }));
-
         add(new ScenarioDef("S16", "Point-query flood", "db-cpu",
                 "Uygulama çok sayıda küçük primary key query'si gönderir; her biri çok ucuzdur ama sayıları çok "
                         + "yüksektir. Yük, query başına sabit maliyetten (parse, plan, network round-trip) gelir ve "
@@ -722,141 +553,10 @@ public final class ScenarioRegistry {
                                     Criterion.rise("DB CPU artışı", DB_CPU_PCT, Scope.DB, Agg.P90, 1.1, 3, false)),
                             List.of(), params("queriesPerCall", queries, "targetTps", tgt), false);
                 }));
-
-        add(new ScenarioDef("S17", "CPU + scan saturation", "combined",
-                "İki yük birlikte uygulanır: CPU-intensive query'ler (S04) ve rezervasyon tablosunun sequential "
-                        + "scan'i (S06). Veritabanı doygunluğa ulaşır; aynı veritabanını kullanan tüm uygulamaların "
-                        + "query'leri yavaşlar. Gerçek hayattaki karşılığı: yoğun saatte çalışan ağır bir rapor ile "
-                        + "index'siz bir query'nin üst üste gelmesi.",
-                List.of("chaos.synthetic_data", "reservation.booking (seed)", "en az 2 uygulama"),
-                "veritabanını doyuran uygulamalar",
-                "PostgreSQL CPU, buffer cache, active session'lar ve uygulamaların connection pool'ları", 2, true,
-                List.of("DB CPU yüksek kalır; active session sayısı ve ortalama query süresi artar",
-                        "Tüm uygulamalarda p95 ve connection pool kullanımı yükselir; yüksek yoğunlukta pool "
-                                + "timeout görülür"),
-                stop("DB CPU, güvenlik sınırını art arda 3 ölçümde aşarsa"),
-                "Yük durdurulur, çalışan query'ler iptal edilir.",
-                c -> {
-                    double tgt = target(c, c.pick(50.0, 65.0, 80.0, 88.0));
-                    List<Action> a = pooled(c, "cpu-query", "/lab/chaos/cpu-query",
-                            p("work", "" + c.pick(200, 300, 400, 400), "errorPct", "" + c.err()), true, 0.4);
-                    a.addAll(pooled(c, "heavy-read", "/lab/chaos/heavy-read", p("scope", "business", "scanPct", "100"),
-                            true, 0.25));
-                    return plan(c, a, new Control(DB_CPU_PCT, Scope.DB, tgt, 10),
-                            List.of(Criterion.atLeast("DB CPU hedefin %80'i", DB_CPU_PCT, Scope.DB, Agg.P90, tgt * 0.8),
-                                    Criterion.rise("query mean latency artışı", QUERY_MEAN_MS, Scope.DB, Agg.P90, 1.3, 0.2,
-                                            false)),
-                            List.of(), params("targetDbCpuPct", tgt, "loadTypes", List.of("cpu-query", "heavy-read"),
-                                    "apps", participants(c)), false);
-                }));
-
-        add(new ScenarioDef("S18", "In-memory sort pressure", "db-memory",
-                "Uygulama, tamamı bellekte yapılan büyük sort'lar çalıştırır; temp dosyası yazılmaz, her backend "
-                        + "onlarca MB bellek kullanır ve sort bitene kadar pool bağlantısını tutar. Gerçek hayattaki"
-                        + " karşılığı: work_mem'in yüksek ayarlandığı bir sistemde aynı anda çalışan çok sayıda "
-                        + "büyük sort ya da hash işlemi.",
-                List.of("lab_os.host_stats() (DB bellek ölçümü)"),
-                "sort query'lerini gönderen uygulama",
-                "PostgreSQL backend belleği (DB_VM RAM) ve uygulamanın connection pool'u", 1, false,
-                List.of("DB_VM bellek kullanımı artar (eşzamanlı sort sayısı × sort boyutu); CPU yalnız sort "
-                                + "sırasında kısa süre yükselir",
-                        "Temp dosyası yazılmaz (S07'nin tersi)",
-                        "Sort'lar pool'u doldurur; uygulamanın iş istekleri bağlantı bekler"),
-                stop("DB_VM bellek kullanımı %95'i aşarsa"),
-                "Yük durdurulur; bellek query bitince serbest kalır.",
-                c -> {
-                    List<String> apps = participants(c);
-                    int n = apps.size();
-                    // bellek sert bir kaynaktır: uygulama başına en çok 12 eşzamanlı sort ve toplam boyut uygulama
-                    // sayısına bölünür (üst sınır ≈ 12 × 110 MB ≈ 1,3 GB, kaç uygulama seçilirse seçilsin)
-                    int mb = Math.max(16, c.pick(24, 48, 80, 110) / n);
-                    // Sort bitince bellek holdMs boyunca CPU harcamadan tutulur. Ölçüm (2026-11-27): tutma olmadan
-                    // art arda sort'lar 5 worker ile DB CPU'yu %97'ye çıkardı (yük belleğe değil CPU'ya biniyordu).
-                    int hold = c.pick(3000, 2000, 2500, 4000);
-                    List<Action> a = new ArrayList<>();
-                    int total = 0;
-                    for (String app : apps) {
-                        int pool = c.cal().pool(app);
-                        int w = Math.min(12, workersCap(c, c.pick(Math.max(1, pool / 4), pool, pool + 2, pool + 4)));
-                        total += w;
-                        a.add(Action.loop("memory-sort-" + app, app, "/lab/chaos/memory-sort",
-                                p("workMemMb", "" + (mb * 2), "kRows", "" + (mb * 3), "holdMs", "" + hold), w, w, 0,
-                                false));
-                    }
-                    return plan(c, a, null,
-                            List.of(Criterion.part("sort workload'ı çalıştı", WL_CALLS_PER_SEC, own(c, "memory-sort"),
-                                            Agg.AVG, 0.1, true),
-                                    Criterion.rise("DB_VM bellek artışı (puan)", DB_MEM_PCT, Scope.DB, Agg.MAX, 1.0,
-                                            c.pick(0.5, 1.5, 4.0, 8.0), false),
-                                    Criterion.stays("temp dosyası yazılmadı", TEMP_MB_PER_SEC, Scope.DB, Agg.P90, 1.0, 1)),
-                            List.of(), params("sortMb", mb, "holdMs", hold, "estimatedPeakMb", mb * total,
-                                    "apps", apps), false);
-                }));
-
-        add(new ScenarioDef("S19", "Vacuum blocked by old snapshots", "combined",
-                "İki yük birlikte uygulanır: idle in transaction session'ları eski snapshot'ı açık tutar (S14) ve "
-                        + "yoğun UPDATE dead tuple üretir (S12); UPDATE'lerin bir kısmı sıcak uçuşların iş "
-                        + "satırlarına gider (veri değişmez). Vacuum, açık snapshot yüzünden bu dead tuple'ları "
-                        + "temizleyemez; satırların sürüm zinciri uzar ve aynı satırları okuyan iş istekleri "
-                        + "yavaşlar. Gerçek hayattaki karşılığı: unutulmuş açık bir transaction yüzünden "
-                        + "autovacuum'un işe yaramadığı ve tabloların şiştiği durum.",
-                List.of("V7 chaos şeması (chaos.churn)", "seed'de sıcak uçuşlar", "en az 2 uygulama"),
-                "snapshot'ı tutan ve UPDATE yükünü başlatan uygulama",
-                "vacuum (en eski snapshot ve dead tuple'lar), sıcak uçuşların iş satırları", 2, true,
-                List.of("En uzun transaction'ın yaşı artar; idle in transaction session'ları görülür",
-                        "Güncellenen row sayısı artar; dead tuple sayısı autovacuum çalışsa da düşmez",
-                        "Sıcak uçuşların iş satırları şişer: bu satırları okuyan ve güncelleyen iş istekleri "
-                                + "yavaşlar; UPDATE job'ları pool'u doldurur"),
-                stop("Veritabanı boyutu deney başından beri 1 GB'tan fazla artarsa"),
-                "Session'lar kapatılır ve yük durdurulur; snapshot bırakılınca autovacuum dead tuple'ları temizler."
-                        + " İş tablolarında boşalan yer yeniden kullanılır ama dosya boyutu küçülmez.",
-                c -> {
-                    double tgt = target(c, c.pick(2000.0, 5000.0, 10000.0, 20000.0));
-                    int batches = 5;
-                    int rows = Math.max(1, Math.min(5000, unitsPerCall(c, tgt, 0.6) / batches));
-                    int bizBatches = c.pick(50, 100, 200, 400);     // çağrı başına iş satırı UPDATE turu
-                    int hold = 25000;
-                    List<Action> a = each(c, "snapshot-hold", "/lab/chaos/idle-in-tx",
-                            p("sessions", "" + c.pick(1, 2, 3, 4), "holdMs", "" + hold), 1, 1, 0, false);
-                    a.addAll(pooled(c, "update-churn", "/lab/chaos/update-churn",
-                            p("rows", "" + rows, "batches", "" + batches, "cycleMs", "" + CYCLE_MS), false, 0.6));
-                    a.addAll(pooled(c, "bloat-business", "/lab/chaos/update-churn",
-                            p("scope", "business", "rows", "4", "batches", "" + bizBatches, "cycleMs", "" + CYCLE_MS),
-                            false, 0.4));
-                    return plan(c, a, null,
-                            List.of(Criterion.atLeast("eski snapshot tutuldu (transaction yaşı, s)", LONGEST_XACT_SEC,
-                                            Scope.DB, Agg.MAX, hold / 1000.0 * 0.5),
-                                    Criterion.atLeast("update hızı hedefin %50'si", UPDATES_PER_SEC, Scope.DB, Agg.AVG,
-                                            tgt * 0.5),
-                                    Criterion.rise("dead tuple birikimi (vacuum temizleyemiyor)", DEAD_TUPLES, Scope.DB,
-                                            Agg.MAX, 1.0, tgt * 5, false)),
-                            List.of(), params("targetUpdatesPerSec", tgt, "snapshotHoldMs", hold,
-                                    "businessUpdateRoundsPerCall", bizBatches,
-                                    "loadTypes", List.of("idle-in-tx", "update-churn"), "apps", participants(c)), true);
-                }));
-
-        add(new ScenarioDef("S20", "Randomized mixed database load", "combined",
-                "Tek başına güvenli olan yük tiplerinden 2–3'ü rastgele seçilir ve farklı uygulamalardan kademeli "
-                        + "olarak başlatılır; aynı seed aynı seçimi üretir. Gerçek hayattaki karşılığı: nedeni tek "
-                        + "olmayan, birden fazla sorunun üst üste bindiği incident'lar. Teşhis pratiği için uygundur.",
-                List.of("CASCADE_POOL senaryolarının önkoşulları"),
-                "seçilen yükleri başlatan uygulamalar",
-                "PostgreSQL (birden fazla kaynak aynı anda) ve uygulamaların connection pool'ları", 2, true,
-                List.of("Seçilen yük tiplerinin belirtileri birlikte görülür",
-                        "Yükü başlatan uygulamaların iş isteklerinde etki gözlenir"),
-                stop("Seçilen yüklerden herhangi birinin durma koşulu oluşursa"),
-                "Tüm yükler durdurulur ve her biri kendi temizliğini yapar.",
-                c -> composite(c, pickCascade(c.rnd(), c.i() >= 2 ? 3 : 2), true)));
-    }
-
-    static List<String> pickCascade(Random rnd, int n) {
-        List<String> pool = new ArrayList<>(CASCADE_POOL);
-        Collections.shuffle(pool, rnd);
-        return List.copyOf(pool.subList(0, n));
     }
 
     /**
-     * Birden fazla senaryoyu tek planda birleştirir (S20 ve rastgele mod paralel yürütme). Her alt senaryo
+     * Birden fazla senaryoyu tek planda birleştirir (COMPOSITE isteği ve rastgele mod paralel yürütme). Her alt senaryo
      * initiator'ı katılımcılardan sırayla alır (seed'e bağlı bir başlangıçtan; ardışık alt yükler farklı uygulamada); staggered=true ise başlangıçlar 20 s arayla kaydırılır.
      * Kontrol, ilk kontrollü alt senaryodan alınır; ölçütler birleşir ve yalnız ilk alt senaryonunkiler zorunludur.
      * Uygulama etkisi ölçütleri alt senaryolardan değil birleşik planın kendisinden gelir (seçilen yoğunlukta).

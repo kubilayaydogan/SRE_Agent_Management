@@ -9,9 +9,9 @@ Ayrıntı: `docs/lab/chaos-v2-architecture.md` · API: `docs/lab/openapi/chaos-c
 | Konu | Durum |
 |---|---|
 | Dağıtım | ✅ APP_VM — UI `http://172.20.229.26:8080/ui/`, klasik panel `/classic`, 4 netem sidecar; DB_VM'de `chaos.*` şeması (V6) + `lab_os.host_stats()` |
-| Senaryolar | 20 senaryo (S01–S20): connection, lock, db-cpu, db-io, app-resource, network, amplification, cascade, load |
+| Senaryolar | 10 senaryo (S01, S02, S04, S05, S06, S09, S10, S12, S14, S16): lock, connection, db-cpu, db-io, db-maintenance. 2026-12-02'de 20'den 10'a indirildi; kimlikler korunur |
 | E2E (`scripts/chaos-e2e.py --quick`) | ✅ **20/20** COMPLETED + IMPACT_CONFIRMED, cleanup OK, recovered (`deploy/evidence/chaos-v2/summary.json` + senaryo başına rapor) |
-| Cascading acceptance (S17 HIGH, initiator baggage) | ✅ DB CPU 2.0 → 83.3 % (hedef 80), query mean 0.19 → 36 ms; checkin p95 22.6 → 86 ms (etkilendi); reservation/flightops beklenip **gözlenmedi** (rapor bunu açıkça yazıyor); recovery doğrulandı |
+| Cascading acceptance (S17 HIGH, initiator baggage; S17 2026-12-02'de kaldırıldı, yerine COMPOSITE S04 + S06 konuldu ve henüz koşulmadı) | ✅ DB CPU 2.0 → 83.3 % (hedef 80), query mean 0.19 → 36 ms; checkin p95 22.6 → 86 ms (etkilendi); reservation/flightops beklenip **gözlenmedi** (rapor bunu açıkça yazıyor); recovery doğrulandı |
 | Testler | `mvn test -pl chaos-controller` (V2UnitTest, EngineTest), `ChaosLabIT`, netem-agent pytest, UI vitest |
 | Dynatrace korelasyonu | `X-Chaos-*` başlıkları → MDC `chaos.*` log alanları; raporda hazır DQL. SRE Agent redaction `chaos.*` alanlarını siler |
 

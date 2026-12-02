@@ -79,7 +79,7 @@ platform üzerinden (`sre-backend` ve `sre-worker`) çalışır.
 - **Settings modülü**: connector'lar, LLM profilleri, şifreli secret'lar, zamanlama, risk scoring ve audit.
 - **İsteğe bağlı entegrasyonlar**: LangSmith tracing (girdi ve çıktı maskelenir) ve yüksek riskli RCA'lar için Slack
   bildirimi.
-- **Chaos Controller v2** (laboratuvar): 20 senaryo, adaptive control, güvenlik bütçesi ve recovery doğrulaması.
+- **Chaos Controller v2** (laboratuvar): 10 senaryo, adaptive control, güvenlik bütçesi ve recovery doğrulaması.
 
 ## Teknoloji özeti
 

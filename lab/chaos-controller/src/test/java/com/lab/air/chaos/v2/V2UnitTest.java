@@ -200,12 +200,14 @@ class V2UnitTest {
 
     // ------------------------------------------------------------------ senaryolar
 
+    /** Katalogdaki 10 senaryo; kimlikler önceki 20'lik setten korunur (yeniden numaralanmaz). */
+    static final List<String> SCENARIOS = List.of("S01", "S02", "S04", "S05", "S06", "S09", "S10", "S12", "S14", "S16");
+
     @Test
-    void registryHasTwentyCompleteScenarios() {
+    void registryHasTenCompleteScenarios() {
         ScenarioRegistry reg = new ScenarioRegistry();
-        assertEquals(20, reg.all().size());
-        for (int i = 1; i <= 20; i++) {
-            String id = String.format("S%02d", i);
+        assertEquals(SCENARIOS, reg.all().stream().map(ScenarioDef::id).toList());
+        for (String id : SCENARIOS) {
             ScenarioDef d = reg.get(id).orElseThrow();
             assertFalse(d.prerequisites().isEmpty(), id);
             assertFalse(d.expectedImpact().isEmpty(), id);
@@ -250,7 +252,7 @@ class V2UnitTest {
     void intensityIncreasesControlTargets() {
         ScenarioRegistry reg = new ScenarioRegistry();
         // kapalı döngü (adaptive controller) kullanan senaryolar; diğerleri sabit, pool'a göre boyutlanan yük üretir
-        for (String id : List.of("S04", "S06", "S07", "S09", "S15", "S17")) {
+        for (String id : List.of("S04", "S06", "S09")) {
             double prev = -1;
             for (Intensity in : List.of(Intensity.LIGHT, Intensity.MEDIUM, Intensity.HIGH, Intensity.CRITICAL)) {
                 var p = reg.get(id).orElseThrow().plan()
@@ -308,7 +310,7 @@ class V2UnitTest {
         // pool = 8 → LIGHT 2 (iş isteklerine yer kalır), MEDIUM 8 (pool dolar), HIGH 12, CRITICAL 20 (sıra uzar)
         int[] want = {2, 8, 12, 20};
         Intensity[] ins = {Intensity.LIGHT, Intensity.MEDIUM, Intensity.HIGH, Intensity.CRITICAL};
-        for (String id : List.of("S02", "S04", "S05", "S06", "S07", "S08", "S11", "S12", "S13", "S15", "S16")) {
+        for (String id : List.of("S02", "S04", "S05", "S06", "S12", "S16")) {
             for (int i = 0; i < ins.length; i++) {
                 var p = reg.get(id).orElseThrow().plan()
                         .apply(new Ctx("checkin", List.of("checkin", "baggage"), ins[i], null, CAL, new Random(3)));
@@ -342,7 +344,7 @@ class V2UnitTest {
     @Test
     void lockScenariosTargetBusinessObjects() {
         ScenarioRegistry reg = new ScenarioRegistry();
-        for (String id : List.of("S01", "S02", "S03", "S08", "S09")) {
+        for (String id : List.of("S01", "S02", "S09")) {
             var p = reg.get(id).orElseThrow().plan()
                     .apply(new Ctx("checkin", List.of("checkin", "baggage"), Intensity.HIGH, null, CAL, new Random(3)));
             for (var a : p.actions()) {
@@ -368,40 +370,16 @@ class V2UnitTest {
         assertTrue(storm >= 28 && storm <= 40, "S10 HIGH: rolün pool dışındaki slot'ları dolar (" + storm + ")");
     }
 
-    @Test
-    void memorySortIsOpenLoopAndBounded() {
-        ScenarioRegistry reg = new ScenarioRegistry();
-        double prev = -1;
-        for (Intensity in : List.of(Intensity.LIGHT, Intensity.MEDIUM, Intensity.HIGH, Intensity.CRITICAL)) {
-            for (List<String> targets : List.of(List.of("checkin"), APPS)) {
-                var p = reg.get("S18").orElseThrow().plan().apply(new Ctx("checkin", targets, in, null, CAL, new Random(1)));
-                assertNull(p.control(), "S18 open-loop olmalı (bellek sert kaynak)");
-                double peak = ((Number) p.parameters().get("estimatedPeakMb")).doubleValue();
-                assertTrue(peak <= 1400, in.name() + " tahmini tepe bellek " + peak + " MB");
-                if (targets.size() == 1) {
-                    assertTrue(peak > prev, in.name());
-                    prev = peak;
-                }
-            }
-        }
-        // custom worker sayısı bellek üst sınırını delemez
-        var custom = new com.lab.air.chaos.v2.model.Model.Custom(40, null, null, null, null, null, null, null, null, null, null);
-        var p = reg.get("S18").orElseThrow().plan().apply(new Ctx("checkin", APPS, Intensity.CRITICAL, custom, CAL, new Random(1)));
-        assertTrue(((Number) p.parameters().get("estimatedPeakMb")).doubleValue() <= 1400);
-    }
-
     /** DB yükü üreten lab uçları; uygulama CPU / heap / bağımlılık / ağ uçları senaryolarda kullanılamaz. */
-    static final Set<String> DB_LOAD_PATHS = Set.of("/lab/chaos/table-lock", "/lab/chaos/contend", "/lab/chaos/long-tx",
-            "/lab/chaos/cpu-query", "/lab/chaos/write-burst", "/lab/chaos/heavy-read", "/lab/chaos/temp-spill",
-            "/lab/chaos/serialization", "/lab/chaos/deadlock", "/lab/chaos/connection-storm", "/lab/chaos/commit-storm",
-            "/lab/chaos/update-churn", "/lab/chaos/advisory-lock", "/lab/chaos/idle-in-tx", "/lab/chaos/parallel-query",
-            "/lab/chaos/point-queries", "/lab/chaos/memory-sort");
+    static final Set<String> DB_LOAD_PATHS = Set.of("/lab/chaos/table-lock", "/lab/chaos/contend",
+            "/lab/chaos/cpu-query", "/lab/chaos/write-burst", "/lab/chaos/heavy-read", "/lab/chaos/deadlock",
+            "/lab/chaos/connection-storm", "/lab/chaos/update-churn", "/lab/chaos/idle-in-tx",
+            "/lab/chaos/point-queries");
 
     static Set<String> loadTypes(ScenarioRegistry reg, String id, List<String> targets) {
         var p = reg.get(id).orElseThrow().plan().apply(new Ctx("checkin", targets, Intensity.HIGH, null, CAL, new Random(3)));
         Set<String> types = new java.util.TreeSet<>();
         for (var a : p.actions()) {
-            // S03 iki ayrı satır kümesinde aynı yük tipini (long transaction) kullanır
             types.add(a.path());
         }
         return types;
@@ -410,7 +388,7 @@ class V2UnitTest {
     @Test
     void everyScenarioLoadsOnlyPostgres() {
         ScenarioRegistry reg = new ScenarioRegistry();
-        assertEquals(20, reg.all().size());
+        assertEquals(10, reg.all().size());
         for (ScenarioDef d : reg.all()) {
             var p = d.plan().apply(new Ctx("checkin", APPS, Intensity.HIGH, null, CAL, new Random(3)));
             for (var a : p.actions()) {
@@ -424,54 +402,42 @@ class V2UnitTest {
     }
 
     @Test
-    void singleTypeScenariosAreAllDifferentAndSomeCombineTypes() {
+    void everyScenarioProducesOneDistinctLoadType() {
         ScenarioRegistry reg = new ScenarioRegistry();
-        Set<String> multi = Set.of("S17", "S19", "S20");
         Map<String, String> seen = new java.util.HashMap<>();
         for (ScenarioDef d : reg.all()) {
             Set<String> types = loadTypes(reg, d.id(), APPS);
-            if (multi.contains(d.id())) {
-                assertTrue(types.size() >= 2, d.id() + " birden fazla yük tipi üretmeli: " + types);
-            } else {
-                assertEquals(1, types.size(), d.id() + " tek yük tipi üretmeli: " + types);
-                String type = types.iterator().next();
-                String other = seen.put(type, d.id());
-                assertNull(other, d.id() + " ile " + other + " aynı yük tipini üretiyor: " + type);
-            }
+            assertEquals(1, types.size(), d.id() + " tek yük tipi üretmeli: " + types);
+            String type = types.iterator().next();
+            String other = seen.put(type, d.id());
+            assertNull(other, d.id() + " ile " + other + " aynı yük tipini üretiyor: " + type);
         }
-        assertEquals(17, seen.size());
+        assertEquals(10, seen.size());
         assertEquals(DB_LOAD_PATHS, Set.copyOf(seen.keySet()), "her DB yük tipi tek bir senaryonun");
-        for (String id : ScenarioRegistry.CASCADE_POOL) {
-            assertFalse(multi.contains(id), "birleşik senaryo alt senaryo olamaz: " + id);
-        }
     }
 
     @Test
     void everySelectedAppStartsTheLoad() {
         ScenarioRegistry reg = new ScenarioRegistry();
         for (ScenarioDef d : reg.all()) {
-            if ("S20".equals(d.id())) {
-                continue;       // alt senaryolar initiator'ı kendi seçer; aşağıda ayrıca denetlenir
-            }
             var p = d.plan().apply(new Ctx("checkin", APPS, Intensity.MEDIUM, null, CAL, new Random(3)));
             Set<String> starters = new java.util.HashSet<>();
             p.actions().forEach(a -> starters.add(a.app()));
             assertEquals(Set.copyOf(APPS), starters, d.id() + ": seçilen her uygulama yükü başlatmalı");
         }
-        var s20 = reg.get("S20").orElseThrow().plan().apply(new Ctx("checkin", APPS, Intensity.HIGH, null, CAL, new Random(3)));
-        Set<String> starters = new java.util.HashSet<>();
-        s20.actions().forEach(a -> starters.add(a.app()));
-        assertTrue(starters.size() >= 2, "S20: yükü en az 2 uygulama başlatmalı");
     }
 
     @Test
-    void cascadeSelectionIsDeterministicForSeed() {
+    void compositeIsDeterministicForSeedAndStartsFromDifferentApps() {
         ScenarioRegistry reg = new ScenarioRegistry();
-        var a = reg.get("S20").orElseThrow().plan().apply(new Ctx("checkin", APPS, Intensity.HIGH, null, CAL, new Random(99)));
-        var b = reg.get("S20").orElseThrow().plan().apply(new Ctx("checkin", APPS, Intensity.HIGH, null, CAL, new Random(99)));
-        assertEquals(a.parameters().get("subScenarios"), b.parameters().get("subScenarios"));
-        assertEquals(3, ((List<?>) a.parameters().get("subScenarios")).size());
+        List<String> subs = List.of("S04", "S06", "S12");
+        var a = reg.composite(new Ctx("checkin", APPS, Intensity.HIGH, null, CAL, new Random(99)), subs, true);
+        var b = reg.composite(new Ctx("checkin", APPS, Intensity.HIGH, null, CAL, new Random(99)), subs, true);
+        assertEquals(subs, a.parameters().get("subScenarios"));
         assertEquals(a.actions(), b.actions());
+        Set<String> starters = new java.util.HashSet<>();
+        a.actions().forEach(x -> starters.add(x.app()));
+        assertTrue(starters.size() >= 2, "birleşik yükü en az 2 uygulama başlatmalı");
     }
 
     // ------------------------------------------------------------------ orchestrator (Spring'siz)
@@ -503,16 +469,12 @@ class V2UnitTest {
         assertEquals(List.of("checkin"), o.resolve(req("S04", "checkin", TargetMode.SINGLE, List.of(), 1L)).ctx().targets());
         var s09 = o.resolve(req("S09", "checkin", TargetMode.SINGLE, List.of(), 5L));
         assertTrue(s09.participants().size() >= 1);
-        var s15 = o.resolve(req("S15", "checkin", TargetMode.SINGLE, List.of(), 5L));
-        assertTrue(s15.participants().size() >= 2, "minApps=2 → seed'e bağlı peer eklenir");
-        var s03 = o.resolve(req("S03", "flightops", TargetMode.AUTO, List.of(), 5L));
-        assertEquals(APPS, s03.ctx().targets(), "AUTO: S03 tüm uygulamalarda uzun transaction açar");
         var s04 = o.resolve(req("S04", "checkin", TargetMode.MULTI, List.of("baggage", "flightops"), 5L));
         assertEquals(List.of("checkin", "baggage", "flightops"), s04.participants());
         assertEquals(3, s04.plan().actions().size(), "seçilen her uygulama yükü başlatır");
         assertEquals(s04.participants(), s04.expectedAffected());
-        assertEquals(Set.copyOf(APPS), Set.copyOf(o.resolve(req("S13", "checkin", TargetMode.ALL, List.of(), 5L))
-                .expectedAffected()), "advisory lock bekleyen job'lar pool'u tutar: yükü başlatan uygulamalar etkilenir");
+        assertEquals(Set.copyOf(APPS), Set.copyOf(o.resolve(req("S12", "checkin", TargetMode.ALL, List.of(), 5L))
+                .expectedAffected()), "ALL: yükü başlatan tüm uygulamalar etkilenir");
         assertEquals(Set.copyOf(APPS), Set.copyOf(o.resolve(req("S02", "checkin", TargetMode.SINGLE, List.of(), 5L))
                 .expectedAffected()), "iş satırı lock'u lock zinciriyle tüm uygulamalara yayılır");
     }
@@ -522,7 +484,7 @@ class V2UnitTest {
         Orchestrator o = orch(dir, "lab");
         assertFalse(o.validate(req("S99", null, null, null, null)).isEmpty());
         assertFalse(o.validate(req("S01", "evil-app", null, null, null)).isEmpty());
-        var bad = new Request("S13", "checkin", null, null, Intensity.CUSTOM,
+        var bad = new Request("S02", "checkin", null, null, Intensity.CUSTOM,
                 new com.lab.air.chaos.v2.model.Model.Custom(100, null, null, null, null, null, 90, 5000, 80.0, null, null),
                 null, null, null, null, null, null, null, null);
         assertTrue(o.validate(bad).size() >= 4, o.validate(bad).toString());

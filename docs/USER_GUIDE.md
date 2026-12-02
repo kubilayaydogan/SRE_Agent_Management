@@ -503,14 +503,14 @@ bağlıdır).
 | Ekran | Amaç |
 |---|---|
 | Overview | Servislerin ve veritabanının anlık durumu |
-| Library | 20 hazır senaryo (S01–S20); hepsi paylaşılan PostgreSQL'de yük oluşturur: lock, connection, DB CPU, DB I/O ve WAL, DB belleği, vacuum, birleşik yükler |
+| Library | 10 hazır senaryo (S01, S02, S04, S05, S06, S09, S10, S12, S14, S16); hepsi paylaşılan PostgreSQL'de yük oluşturur: lock, connection, DB CPU, DB I/O ve WAL, vacuum |
 | Builder | Senaryo, başlatan uygulama, hedefler ve yoğunluk seçerek deney oluşturma |
 | Live | Çalışan deneyin canlı metrikleri ve durdurma |
 | History | Geçmiş deneyler ve raporları |
 
 **Tipik kullanım:**
 
-1. Library'den bir senaryo seçin (örnek: S03 Long-running transactions).
+1. Library'den bir senaryo seçin (örnek: S02 Row lock contention).
 2. Başlatan uygulamayı ve yoğunluğu seçip deneyi başlatın.
 3. Live ekranında etkiyi izleyin.
 4. SRE platformunda AI Investigation'a "Son 15 dakikada ne oldu?" diye sorun ya da watch'ın incident açmasını

@@ -131,15 +131,16 @@ python eval/run_eval.py --real --windows chaos_v2_windows.yaml --labels chaos_v2
 python eval/run_eval.py --real --windows chaos_v2_validation_windows.yaml --labels chaos_v2_validation_labels.yaml
 ```
 
-### PostgreSQL yük seti (S01–S19)
+### PostgreSQL yük seti
 
 Senaryo seti 2026-11-27'de yalnız PostgreSQL yükü üretecek biçimde yenilendi; yukarıdaki S kimliklerinin bir kısmı artık
-başka yük tiplerini gösterir. Güncel set için koşu tanımları `--set db` (20 case: `D0` kontrol + `D01`–`D19`), etiketler
+başka yük tiplerini gösterir. 2026-12-02'de katalog 10 senaryoya indirildi; güncel set için koşu tanımları `--set db`
+(11 case: `D0` kontrol + kalan 10 senaryo: `D01`, `D02`, `D04`, `D05`, `D06`, `D09`, `D10`, `D12`, `D14`, `D16`), etiketler
 `sre-agent/eval/chaos_db_labels.yaml` dosyasındadır. Etiketler set koşulmadan yazıldı; ancak yük tiplerinin çoğu agent'ın
 mechanism eşikleri seçilirken farklı initiator / intensity ile ölçüldüğü için bu set kör değil, doğrulama setidir.
 
 ```bash
-# APP_VM (host uykuya girmemeli; ~4 saat)
+# APP_VM (host uykuya girmemeli; ~2 saat)
 python3 scripts/chaos-agent-eval-runs.py --set db --out /opt/airlab/deploy/evidence/chaos-db-agent-eval
 # windows.yaml'ı sre-agent/eval/chaos_db_windows.yaml olarak kopyalayın
 python eval/run_eval.py --real --windows chaos_db_windows.yaml --labels chaos_db_labels.yaml

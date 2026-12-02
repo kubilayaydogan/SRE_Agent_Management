@@ -2,13 +2,15 @@
 # tabloları, uygulamanın connection pool'u; docs/lab/chaos-v2-architecture.md §3.1). Aşağıdaki etiketler ÖNCEKİ set
 # içindir: yeni sette her senaryoda pool baskısı (pool_saturation) ve uygulama etkisi de beklenir, lock senaryolarında
 # kaynak nesneler chaos.* değil iş tablolarıdır. Etiketler yeni setin canlı koşusundan sonra güncellenmelidir.
-# Chaos Lab PostgreSQL yük seti (2026-11-27 ve sonrası, S01–S19) — beklenen sonuçlar. Yalnız karşılaştırmada okunur;
+# 2026-12-02: katalog 10 senaryoya indirildi (S01, S02, S04, S05, S06, S09, S10, S12, S14, S16); kaldırılan senaryoların
+# etiketleri (D03, D07, D08, D11, D13, D15, D17, D18, D19) bu dosyadan çıkarıldı.
+# Chaos Lab PostgreSQL yük seti (2026-11-27 ve sonrası) — beklenen sonuçlar. Yalnız karşılaştırmada okunur;
 # agent girdisine girmez. Koşu tanımları: scripts/chaos-agent-eval-runs.py --set db (case → senaryo, initiator, targets).
 #
 # Körlük düzeyi: etiketler 2026-11-27'de, bu set KOŞULMADAN yazıldı; ancak aynı yük tiplerinin çoğu agent'ın
 # mechanism eşikleri seçilirken farklı initiator / intensity ile ölçüldü (docs/lab/chaos-v2-agent-eval.md). Bu yüzden
 # set bir "doğrulama" setidir: initiator ve intensity kalibrasyon koşularından bilerek farklı seçildi. Daha önce hiç
-# ölçülmemiş tipler: S02, S03, S10 (yeni kodla), S17. S20 (rastgele birleşik yük) sette yoktur: beklenen sonucu tanımsızdır.
+# ölçülmemiş tipler: S02, S10 (yeni kodla).
 #
 # Alanlar: primary (birincil mechanism), primary_any (bunlardan biri), mechanisms (listede bulunmalı),
 # sources_any (birincil mechanism'in source'larından en az biri), not_mechanisms (bulunmamalı).
@@ -21,14 +23,8 @@ D0:  {primary: null, max_score: 25}
 D01: {primary: table_lock, sources_any: [flightops-service, baggage-service], not_mechanisms: [row_lock, advisory_lock, db_cpu]}
 # Aynı row'larda UPDATE + bekletme.
 D02: {primary: row_lock, sources_any: [baggage-service, reservation-service], not_mechanisms: [table_lock, advisory_lock, deadlock]}
-# Long-running transaction row lock'ları tutar; tüm uygulamalar katılır.
-D03: {primary: row_lock, not_mechanisms: [table_lock, advisory_lock, db_cpu]}
-# REPEATABLE READ altında çakışan güncellemeler.
-D08: {primary: serialization_conflict, sources_any: [baggage-service, flightops-service], not_mechanisms: [deadlock, table_lock]}
 # Ters sırayla lock'lama. Deadlock'a giren transaction'lar kısa süre beklediği için row_lock da görülebilir.
 D09: {primary: deadlock, sources_any: [reservation-service, flightops-service], not_mechanisms: [table_lock, advisory_lock, serialization_conflict]}
-# pg_advisory_lock key'lerinde bekleme.
-D13: {primary: advisory_lock, sources_any: [baggage-service, reservation-service], not_mechanisms: [row_lock, table_lock]}
 
 # --- Connection ---
 # Pool dışı kısa ömürlü connection'lar → max_connections'a yaklaşma.
@@ -42,8 +38,6 @@ D14: {primary: idle_in_transaction, sources_any: [reservation-service, baggage-s
 # birincil mechanism serbest, db_cpu listede olmalı.
 D04: {mechanisms: [db_cpu], primary_any: [db_cpu, temp_file_pressure, read_pressure], sources_any: [reservation-service],
       not_mechanisms: [row_lock, write_pressure]}
-# Parallel query ile seq scan.
-D15: {primary_any: [read_pressure, db_cpu], sources_any: [flightops-service, checkin-service], not_mechanisms: [write_pressure, update_churn]}
 # Çok sayıda küçük primary key sorgusu.
 D16: {primary: query_flood, sources_any: [baggage-service, reservation-service], not_mechanisms: [write_pressure, read_pressure]}
 
@@ -52,19 +46,7 @@ D16: {primary: query_flood, sources_any: [baggage-service, reservation-service],
 D05: {primary: write_pressure, sources_any: [flightops-service], not_mechanisms: [update_churn, query_flood]}
 # Sequential scan okumaları.
 D06: {primary: read_pressure, sources_any: [baggage-service], not_mechanisms: [write_pressure, temp_file_pressure]}
-# Temp dosyasına taşan sort.
-D07: {primary: temp_file_pressure, sources_any: [reservation-service], not_mechanisms: [write_pressure, update_churn]}
-# Tek satırlık, ayrı ayrı commit edilen INSERT'ler.
-D11: {primary: write_pressure, sources_any: [flightops-service, checkin-service], not_mechanisms: [update_churn, query_flood]}
 
-# --- Maintenance ve memory ---
+# --- Maintenance ---
 # Sürekli toplu UPDATE.
 D12: {primary: update_churn, sources_any: [baggage-service], not_mechanisms: [write_pressure, idle_in_transaction]}
-# Bellekte yapılan büyük sort'lar (bellek sort sonrası tutulur).
-D18: {mechanisms: [db_memory_pressure], not_mechanisms: [temp_file_pressure, write_pressure]}
-
-# --- Birleşik ---
-# CPU-intensive query + seq scan, tüm uygulamalar.
-D17: {mechanisms: [db_cpu], primary_any: [db_cpu, read_pressure, temp_file_pressure], not_mechanisms: [row_lock, write_pressure]}
-# Idle in transaction session'ları + update churn (vacuum eski snapshot'lar yüzünden temizleyemez).
-D19: {primary: update_churn, mechanisms: [update_churn, idle_in_transaction], not_mechanisms: [network_path_latency, write_pressure]}

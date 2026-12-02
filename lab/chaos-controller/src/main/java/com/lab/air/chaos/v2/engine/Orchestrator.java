@@ -176,7 +176,7 @@ public class Orchestrator {
             if (r.subScenarios() == null || r.subScenarios().size() < 2) {
                 e.add("COMPOSITE için en az 2 subScenarios gerekli");
             } else {
-                r.subScenarios().stream().filter(id -> registry.get(id).isEmpty() || "S20".equals(id))
+                r.subScenarios().stream().filter(id -> registry.get(id).isEmpty())
                         .forEach(id -> e.add("geçersiz alt senaryo: " + id));
             }
         } else if (r.scenarioId() == null || registry.get(r.scenarioId()).isEmpty()) {
@@ -314,7 +314,7 @@ public class Orchestrator {
             return participants;
         }
         return switch (def.id()) {
-            case "S01", "S02", "S03", "S08", "S09", "S17", "S19" -> apps;
+            case "S01", "S02", "S09" -> apps;
             default -> participants;
         };
     }
@@ -550,7 +550,6 @@ public class Orchestrator {
         List<String> scen = registry.all().stream().map(ScenarioDef::id)
                 .filter(id -> p.allowedScenarios() == null || p.allowedScenarios().isEmpty() || p.allowedScenarios().contains(id))
                 .filter(id -> p.excludedScenarios() == null || !p.excludedScenarios().contains(id))
-                .filter(id -> !p.parallel() || !"S20".equals(id))
                 .toList();
         List<String> apps = props.allowedApps().stream()
                 .filter(a -> p.allowedApps() == null || p.allowedApps().isEmpty() || p.allowedApps().contains(a))

@@ -112,16 +112,16 @@ Yoğunluk seviyeleri şunlardır: LIGHT, MEDIUM, HIGH, CRITICAL ve CUSTOM.
 
 Senaryoların hepsinin kök nedeni **paylaşılan PostgreSQL**'dir; uygulama CPU'su, JVM heap'i ya da ağ (netem) üzerinden yük veren senaryo yoktur. 2026-11-28'den itibaren her senaryo, etkisi **iş uygulamalarının gerçek isteklerinde** görülecek biçimde kurulur.
 
-- S01–S16 ve S18 birbirinden farklı tipte **tek** bir DB yükü üretir (17 farklı tip). S17, S19 ve S20 **birden fazla** yük tipini birleştirir.
+- Katalogda 10 senaryo vardır (S01, S02, S04, S05, S06, S09, S10, S12, S14, S16); her biri birbirinden farklı tipte **tek** bir DB yükü üretir. 2026-12-02'de set 20'den 10'a indirildi: aynı mechanism'i tekrar eden (S03, S11, S15), birleşik (S17, S19, S20) ve daha dar kapsamlı (S07, S08, S13, S18) senaryolar kaldırıldı. Kimlikler yeniden numaralanmadı (eski kayıt ve raporlarla eşleşsin diye). Birden fazla yük tipi gerektiğinde `COMPOSITE` isteği (`subScenarios`) ya da rastgele planın paralel modu kullanılır.
 - Yükü, initiator ile birlikte seçilen **her uygulama** kendi DB rolü ve kendi connection pool'u ile başlatır (MULTI / ALL / RANDOM modları; workload adı `<tip>-<uygulama>`). AUTO modda senaryonun önerdiği uygulamalar katılır.
 
 ### 3.1 Etki uygulamaya nasıl ulaşır
 
 | Yol | Nasıl çalışır | Senaryolar |
 |---|---|---|
-| **İş nesneleri** (`scope=business`) | Lock'lar sıcak uçuşların (`flightops.flight.is_hot`) iş satırlarına ya da uygulamanın merkezi iş tablosuna alınır; aynı satırı / tabloyu kullanan iş istekleri bekler. Veri değişmez: satır lock'u `SELECT … FOR UPDATE`, tablo lock'u `LOCK TABLE`, UPDATE gereken yerde `SET updated_at = updated_at`. | S01, S02, S03, S08, S09; S06 ve S17 (salt okunur tarama); S19 (NO-OP UPDATE) |
+| **İş nesneleri** (`scope=business`) | Lock'lar sıcak uçuşların (`flightops.flight.is_hot`) iş satırlarına ya da uygulamanın merkezi iş tablosuna alınır; aynı satırı / tabloyu kullanan iş istekleri bekler. Veri değişmez: satır lock'u `SELECT … FOR UPDATE`, tablo lock'u `LOCK TABLE`, UPDATE gereken yerde `SET updated_at = updated_at`. | S01, S02, S09; S06 (salt okunur tarama) |
 | **Uygulamanın connection pool'u** | Yük, uygulamanın kendi Hikari pool'undan bağlantı alır ve çağrı boyunca elinde tutar. Worker sayısı pool boyutuna göre seçilir; pool dolduğunda iş istekleri bağlantı bekler. | tüm senaryolar (S10 hariç; S10 rolün connection limit'ini doldurur) |
-| **Paylaşılan DB kaynağı** | CPU, WAL, connection slot'u gibi ortak kaynak doyduğunda yükü başlatmayan uygulamalar da yavaşlar. | S04, S06, S15, S17 ve yüksek yoğunlukta diğerleri |
+| **Paylaşılan DB kaynağı** | CPU, WAL, connection slot'u gibi ortak kaynak doyduğunda yükü başlatmayan uygulamalar da yavaşlar. | S04, S06 ve yüksek yoğunlukta diğerleri |
 
 **İş satırları (uygulamanın rolüne göre):** Reservation, Check-in ve Flight Ops sıcak uçuşun `flightops.flight_inventory` satırını kilitler (rezervasyon, check-in ve kapasite güncellemesi aynı satırı günceller). Baggage envanteri güncelleyemez; `baggage.flight_baggage_stats` ve `checkin.flight_checkin_stats` satırlarını kilitler. Bekleme, V5 lock zinciriyle diğer uygulamalara yayılır (envanter ← check-in sayacı ← bagaj sayacı ← uçuş durumu). **Merkezi iş tablosu (S01):** Reservation `reservation.booking`, Check-in `checkin.checkin`, Flight Ops `flightops.flight_inventory`, Baggage `baggage.bag`.
 
@@ -136,9 +136,9 @@ Senaryoların hepsinin kök nedeni **paylaşılan PostgreSQL**'dir; uygulama CPU
 
 Uygulama etkisi ölçütü `APP_P95_MS`, kapsam `ANY_PARTICIPANT`'tır (yükü başlatan uygulamalardan en az biri). "Pool'da bekleyen iş isteği" (HIGH+) ve "iş isteklerinde hata" (CRITICAL) ölçütleri bilgi amaçlıdır.
 
-**Bağlantının tutulması** (`ChaosWorkloads.hold`): her `/lab/chaos/*` ucu iki ortak parametre alır. `cycleMs`: çağrı, işi bittikten sonra bağlantıyı toplam süre bu değere ulaşana dek tutar (hız hedefli yükler: S05, S11, S12, S16, S19). `dutyPct`: işin, bağlantının tutulduğu sürenin yüzde kaçı olacağı (CPU / I/O hedefli yükler). Bekleme 1 saniyelik dilimlerle yapılır: her dilimin sonunda bağlantı pool'a bırakılır ve yeniden istenir; sırada bekleyen iş istekleri bu anda bağlantı alır. Böylece iş isteği bir dilim ve önündeki bekleyenler kadar bekler, tek bir chaos çağrısı bağlantıyı saniyelerce kilitlemez. Bekleme sırasında session PostgreSQL'de `idle` görünür (transaction ve lock yok).
+**Bağlantının tutulması** (`ChaosWorkloads.hold`): her `/lab/chaos/*` ucu iki ortak parametre alır. `cycleMs`: çağrı, işi bittikten sonra bağlantıyı toplam süre bu değere ulaşana dek tutar (hız hedefli yükler: S05, S12, S16). `dutyPct`: işin, bağlantının tutulduğu sürenin yüzde kaçı olacağı (CPU / I/O hedefli yükler). Bekleme 1 saniyelik dilimlerle yapılır: her dilimin sonunda bağlantı pool'a bırakılır ve yeniden istenir; sırada bekleyen iş istekleri bu anda bağlantı alır. Böylece iş isteği bir dilim ve önündeki bekleyenler kadar bekler, tek bir chaos çağrısı bağlantıyı saniyelerce kilitlemez. Bekleme sırasında session PostgreSQL'de `idle` görünür (transaction ve lock yok).
 
-**Adaptive controller ve duty:** Kapalı döngü senaryolarda (S04, S06, S07, S15, S17) worker sayısı sabittir (pool'a göre); controller'ın `level` değeri worker sayısını değil **çağrı başına iş payını** (`dutyPct = level × 100`, en az 2) ayarlar. Böylece DB yükü hedefte tutulurken pool baskısı yoğunluğa göre sabit kalır. S09'da controller eskisi gibi worker sayısını ayarlar.
+**Adaptive controller ve duty:** Kapalı döngü senaryolarda (S04, S06) worker sayısı sabittir (pool'a göre); controller'ın `level` değeri worker sayısını değil **çağrı başına iş payını** (`dutyPct = level × 100`, en az 2) ayarlar. Böylece DB yükü hedefte tutulurken pool baskısı yoğunluğa göre sabit kalır. S09'da controller eskisi gibi worker sayısını ayarlar.
 
 **İş trafiği:** Her plan `traffic` ister (uygulama başına 12 rps, 12 sanal kullanıcı; deney isteğindeki değer büyükse o geçerlidir). Lock senaryolarında `hotRows = true`: yazma istekleri kilitlenen sıcak uçuşlara gider. Trafik baseline'da başlar; etki bu isteklerin p95 / pool bekleyeni / error rate değerlerinde ölçülür.
 
@@ -150,24 +150,14 @@ Uygulama etkisi ölçütü `APP_P95_MS`, kapsam `ANY_PARTICIPANT`'tır (yükü b
 |---|---|---|---|---|---|
 | S01 | Table-level lock queue | lock | `table-lock` | uygulamanın merkezi iş tablosu (ACCESS EXCLUSIVE; zamanın %10 / 30 / 50 / 65'i) | tabloya dokunan her iş isteği bekler |
 | S02 | Row lock contention | lock | `contend` | sıcak uçuşların iş satırları (`FOR UPDATE`) | row lock beklemesi + pool |
-| S03 | Long-running transactions | lock | `long-tx` | sıcak uçuşun iş satırı, 2–30 sn açık transaction | blocking chain; lock_timeout (8 sn) → 503 |
 | S04 | CPU-intensive queries | db-cpu | `cpu-query` | `chaos.synthetic_data` | pool + DB CPU |
 | S05 | Bulk insert / WAL volume | db-io | `write-burst` | `chaos.write_sink` | pool + WAL flush |
 | S06 | Sequential scan reads | db-io | `heavy-read` | `reservation.booking` (salt okunur) | pool + buffer cache / CPU |
-| S07 | Temporary file pressure | db-io | `temp-spill` | temp dosyaları | pool + disk |
-| S08 | Serialization conflicts | lock | `serialization` | sıcak uçuşların iş satırları (REPEATABLE READ, NO-OP UPDATE) | row lock beklemesi + 40001 retry'ları pool'da |
 | S09 | Deadlock | lock | `deadlock` | sıcak uçuş iş satırı çiftleri (ters sıra) | deadlock çözülene kadar row lock beklemesi |
 | S10 | Connection storm | connection | `connection-storm` | rolün CONNECTION LIMIT'i (40) + `evictPool` | pool yeni bağlantı kuramaz |
-| S11 | Commit storm | db-io | `commit-storm` | `chaos.write_sink` | pool + WAL flush sırası |
 | S12 | Update churn / dead tuples | db-maintenance | `update-churn` | `chaos.churn` | pool |
-| S13 | Advisory lock contention | lock | `advisory-lock` | advisory key'ler (sınıf 424242) | yalnız pool (lock bekleyen job'lar bağlantıyı tutar) |
 | S14 | Idle-in-transaction sessions | connection | `idle-in-tx` (`pooled=true`) | uygulamanın pool bağlantıları | pool'un yarısı sürekli, tümü aralıklarla tutulur |
-| S15 | Parallel query fan-out | db-cpu | `parallel-query` | `chaos.synthetic_data` | pool + CPU çekirdekleri |
 | S16 | Point-query flood | db-cpu | `point-queries` | `chaos.synthetic_data` | pool |
-| S17 | CPU + scan saturation | combined | `cpu-query` + `heavy-read` | `chaos.synthetic_data` + `reservation.booking` | pool + DB doygunluğu (tüm uygulamalar) |
-| S18 | In-memory sort pressure | db-memory | `memory-sort` | backend belleği | pool |
-| S19 | Vacuum blocked by old snapshots | combined | `idle-in-tx` + `update-churn` | `chaos.churn` + sıcak uçuş iş satırları (NO-OP UPDATE) | iş satırlarında bloat + pool |
-| S20 | Randomized mixed database load | combined | seed ile seçilen 2–3 tip | S02, S04, S06, S07, S10, S11, S12, S13, S15, S16 havuzundan | alt senaryoların yolları |
 
 `scope` parametresi verilmezse uçlar eskisi gibi yalnız `chaos.*` nesnelerinde çalışır (`scope=chaos`); senaryolar yukarıdaki tabloda belirtilen yerlerde `scope=business` gönderir. Chaos nesneleri `V7__chaos_db_load_types.sql` migration'ı ile gelir; iş nesneleri için yeni migration ya da grant gerekmez (mevcut V3 / V5 yetkileri yeterlidir).
 
@@ -196,7 +186,7 @@ Uygulama etkisi ölçütü `APP_P95_MS`, kapsam `ANY_PARTICIPANT`'tır (yükü b
 
 ```json
 POST /api/v2/experiments
-{"scenarioId":"S17","initiator":"baggage","targetMode":"AUTO","targets":[],"intensity":"HIGH",
+{"scenarioId":"S04","initiator":"baggage","targetMode":"AUTO","targets":[],"intensity":"HIGH",
  "durations":{"baselineSec":180,"rampSec":30,"durationSec":120,"recoverySec":90,"maxDurationSec":0},
  "traffic":{"enabled":true,"rpsPerApp":6,"users":8},"seed":42,"clientRequestId":"ui-abc"}
 ```
@@ -248,8 +238,8 @@ docker compose build && docker compose up -d                         # uygulamal
 Uçtan uca doğrulama (APP_VM'de):
 
 ```bash
-python3 scripts/chaos-e2e.py --quick                  # 20 senaryo, kanıt: deploy/evidence/chaos-v2/
-python3 scripts/chaos-e2e.py --acceptance             # S17 HIGH (CPU + scan) acceptance
+python3 scripts/chaos-e2e.py --quick                  # 10 senaryo, kanıt: deploy/evidence/chaos-v2/
+python3 scripts/chaos-e2e.py --acceptance             # COMPOSITE S04 + S06, HIGH (CPU + scan) acceptance
 ```
 
 Testler:
@@ -261,19 +251,18 @@ Testler:
 
 ## 7. Bilinen sınırlamalar
 
+- **Kaldırılan senaryoların lab uçları duruyor.** `long-tx`, `temp-spill`, `serialization`, `commit-storm`, `advisory-lock`, `parallel-query` ve `memory-sort` uçları (`ChaosWorkloads`) servislerde yerindedir ama hiçbir senaryo planına girmez. Birleşik acceptance (`chaos-e2e.py --acceptance`, COMPOSITE S04 + S06) canlı ortamda henüz koşulmadı; önceki acceptance sonucu S17 ile alınmıştır.
+
 - **DB_VM disk boş alanı doğrudan ölçülmez.** Koruma `temp_file_limit` (2 GB/rol), DB boyut artış limiti ve `chaos.write_sink` trim ile sağlanır.
 - **S10 (connection storm) uygulamayı rolün connection limit'i üzerinden etkiler.** Storm, rolün pool dışındaki slot'larını (40 − pool) doldurur ve `evictPool` ile pool bağlantılarını yeniletir; pool yeni bağlantı kuramadığı sürece iş istekleri bekler. Etki tek uygulama seçildiğinde en belirgindir; birden fazla uygulamada toplam bağlantı `max_connections`'ın %85'ine göre kırpılır ve rol limiti dolmayabilir. Etkinin büyüklüğü canlı ortamda henüz kalibre edilmedi.
 - **Senaryolar netem sidecar'ı kullanmaz.** Ağ gecikmesi / paket kaybı senaryoları kaldırıldı; netem altyapısı (sidecar, `Action.netem`) motorda durur ama hiçbir senaryo planına girmez. Sidecar'lar çalışmasa da deneyler başlar.
 - **Dynatrace UI bağlantılarında query parametre biçimi garanti değildir.** Bu yüzden raporda kopyalanabilir DQL de verilir.
-- **S13 (advisory lock) iş nesnelerini kilitlemez.** Baggage'ın iş akışındaki advisory lock rezervasyon başınadır (`hashtext('baggage'), bookingId`); chaos bunu genel olarak hedefleyemez. S13'ün uygulama etkisi yalnız pool üzerinden gelir (lock bekleyen job'lar bağlantıyı tutar).
-- **LIGHT yoğunlukta uygulama etkisi beklenmez ama lock senaryolarında görülebilir.** S01–S03, S08 ve S09 LIGHT'ta da iş satırlarını / tablolarını kısa süreli kilitler; iş trafiği o ana denk gelirse p95 yükselir. LIGHT'ta uygulama etkisi ölçütü zorunlu değildir.
-- **Hız hedefli senaryolarda (S05, S11, S12, S16, S19) hız open-loop'tur.** Çağrı başına birim sayısı (`rowsPerCall`, `commitsPerCall`, `queriesPerCall`) hedef hız ÷ (aynı anda çalışabilen worker ÷ `cycleMs`) olarak hesaplanır; controller kullanılmaz. Hedefler DB_VM diskine göre kalibre edilmemiştir; ulaşılamıyorsa CUSTOM `targetValue` ile düşürülmelidir.
+- **LIGHT yoğunlukta uygulama etkisi beklenmez ama lock senaryolarında görülebilir.** S01, S02 ve S09 LIGHT'ta da iş satırlarını / tablolarını kısa süreli kilitler; iş trafiği o ana denk gelirse p95 yükselir. LIGHT'ta uygulama etkisi ölçütü zorunlu değildir.
+- **Hız hedefli senaryolarda (S05, S12, S16) hız open-loop'tur.** Çağrı başına birim sayısı (`rowsPerCall`, `commitsPerCall`, `queriesPerCall`) hedef hız ÷ (aynı anda çalışabilen worker ÷ `cycleMs`) olarak hesaplanır; controller kullanılmaz. Hedefler DB_VM diskine göre kalibre edilmemiştir; ulaşılamıyorsa CUSTOM `targetValue` ile düşürülmelidir.
 - **Duty kontrollü senaryolarda çok uygulama seçilirse pool baskısı azalabilir.** DB hedefi (ör. %55 CPU) sabitken worker sayısı uygulama sayısıyla arttığı için çağrı başına iş payı düşer; bekleme uzar ama bağlantı her saniye bir kez sıradaki isteğe bırakılır.
 - **Yeni senaryo seti canlı ortamda henüz koşulmadı.** Eşikler (worker çarpanları, p95 çarpanları, error rate durdurma sınırı) tasarım değerleridir; canlı kalibrasyon koşularından sonra güncellenmelidir. SRE Agent'ın mechanism doğrulama seti de (`sre-agent/eval`) bu senaryolarla yeniden koşulmalıdır.
-- **Birleşik planlarda (S20, paralel random) alt senaryolar bir seviye düşük yoğunlukla çalışır.** Aksi halde toplam yük budget sınırını aşar.
-- **Chaos CPU ve okuma sorguları (S04, S06, S17, S18) parallel query kapalı çalışır** (`SET LOCAL max_parallel_workers_per_gather = 0`, yalnız o transaction'da). Böylece 1 worker yaklaşık 1 vCPU'ya karşılık gelir ve adaptive controller hedefe ince adımlarla yaklaşabilir. Parallel query'yi bilinçli olarak açan tek senaryo S15'tir (yalnız kendi transaction'ında; sunucu ayarı değişmez). S15'te 2 worker'lı tek sorgu 6 vCPU'lu DB_VM'de yaklaşık %50 CPU kullandığı için yük DB CPU hedefine göre, çağrı başına iş payıyla (duty) kontrol edilir.
-- **S18 (in-memory sort) open-loop çalışır.** Sort bittikten sonra bellek 4–7 s boyunca CPU harcamadan tutulur (`holdMs`); tutma olmadan art arda sort'lar yükü belleğe değil CPU'ya bindiriyordu (ölçüm: 5 worker ile DB CPU %97). Bellek sert bir kaynaktır; üst sınır = uygulama × worker × sort boyutu olarak planda hesaplanır (`estimatedPeakMb`, en fazla ≈ 1,3 GB) ve CUSTOM worker sayısıyla aşılamaz. DB_VM belleği %95'i geçerse SafetyGuard deneyi durdurur.
-- **S14 ve S19'daki idle-in-transaction oturumları en fazla 25 s tutulur** (rolün `idle_in_transaction_session_timeout` değeri 30 s). S14'te oturumlar uygulamanın pool'undan alınır (`pooled=true`); S19'da havuz dışıdır (`application_name = <servis>-lab-idle`) ve rol başına CONNECTION LIMIT (40) içinde kalır.
-- **S12 ve S19 `chaos.churn` tablosunda bloat bırakır.** Satır sayısı sabittir (50 000); dead tuple'ları autovacuum temizler, ayrılan alan sonraki deneylerde yeniden kullanılır.
-- **S19 iş tablolarında da sınırlı bloat bırakır.** Sıcak uçuşların (en çok 4) iş satırlarına NO-OP UPDATE yapılır; her UPDATE bir dead tuple bırakır ve snapshot açıkken vacuum bunları temizleyemez. Deney bitince autovacuum temizler; boşalan yer yeniden kullanılır ama dosya boyutu küçülmez. Veri değeri değişmez.
+- **Birleşik planlarda (COMPOSITE, paralel random) alt senaryolar bir seviye düşük yoğunlukla çalışır.** Aksi halde toplam yük budget sınırını aşar.
+- **Chaos CPU ve okuma sorguları (S04, S06) parallel query kapalı çalışır** (`SET LOCAL max_parallel_workers_per_gather = 0`, yalnız o transaction'da). Böylece 1 worker yaklaşık 1 vCPU'ya karşılık gelir ve adaptive controller hedefe ince adımlarla yaklaşabilir.
+- **S14'teki idle-in-transaction oturumları en fazla 25 s tutulur** (rolün `idle_in_transaction_session_timeout` değeri 30 s). Oturumlar uygulamanın pool'undan alınır (`pooled=true`).
+- **S12 `chaos.churn` tablosunda bloat bırakır.** Satır sayısı sabittir (50 000); dead tuple'ları autovacuum temizler, ayrılan alan sonraki deneylerde yeniden kullanılır.
 - **Metrik örnekleme aralığı 2 saniyedir.** p95 değeri Prometheus histogram bucket'larından hesaplanır, bu yüzden bucket çözünürlüğü kadar yaklaşıktır.
