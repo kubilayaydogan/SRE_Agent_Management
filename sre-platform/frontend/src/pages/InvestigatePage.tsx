@@ -162,7 +162,7 @@ function SavedMessage({ m, onPick, busy, last, canOpen }: { m: Message; onPick: 
         </>
       }
     >
-      <Markdown>{m.content || "_(boş yanıt)_"}</Markdown>
+      <Markdown boldIds>{m.content || "_(boş yanıt)_"}</Markdown>
       {md.investigation && <InvestigationCard inv={md.investigation} />}
       {last && <Suggestions items={md.suggestions ?? []} onPick={onPick} disabled={busy} />}
     </Turn>
@@ -195,7 +195,7 @@ function LiveAnswer({ s }: { s: RunState }) {
           </div>
         </details>
       )}
-      {s.text ? <Markdown streaming={s.phase === "streaming"}>{s.text}</Markdown> : s.phase === "streaming" ? <Skeleton className="h-4 w-2/3" /> : null}
+      {s.text ? <Markdown boldIds streaming={s.phase === "streaming"}>{s.text}</Markdown> : s.phase === "streaming" ? <Skeleton className="h-4 w-2/3" /> : null}
       {s.error && (
         <div role="alert" className="mt-2 flex items-start gap-2 rounded-md border border-l-2 border-st-critical/50 px-3 py-2 text-xs text-ink">
           <AlertTriangle className="mt-px size-4 shrink-0 text-st-critical" />

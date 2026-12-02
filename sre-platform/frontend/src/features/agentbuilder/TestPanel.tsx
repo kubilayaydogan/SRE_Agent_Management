@@ -104,7 +104,7 @@ export function TestPanel({ agentId, canTest, blocked, onNodes, onIssues }: {
       )}
       {busy && run.state.text && (
         <div className="rounded-md border border-line p-2 text-[13px]">
-          <Markdown>{run.state.text}</Markdown>
+          <Markdown boldIds>{run.state.text}</Markdown>
         </div>
       )}
       {result && (
@@ -129,7 +129,7 @@ export function TestPanel({ agentId, canTest, blocked, onNodes, onIssues }: {
           {result.output != null &&
             (typeof result.output === "string" ? (
               <div className="text-[13px]">
-                <Markdown>{result.output}</Markdown>
+                <Markdown boldIds>{result.output}</Markdown>
               </div>
             ) : (
               <JsonView value={result.output} />

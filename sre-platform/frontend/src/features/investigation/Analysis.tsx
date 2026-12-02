@@ -93,7 +93,7 @@ function ExecutiveSummary({ inv }: { inv: InvestigationDetail }) {
   return (
     <div>
       <div className={cn("relative", long && !full && "max-h-56 overflow-hidden")}>
-        <Markdown>{text}</Markdown>
+        <Markdown boldIds>{text}</Markdown>
       </div>
       {long && (
         <Button size="sm" variant="ghost" className="mt-1 -ml-2" onClick={() => setFull((f) => !f)} aria-expanded={full}>

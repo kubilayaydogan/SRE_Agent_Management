@@ -190,6 +190,10 @@ td,
 .prose-sre strong {
   @apply font-medium text-ink;
 }
+/* Kayıt kimlikleri (inv:…, inc:…, rb:…, ev-…): normal kalından belirgin */
+.prose-sre strong.rec-id {
+  @apply font-bold;
+}
 .prose-sre a {
   @apply text-accent-text underline underline-offset-2;
 }

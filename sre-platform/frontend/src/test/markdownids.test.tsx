@@ -1,0 +1,40 @@
+import { render } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { Markdown } from "@/components/Markdown";
+
+const INV = "inv:51b4534b-98b8-4ef5-8b77-2fa86b328478";
+const bold = (c: HTMLElement) => [...c.querySelectorAll("strong")].map((e) => e.textContent);
+
+describe("Markdown kayıt kimlikleri", () => {
+  it("evidence, investigation, incident ve runbook kimliklerini kalın yazar", () => {
+    const { container } = render(
+      <Markdown boldIds>
+        {`Lock zinciri görüldü (ev-ea3a35004a). Benzer kayıt: ${INV} ve inc:0c313f14-5711-4f3d-a44d-79eae715df20; runbook rb:ccb37285, bilinen sorun ki:fa53ff1d, rapor rca:9e5cbc6a.`}
+      </Markdown>,
+    );
+    expect(bold(container)).toEqual([
+      "ev-ea3a35004a",
+      INV,
+      "inc:0c313f14-5711-4f3d-a44d-79eae715df20",
+      "rb:ccb37285",
+      "ki:fa53ff1d",
+      "rca:9e5cbc6a",
+    ]);
+    expect(container.querySelectorAll("strong.rec-id")).toHaveLength(6);
+    expect(container.textContent).toContain("Lock zinciri görüldü (ev-ea3a35004a). Benzer kayıt:");
+  });
+
+  it("kod, bağlantı ve zaten kalın metne dokunmaz; kimlik olmayan metni değiştirmez", () => {
+    const { container } = render(
+      <Markdown boldIds>{"`ev-ea3a35004a` ve [inv:51b4534b](https://example.com) ile **rb:ccb37285 adımı**; ev-ofis, inv: boş, service:checkin."}</Markdown>,
+    );
+    expect(bold(container)).toEqual(["rb:ccb37285 adımı"]);
+    expect(container.querySelector("code")?.textContent).toBe("ev-ea3a35004a");
+    expect(container.querySelector("a")?.textContent).toBe("inv:51b4534b");
+  });
+
+  it("boldIds verilmezse kimlikler olduğu gibi kalır", () => {
+    const { container } = render(<Markdown>{`Kayıt ${INV} (ev-ea3a35004a).`}</Markdown>);
+    expect(bold(container)).toEqual([]);
+  });
+});
