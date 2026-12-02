@@ -69,4 +69,19 @@ describe("JsonView tümünü aç / daralt", () => {
     fireEvent.click(screen.getByText("Ham JSON"));
     expect(screen.queryByLabelText("State tümünü aç")).toBeNull();
   });
+
+  it("aranan ifade daraltılmış ya da elle kapatılmış alanın içindeyse o alan kendiliğinden açılır", () => {
+    const { container } = render(<JsonView value={value} title="State" open={1} />);
+    fireEvent.click(screen.getByLabelText("State tümünü daralt"));
+    expect(container.textContent).not.toContain("checkin-service");
+    fireEvent.change(screen.getByLabelText("State içinde ara"), { target: { value: "checkin" } });
+    expect(container.querySelector("mark")?.textContent).toBe("checkin");
+    expect(container.textContent).not.toContain("1,"); // eşleşmeyen dal (items) kapalı kalır
+    expect(container.querySelectorAll('[aria-expanded="true"]')).toHaveLength(3); // kök, route, focus_apps
+    // elle kapatılan dal, arama değişince yeniden açılır
+    fireEvent.click(screen.getByText("route:").closest("button")!);
+    expect(container.querySelector("mark")).toBeNull();
+    fireEvent.change(screen.getByLabelText("State içinde ara"), { target: { value: "checkin-s" } });
+    expect(container.querySelector("mark")?.textContent).toBe("checkin-s");
+  });
 });

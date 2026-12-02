@@ -1,7 +1,7 @@
 /* Katlanabilir JSON ağacı + ham JSON + arama + maskeli JSON kopyalama. Veri sunucuda maskelenmiştir; burada yeniden
    biçimlendirilmez (kopyalanan metin ekrandakiyle aynıdır). */
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button, Input, Segmented } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
@@ -59,9 +59,10 @@ function Scalar({ v, q }: { v: unknown; q: string }) {
 /** all: "Tümünü aç" (true) / "Tümünü daralt" (false; kök açık kalır) düğmesinin son seçimi; null → varsayılan derinlik. */
 function Node({ k, v, depth, q, open0, all, isArrayItem = false }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean }) {
   const isObj = v !== null && typeof v === "object";
-  const auto = depth < open0 || (q !== "" && countHits(v, q) > 0);
+  // Aranan ifadeyi içeren düğüm her zaman açılır ("Tümünü daralt" seçilmiş olsa da)
+  const hit = q !== "" && countHits(v, q) > 0;
   const [open, setOpen] = useState<boolean | null>(null);
-  const isOpen = open ?? (all === null ? auto : all || depth === 0);
+  const isOpen = open ?? (hit || (all === null ? depth < open0 : all || depth === 0));
   const label = k !== null && (
     <span className="text-ink-2">
       {isArrayItem ? k : <Hi text={k} q={q} />}:{" "}
@@ -114,6 +115,12 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
   const ql = q.trim().toLowerCase();
   // Sayı, o an görünen metne göre hesaplanır: ağaçta anahtar ve değerler, ham görünümde JSON metninin tamamı.
   const hits = useMemo(() => (mode === "raw" ? occurrences(raw, ql) : countHits(value, ql)), [mode, raw, value, ql]);
+  // Ağacın key'i aramayı da içerir: arama değişince elle kapatılmış düğümler eşleşmeye göre yeniden açılır.
+  // Arama değişince ilk eşleşme görünür alana kaydırılır
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (ql) body.current?.querySelector("mark")?.scrollIntoView?.({ block: "nearest" });
+  }, [ql, mode]);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(raw);
@@ -148,13 +155,13 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
           <Copy className="size-3.5" />
         </Button>
       </div>
-      <div className={cn("overflow-auto p-2 font-mono text-[11.5px]", maxH)}>
+      <div ref={body} className={cn("overflow-auto p-2 font-mono text-[11.5px]", maxH)}>
         {mode === "raw" ? (
           <pre className="whitespace-pre-wrap break-all text-ink-2">
             <Hi text={raw} q={ql} />
           </pre>
         ) : (
-          <Node key={fold.gen} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} />
+          <Node key={`${fold.gen}|${ql}`} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} />
         )}
       </div>
     </div>
