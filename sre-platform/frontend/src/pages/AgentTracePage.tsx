@@ -7,6 +7,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type K
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { JsonView } from "@/components/JsonView";
+import { orderState } from "@/features/agenttrace/stateOrder";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
 import { Tabs, TabPanel } from "@/components/ui/overlay";
 import { Badge, buttonVariants, Card, Input, Mono, Segmented, Select, Skeleton } from "@/components/ui/primitives";
@@ -1200,7 +1201,8 @@ function PanelTitle({ children, meta }: { children: ReactNode; meta?: ReactNode 
   );
 }
 
-function SnapshotView({ title, s, note }: { title: string; s: Snapshot | undefined; note?: ReactNode }) {
+/** State kutusu. Alanlar akış sırasıyla yazılır (bkz. stateOrder); order.lead: node'un döndürdükleri başta. */
+function SnapshotView({ title, s, note, order }: { title: string; s: Snapshot | undefined; note?: ReactNode; order?: { node?: string | null; lead?: boolean } }) {
   if (!s || !s.captured)
     return (
       <div className="rounded-md border border-dashed border-line p-3 text-xs text-muted">
@@ -1211,7 +1213,7 @@ function SnapshotView({ title, s, note }: { title: string; s: Snapshot | undefin
   return (
     <div className="min-w-0">
       {note && <div className="mb-1 text-2xs text-muted">{note}</div>}
-      <JsonView title={s.truncated ? `${title} (kırpıldı)` : title} value={s.value} open={1} />
+      <JsonView title={s.truncated ? `${title} (kırpıldı)` : title} value={orderState(s.value, order?.node, order?.lead)} open={1} />
     </div>
   );
 }
@@ -1348,6 +1350,7 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
             <SnapshotView
               title={n.after.combined ? "Bu adımın birleşik state'i" : "After · State Out"}
               s={n.after}
+              order={{ node: n.after.combined ? null : n.node }}
               note={n.after.combined ? `Paralel node'ların reducer'larla birleşmiş state'i (${n.after.step_node_exec_ids.length} node)` : "Reducer'lar uygulandıktan sonra (graph adımı sonu)"}
             />
           </div>
@@ -1358,7 +1361,7 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
               {n.update.error.error_type}: {n.update.error.message}
             </Notice>
           )}
-          <SnapshotView title="Node Update (node'un döndürdüğü değer)" s={n.update} />
+          <SnapshotView title="Node Update (node'un döndürdüğü değer)" s={n.update} order={{ node: n.node, lead: true }} />
         </TabPanel>
         <TabPanel value="diff">
           {n.diff.available ? <DiffTable changes={n.diff.changes} /> : <div className="text-xs text-muted">Diff hesaplanamadı: {n.diff.reason}</div>}
@@ -1659,7 +1662,7 @@ function GenericEvent({ traceKey, ev, events, onSelect }: { traceKey: string; ev
           ))}
         </div>
       )}
-      {p._capture_failed ? <NotCaptured>olay verisi maskelenemediği için yazılmadı ({String(p.error_type)}).</NotCaptured> : <JsonView title="Olay verisi" value={isState ? p.values : p} open={isState ? 1 : 2} />}
+      {p._capture_failed ? <NotCaptured>olay verisi maskelenemediği için yazılmadı ({String(p.error_type)}).</NotCaptured> : <JsonView title="Olay verisi" value={isState ? orderState(p.values) : p} open={isState ? 1 : 2} />}
       {isState && (
         <div className="mt-2 text-xs text-muted">
           Sonraki: <span className="font-mono">{((p.next as string[]) ?? []).join(", ") || "END"}</span>
