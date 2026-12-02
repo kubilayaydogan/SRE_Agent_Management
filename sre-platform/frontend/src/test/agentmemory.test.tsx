@@ -143,7 +143,9 @@ describe("AgentMemoryPage", () => {
     const det = {
       retrieval_id: "r1", ts: "2026-11-25T10:00:00Z", agent_id: "sre-agent", origin: "agent", run_id: "chat-1", thread_id: "t1", trace_id: null, node: "recall",
       strategy: "fts_fingerprint", namespaces: [], memory_types: ["episodic"], top_k: 5, returned_count: 1, empty: false,
-      duration_ms: 12, status: "ok", error: null, injection_status: "injected", injected_tokens: 120, query: "checkin", filters: {}, selected: [{ ref: "inv:1" }],
+      duration_ms: 12, status: "ok", error: null, injection_status: "injected", injected_tokens: 120, filters: {}, selected: [{ ref: "inv:1" }],
+      // danışma (recall) kaydında sorgu yapılandırılmış nesnedir
+      query: { apps: ["checkin-service"], terms: null, question: "Son 5 dakikada neler oldu", mechanism: "pool_saturation", since_days: null },
       excluded: [], stages: [{ stage: "query" }, { stage: "namespace_filter" }], injection: { status: "injected" },
       query_embedding: { status: "not_applicable", note: "embedding kullanılmıyor" }, events: [],
     } as RetrievalDetail;
@@ -158,6 +160,10 @@ describe("AgentMemoryPage", () => {
     wrap(<AgentMemoryPage />, "/?tab=retrieval&run_id=chat-1&retrieval=r1");
     // tıklamadan: pipeline kaydı açık
     expect(await screen.findByText("2. namespace_filter")).toBeInTheDocument();
+    // yapılandırılmış sorgu: soru ve dolu filtreler görünür, boş olanlar görünmez
+    expect(screen.getByText("Son 5 dakikada neler oldu")).toBeInTheDocument();
+    expect(screen.getByText("pool_saturation")).toBeInTheDocument();
+    expect(screen.queryByText(/since_days/)).not.toBeInTheDocument();
     const urls = f.mock.calls.map((c) => String(c[0]));
     const listUrl = urls.find((x) => x.includes("/api/memory/retrievals?"))!;
     expect(listUrl).toContain("run_id=chat-1");

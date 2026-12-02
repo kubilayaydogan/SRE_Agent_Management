@@ -1357,6 +1357,24 @@ function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
   );
 }
 
+/** Retrieval sorgusu: düz metin ya da yapılandırılmış sorgu (soru + dolu olan filtreler). */
+function QueryCell({ q }: { q: string | Record<string, unknown> | null }) {
+  if (q == null || q === "") return <>—</>;
+  if (typeof q !== "object") return <>{String(q)}</>;
+  const text = (v: unknown) => (Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const rest = Object.entries(q).filter(([k, v]) => k !== "question" && v != null && v !== "" && !(Array.isArray(v) && !v.length));
+  return (
+    <span className="block space-y-0.5">
+      {q.question != null && <span className="block break-words">{text(q.question)}</span>}
+      {rest.map(([k, v]) => (
+        <span key={k} className="block text-2xs text-muted">
+          {k}: <span className="font-mono">{text(v)}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function Playground({ agent }: { agent: string }) {
   const strat = useMemStrategies();
   const pg = usePlayground();
@@ -1487,7 +1505,7 @@ function RetrievalDialog({ id, onClose }: { id: string; onClose: () => void }) {
                 ["Retrieval ID", <Mono>{d.retrieval_id}</Mono>],
                 ["Run / Thread", `${d.run_id ?? "—"} / ${d.thread_id ?? "—"}`],
                 ["Node", d.node],
-                ["Query", d.query],
+                ["Query", <QueryCell q={d.query} />],
                 ["Namespaces", d.namespaces?.join(", ")],
                 ["Memory types", d.memory_types?.join(", ")],
               ]}
@@ -1499,7 +1517,7 @@ function RetrievalDialog({ id, onClose }: { id: string; onClose: () => void }) {
                 ["Latency", ms(d.duration_ms)],
                 ["Status", <StatusDot status={d.status} />],
                 ["Injection", d.injection_status],
-                ["Query embedding", `${d.query_embedding.status} — ${d.query_embedding.note}`],
+                ["Query embedding", d.query_embedding ? `${d.query_embedding.status} — ${d.query_embedding.note}` : "—"],
               ]}
             />
           </div>

@@ -293,7 +293,8 @@ export interface RetrievalRow {
 }
 
 export interface RetrievalDetail extends RetrievalRow {
-  query: string | null;
+  /** Playground ve analiz: düz metin. Danışma (recall): { question, apps, mechanism, terms, since_days }. */
+  query: string | Record<string, unknown> | null;
   filters: Record<string, unknown> | null;
   selected: Record<string, unknown>[] | null;
   excluded: Record<string, unknown>[] | null;
