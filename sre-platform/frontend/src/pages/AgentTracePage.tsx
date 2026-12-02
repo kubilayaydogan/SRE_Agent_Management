@@ -11,7 +11,7 @@ import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
 import { orderState } from "@/features/agenttrace/stateOrder";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
 import { Tabs, TabPanel } from "@/components/ui/overlay";
-import { Badge, buttonVariants, Card, Input, Mono, Segmented, Select, Skeleton } from "@/components/ui/primitives";
+import { Badge, buttonVariants, Card, CopyId, Input, Mono, Segmented, Select, Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Notice, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import { useAgentTrace, useAgentTraces, useNodeExec, useTraceCall, useTraceEvent } from "@/hooks/queries";
 import { NODE_TR, useAgents } from "@/features/agentbuilder/api";
@@ -695,20 +695,39 @@ function RunHeader({ d, liveState, steps, flow }: { d: TraceDetail; liveState: s
             </Link>
           </Meta>
         )}
+        <Meta k="Bu run'ın kayıtları">
+          <span className="flex flex-wrap gap-x-3 gap-y-0.5">
+            {(
+              [
+                ["Context Windows", `/context-windows?run_id=${encodeURIComponent(r.run_id)}`, "Bu run'ın LLM çağrılarında context window'un nasıl dolduğu"],
+                ["Guardrails", `/guardrails?tab=logs&run_id=${encodeURIComponent(r.run_id)}`, "Bu run'ın guardrail değerlendirmeleri"],
+                ["Memory", `/agent-memory?tab=activity&run_id=${encodeURIComponent(r.run_id)}`, "Bu run'ın memory okuma / yazma olayları"],
+                ...[r, ...d.children]
+                  .filter((x) => x.kind === "analysis")
+                  .slice(0, 1)
+                  .map((x) => ["MCP Çağrıları", `/mcp-calls?run_id=${encodeURIComponent(x.run_id)}`, "Analizin Dynatrace MCP çağrıları"] as [string, string, string]),
+              ] as [string, string, string][]
+            ).map(([label, to, title]) => (
+              <Link key={label} to={to} title={title} className="text-accent-text hover:underline">
+                {label}
+              </Link>
+            ))}
+          </span>
+        </Meta>
       </dl>
       <details className="mt-2 border-t border-line pt-2 text-xs">
         <summary className="cursor-pointer text-muted">Teknik kimlikler</summary>
         <dl className="mt-1.5 grid grid-cols-1 gap-x-6 gap-y-1.5 sm:grid-cols-3">
           <Meta k="run_id">
-            <Mono>{r.run_id}</Mono>
+            <CopyId value={r.run_id} />
           </Meta>
           <Meta k="thread_id">
-            <Mono>{r.thread_id ?? "—"}</Mono>
+            <CopyId value={r.thread_id} />
           </Meta>
           <Meta k="Girişim">{r.attempt ?? 1}</Meta>
           {d.children.map((c) => (
             <Meta key={c.run_id} k={`İçerdiği ${KIND_TR[c.kind].toLocaleLowerCase("tr")} (run_id)`}>
-              <Mono>{c.run_id}</Mono>
+              <CopyId value={c.run_id} />
             </Meta>
           ))}
         </dl>

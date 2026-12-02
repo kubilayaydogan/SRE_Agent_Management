@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { ActivityTimeline } from "@/components/ActivityTimeline";
 import { Markdown } from "@/components/Markdown";
 import { Button, Select, Skeleton } from "@/components/ui/primitives";
-import { ErrorState } from "@/components/ui/states";
+import { ErrorState, Notice } from "@/components/ui/states";
 import { Composer, type TimeChoice } from "@/features/chat/Composer";
 import { ConversationSidebar } from "@/features/chat/ConversationSidebar";
 import { FocusBar } from "@/features/chat/FocusBar";
@@ -142,10 +142,56 @@ function HowItWorks() {
   );
 }
 
+/**
+ * Yanıtın üstündeki durum satırı: yanıt bir analiz değilse nedenini söyler. Sohbet yanıtı ile güvenlik engeli
+ * aynı görünmesin diye ayrı tonlarda gösterilir; her biri kullanıcıya bir sonraki adımı verir.
+ */
+export function AnswerStatus({ md, onPick, busy, canOpen }: { md: Message["metadata"]; onPick: (s: string) => void; busy: boolean; canOpen: boolean }) {
+  if (md.intent === "guardrail_blocked" || md.answer_source === "guardrail")
+    return (
+      <Notice tone="critical" className="mb-2">
+        <span className="font-medium text-ink">Güvenlik policy'si bu isteği engelledi.</span> Soru modele ve Dynatrace'e gönderilmedi.
+        {canOpen && md.run_id && (
+          <>
+            {" "}
+            <Link className="text-accent-text hover:underline" to={`/guardrails?tab=logs&run_id=${encodeURIComponent(md.run_id)}`}>
+              Hangi kural? Guardrails kaydını aç
+            </Link>
+          </>
+        )}
+      </Notice>
+    );
+  if (md.intent === "smalltalk") {
+    const app = md.route?.focus_apps?.[0];
+    const q = app ? `${app} için son 15 dakikayı analiz et` : "Son 15 dakikayı analiz et";
+    return (
+      <Notice tone="info" className="mb-2">
+        <span className="font-medium text-ink">Genel soru olarak değerlendirildi; analiz yapılmadı.</span> Mesajda bir soru ya da istek bulunamadı. Bu bir engelleme değildir.
+        <button type="button" disabled={busy} onClick={() => onPick(q)} className="ml-2 rounded border border-line bg-surface px-1.5 py-0.5 text-ink hover:bg-surface-2 disabled:opacity-50">
+          {q}
+        </button>
+      </Notice>
+    );
+  }
+  return null;
+}
+
 function SavedMessage({ m, onPick, busy, last, canOpen }: { m: Message; onPick: (s: string) => void; busy: boolean; last: boolean; canOpen: boolean }) {
   if (m.role === "user")
     return (
-      <Turn role="user" meta={fmtTime(m.created_at)}>
+      <Turn
+        role="user"
+        meta={
+          <>
+            {fmtTime(m.created_at)}
+            {m.metadata?.redacted && (
+              <span className="ml-2" title="Mesajınızdaki gizli ya da kişisel değer kaydedilmeden önce maskelendi. Model, kayıtlar ve trace yalnız maskeli metni görür.">
+                · gizli değer maskelendi
+              </span>
+            )}
+          </>
+        }
+      >
         {m.content}
       </Turn>
     );
@@ -162,6 +208,7 @@ function SavedMessage({ m, onPick, busy, last, canOpen }: { m: Message; onPick: 
         </>
       }
     >
+      <AnswerStatus md={md} onPick={onPick} busy={busy} canOpen={canOpen} />
       <Markdown boldIds>{m.content || "_(boş yanıt)_"}</Markdown>
       {md.investigation && <InvestigationCard inv={md.investigation} />}
       {last && <Suggestions items={md.suggestions ?? []} onPick={onPick} disabled={busy} />}

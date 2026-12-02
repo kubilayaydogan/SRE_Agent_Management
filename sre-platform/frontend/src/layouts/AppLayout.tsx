@@ -29,7 +29,9 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { Select } from "@/components/ui/primitives";
+import { useNewVersion } from "@/lib/version";
 import { useLlmModel, useSetLlmModel, useSystemInfo } from "@/hooks/queries";
 import { useAuth } from "@/services/auth";
 import { useTheme, type ThemePref } from "@/lib/theme";
@@ -66,15 +68,21 @@ const NAV: { group: string | null; items: NavItem[] }[] = [
   },
   { group: "Bilgi", items: [{ to: "/knowledge", label: "Bilgi bankası", icon: BookOpen }] },
   {
-    group: "Platform",
+    // Bir run'ın nasıl çalıştığını gösteren kayıt sayfaları (salt okunur)
+    group: "Gözlem",
     items: [
-      { to: "/agent-builder", label: "Agent Builder", icon: Workflow, role: "sre" },
+      { to: "/agent-trace", label: "Agent Trace", icon: Network, role: "sre" },
       { to: "/llm", label: "LLM Monitoring", icon: Gauge, role: "sre" },
       { to: "/mcp-calls", label: "MCP Çağrıları", icon: Plug, role: "sre" },
-      { to: "/agent-trace", label: "Agent Trace", icon: Network, role: "sre" },
+      { to: "/context-windows", label: "Context Windows", icon: PanelsTopLeft, role: "sre" },
       { to: "/agent-memory", label: "Agent Memory", icon: Brain, role: "sre" },
       { to: "/agent-middleware", label: "Agent Middleware", icon: Layers, role: "sre" },
-      { to: "/context-windows", label: "Context Windows", icon: PanelsTopLeft, role: "sre" },
+    ],
+  },
+  {
+    group: "Yapılandırma",
+    items: [
+      { to: "/agent-builder", label: "Agent Builder", icon: Workflow, role: "sre" },
       { to: "/settings", label: "Settings", icon: Settings, role: "sre" },
     ],
   },
@@ -229,6 +237,7 @@ export function AppLayout() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const crumbs = useCrumbs();
   const loc = useLocation();
+  const newVersion = useNewVersion();
   useEffect(() => setOpen(false), [loc.pathname]);
   const toggle = () => {
     setCollapsed((c) => {
@@ -346,8 +355,18 @@ export function AppLayout() {
             </div>
           </div>
         </header>
+        {newVersion && (
+          <div role="status" className="flex shrink-0 items-center justify-center gap-3 border-b border-line bg-surface-2 px-3 py-1.5 text-xs text-ink-2">
+            <span>Yeni bir sürüm yayınlandı. Güncel ekranları görmek için sayfayı yenileyin.</span>
+            <button type="button" onClick={() => window.location.reload()} className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink hover:bg-surface-2">
+              Yenile
+            </button>
+          </div>
+        )}
         <main id="main" className="min-h-0 flex-1 overflow-y-auto">
-          <Outlet />
+          <ErrorBoundary resetKey={loc.pathname}>
+            <Outlet />
+          </ErrorBoundary>
         </main>
       </div>
     </div>

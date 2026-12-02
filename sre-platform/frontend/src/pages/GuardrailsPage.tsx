@@ -2,6 +2,7 @@
  *  Tüm güvenlik kararları backend'de deterministik verilir; bu sayfa yalnız gösterir ve yetkili istek gönderir.
  *  Mandatory policy'ler arayüzde lock ikonu ile işaretlenir ve zayıflatılamaz (backend de reddeder).
  *  Ölçülmeyen değer "—" yazar; FP/FN oranı yalnız etiketli veriden gelir. */
+import { PolicyModeNotice } from "@/features/guardrails/PolicyModeNotice";
 import { ConceptHelp } from "@/components/ConceptHelp";
 import { AlertTriangle, Ban, CheckCircle2, Copy, History, Lock, Play, Power, ShieldAlert, ShieldCheck, Undo2 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
@@ -171,6 +172,7 @@ export default function GuardrailsPage() {
           (tab === "overview" || tab === "logs" || tab === "analytics") && <RangeTabs<GrRange> value={range} onChange={(v) => set("range", v)} options={RANGES} />
         }
       />
+      <PolicyModeNotice className="mb-3" />
       <Tabs value={tab} onValueChange={(v) => set("tab", v)} tabs={tabs}>
         <TabPanel value="overview">{tab === "overview" && <OverviewTab range={range} canTriage={isSre} onOpen={(t, k, v) => setSp(k ? { tab: t, [k]: v ?? "", range } : { tab: t, range })} />}</TabPanel>
         <TabPanel value="policies">{tab === "policies" && <PoliciesTab admin={isAdmin} />}</TabPanel>
@@ -1004,7 +1006,7 @@ function ViolationsTab({ canTriage }: { canTriage: boolean }) {
       ) : isLoading ? (
         <TableSkeleton cols={8} />
       ) : !data?.items.length ? (
-        <EmptyState title="İhlal yok" icon={<ShieldCheck />} />
+        <EmptyState title="İhlal yok" icon={<ShieldCheck />} description="Seçili filtrelerle eşleşen ihlal bulunmuyor. Bir policy bir isteği durdurduğunda ya da içeriği değiştirdiğinde burada kayıt açılır." />
       ) : (
         <Card>
           <TableWrap fetching={isFetching}>
@@ -1313,7 +1315,7 @@ function ApprovalsTab({ canDecide }: { canDecide: boolean }) {
       ) : isLoading ? (
         <TableSkeleton cols={7} />
       ) : !data?.items.length ? (
-        <EmptyState title="Onay isteği yok" />
+        <EmptyState title="Onay isteği yok" description="Agent onay gerektiren bir eylem istediğinde istek burada görünür." />
       ) : (
         <Card>
           <TableWrap fetching={isFetching}>

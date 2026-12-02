@@ -1,7 +1,7 @@
 /* Temel bileşenler (Tailwind + cva). Ölçüler: kontrol yüksekliği 28/32 px, radius 3–6 px, gölge yok.
    Yüzey hiyerarşisi kenarlıkla kurulur; her içerik ayrı karta konmaz — Panel bir bölümdür, iç içe kart değildir. */
 import { cva, type VariantProps } from "class-variance-authority";
-import { ChevronRight, Loader2 } from "lucide-react";
+import { Check, ChevronRight, Copy, Loader2 } from "lucide-react";
 import {
   forwardRef,
   useId,
@@ -193,6 +193,35 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 export function Mono({ children, className }: { children: ReactNode; className?: string }) {
   return <span className={cn("font-mono text-xs text-ink-2", className)}>{children}</span>;
+}
+
+/** Kimlik (run_id, kayıt kimliği) + kopyalama düğmesi. Kopyalanınca düğme kısa süre onay işareti gösterir. */
+export function CopyId({ value, className }: { value: string | null | undefined; className?: string }) {
+  const [done, setDone] = useState(false);
+  if (!value) return <Mono className={className}>—</Mono>;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setDone(true);
+      window.setTimeout(() => setDone(false), 1500);
+    } catch {
+      /* pano kullanılamıyor: metin seçilerek kopyalanabilir */
+    }
+  };
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 align-middle">
+      <Mono className={cn("min-w-0 break-all", className)}>{value}</Mono>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={done ? "Kopyalandı" : "Kopyala"}
+        title={done ? "Kopyalandı" : "Kopyala"}
+        className="grid size-5 shrink-0 place-items-center rounded text-muted hover:bg-surface-2 hover:text-ink"
+      >
+        {done ? <Check className="size-3 text-st-good-ink" aria-hidden /> : <Copy className="size-3" aria-hidden />}
+      </button>
+    </span>
+  );
 }
 
 /** Tanım listesi satırı: anahtar solda (muted), değer sağda. Yan panellerde meta bilgi için. */

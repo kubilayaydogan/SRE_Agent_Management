@@ -5,7 +5,7 @@ import { Link } from "react-router";
 import { DqlBlock } from "@/components/RecordTables";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
 import { Dialog } from "@/components/ui/overlay";
-import { Card, Input, Label, Mono, Select, Skeleton } from "@/components/ui/primitives";
+import { Card, CopyId, Input, Label, Mono, Select, Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import { useMcpCall, useMcpCalls, useMcpFacets } from "@/hooks/queries";
 import { SIGNAL_LABEL, STEPS } from "@/lib/steps";
@@ -294,10 +294,15 @@ export function CallDetail({ d }: { d: McpCallDetail }) {
       </Section>
       <Section title="İlişkili çalışma">
         <Row k="mcp_call_id">
-          <Mono>{d.related.mcp_call_id}</Mono>
+          <CopyId value={d.related.mcp_call_id} />
         </Row>
         <Row k="run_id">
-          <Mono>{d.related.run_id}</Mono>
+          <CopyId value={d.related.run_id} />
+          {d.related.run_id && (
+            <Link to={`/agent-trace/${encodeURIComponent(d.related.run_id)}`} className="ml-2 text-xs text-accent-text hover:underline" title="Bu çağrıyı yapan run'ın adımları">
+              Agent Trace
+            </Link>
+          )}
         </Row>
         <Row k="Agent adımı">{stepLabel(d.related.step)}</Row>
         <Row k="Run detayı">

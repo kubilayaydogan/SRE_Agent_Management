@@ -11,7 +11,7 @@ import { MetricStrip, StatTile } from "@/components/StatTile";
 import { TimeSeriesChart } from "@/components/charts/TimeSeriesChart";
 import { TableWrap } from "@/components/table";
 import { Dialog, TabPanel, Tabs } from "@/components/ui/overlay";
-import { Badge, Button, Card, CardBody, CardHeader, Disclosure, Input, Label, Mono, Select, Textarea } from "@/components/ui/primitives";
+import { Badge, Button, Card, CardBody, CardHeader, CopyId, Disclosure, Input, Label, Mono, Select, Textarea } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Notice, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import { errorToast } from "@/hooks/queries";
 import { DiffTable } from "@/pages/AgentTracePage";
@@ -382,7 +382,7 @@ function WorkingTab() {
           {runs.isLoading ? (
             <TableSkeleton rows={6} cols={2} />
           ) : !runs.data?.items.length ? (
-            <EmptyState title="Kayıtlı agent çalışması yok" />
+            <EmptyState title="Kayıtlı agent çalışması yok" description="AI Danışma'da bir soru sorulduğunda ya da bir analiz çalıştığında burada görünür." />
           ) : (
             <ul>
               {runs.data.items.map((r) => (
@@ -456,10 +456,10 @@ function WorkingTab() {
                   <thead>
                     <tr>
                       <th>Node</th>
-                      <th>Step</th>
-                      <th>Status</th>
-                      <th className="text-right">Duration</th>
-                      <th>Updated keys</th>
+                      <th>Adım</th>
+                      <th>Durum</th>
+                      <th className="text-right">Süre</th>
+                      <th>Güncellenen alanlar</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -515,7 +515,7 @@ function ShortTermTab({ agent }: { agent: string }) {
         ) : th.isLoading ? (
           <TableSkeleton rows={8} cols={8} />
         ) : !th.data?.items.length ? (
-          <EmptyState title="Checkpoint'i olan thread yok" />
+          <EmptyState title="Checkpoint'i olan thread yok" description="Bir danışma turu tamamlandığında o konuşmanın adım adım kaydedilen durumları burada listelenir." />
         ) : (
           <TableWrap fetching={th.isFetching} maxH="max-h-[50vh]">
             <table className="data-table">
@@ -523,13 +523,13 @@ function ShortTermTab({ agent }: { agent: string }) {
                 <tr>
                   <th>Thread ID</th>
                   <th>Execution type</th>
-                  <th>User</th>
-                  <th>Created</th>
-                  <th>Last activity</th>
-                  <th className="text-right">Messages</th>
+                  <th>Kullanıcı</th>
+                  <th>Oluşturulma</th>
+                  <th>Son etkinlik</th>
+                  <th className="text-right">Mesajlar</th>
                   <th className="text-right">Checkpoints</th>
                   <th className="text-right">Est. tokens</th>
-                  <th>Status</th>
+                  <th>Durum</th>
                 </tr>
               </thead>
               <tbody>
@@ -606,12 +606,12 @@ function ThreadDetailView({ id }: { id: string }) {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Type</th>
-                  <th>Content</th>
+                  <th>Zaman</th>
+                  <th>Tür</th>
+                  <th>İçerik</th>
                   <th className="text-right">Tokens</th>
                   <th>Context</th>
-                  <th>Links</th>
+                  <th>Bağlantılar</th>
                 </tr>
               </thead>
               <tbody>
@@ -779,21 +779,28 @@ function LongTermTab({ agent }: { agent: string }) {
         ) : rec.isLoading ? (
           <TableSkeleton rows={8} cols={8} />
         ) : !rec.data?.items.length ? (
-          <EmptyState title="Filtreyle eşleşen kayıt yok" />
+          type || q || ver || backing || status !== "active" ? (
+            <EmptyState title="Filtreyle eşleşen kayıt yok" description="Filtreleri değiştirin ya da kaldırın." />
+          ) : (
+            <EmptyState
+              title="Long-term memory kaydı yok"
+              description="Bu normaldir: agent geçmişi bu tablodan değil, geçmiş investigation, incident, RCA raporu, runbook ve bilinen sorun kayıtlarından okur. O okumalar Memory Retrieval sekmesinde görünür. Buraya elle kayıt ekleyebilirsiniz."
+            />
+          )
         ) : (
           <TableWrap fetching={rec.isFetching}>
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Title</th>
-                  <th>Type</th>
+                  <th>Başlık</th>
+                  <th>Tür</th>
                   <th>Namespace</th>
-                  <th>Source</th>
-                  <th>Verification</th>
+                  <th>Kaynak</th>
+                  <th>Doğrulama</th>
                   <th>Approval</th>
-                  <th>Status</th>
-                  <th>Updated</th>
-                  <th className="text-right">Version</th>
+                  <th>Durum</th>
+                  <th>Güncellenme</th>
+                  <th className="text-right">Sürüm</th>
                 </tr>
               </thead>
               <tbody>
@@ -1168,10 +1175,10 @@ function CheckpointsTab({ agent }: { agent: string }) {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Step</th>
+                      <th>Adım</th>
                       <th>Checkpoint</th>
-                      <th>Source</th>
-                      <th>Next</th>
+                      <th>Kaynak</th>
+                      <th>Sonraki</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1311,22 +1318,25 @@ function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
         ) : list.isLoading ? (
           <TableSkeleton rows={6} cols={8} />
         ) : !list.data?.items.length ? (
-          <EmptyState title="Bu aralıkta retrieval yok" />
+          <EmptyState
+            title={run ? "Bu run'da retrieval yok" : "Bu aralıkta retrieval yok"}
+            description={run ? "Bu run memory'den arama yapmadı. Run filtresini kaldırarak tüm kayıtları görebilirsiniz." : "Zaman aralığını genişletin ya da AI Danışma'da geçmişe dair bir soru sorun (ör. “Geçen hafta checkin-service ile ilgili hangi sorunlar yaşandı?”)."}
+          />
         ) : (
           <TableWrap fetching={list.isFetching} maxH="max-h-[50vh]">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>Origin</th>
+                  <th>Zaman</th>
+                  <th>Kaynak</th>
                   <th>Strategy</th>
                   <th>Run</th>
                   <th className="text-right">Top K</th>
-                  <th className="text-right">Returned</th>
+                  <th className="text-right">Dönen kayıt</th>
                   <th className="text-right">Latency</th>
                   <th>Injection</th>
                   <th className="text-right">Tokens</th>
-                  <th>Status</th>
+                  <th>Durum</th>
                 </tr>
               </thead>
               <tbody>
@@ -1493,11 +1503,11 @@ function Playground({ agent }: { agent: string }) {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Title</th>
-                    <th>Type</th>
+                    <th>Başlık</th>
+                    <th>Tür</th>
                     <th className="text-right">Score</th>
                     <th>Score kind</th>
-                    <th>Verification</th>
+                    <th>Doğrulama</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1540,8 +1550,9 @@ function RetrievalDialog({ id, onClose }: { id: string; onClose: () => void }) {
           <div className="grid gap-4 md:grid-cols-2">
             <KV
               rows={[
-                ["Retrieval ID", <Mono>{d.retrieval_id}</Mono>],
-                ["Run / Thread", `${d.run_id ?? "—"} / ${d.thread_id ?? "—"}`],
+                ["Retrieval ID", <CopyId value={d.retrieval_id} />],
+                ["Run", <CopyId value={d.run_id} />],
+                ["Thread", <CopyId value={d.thread_id} />],
                 ["Node", d.node],
                 ["Query", <QueryCell q={d.query} />],
                 ["Namespaces", d.namespaces?.join(", ")],
@@ -1588,20 +1599,20 @@ function RetrievalDialog({ id, onClose }: { id: string; onClose: () => void }) {
 
 // ================================================================================================= Activity
 function EventsTable({ rows, onSelect }: { rows: MemoryEventRow[]; onSelect: (id: string) => void }) {
-  if (!rows.length) return <EmptyState title="Olay yok" />;
+  if (!rows.length) return <EmptyState title="Olay yok" description="Seçili filtre ve aralıkta memory okuma ya da yazma olayı kaydedilmedi." />;
   return (
     <TableWrap maxH="max-h-[60vh]">
       <table className="data-table">
         <thead>
           <tr>
-            <th>Time</th>
-            <th>Event</th>
+            <th>Zaman</th>
+            <th>Olay</th>
             <th>Memory type</th>
             <th>Namespace</th>
             <th>Node</th>
             <th>Run / Thread</th>
-            <th className="text-right">Duration</th>
-            <th>Status</th>
+            <th className="text-right">Süre</th>
+            <th>Durum</th>
           </tr>
         </thead>
         <tbody>
@@ -1786,12 +1797,12 @@ function GovernanceTab() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Time</th>
+                  <th>Zaman</th>
                   <th>Actor</th>
                   <th>Action</th>
-                  <th>Target</th>
-                  <th>Result</th>
-                  <th>Detail</th>
+                  <th>Hedef</th>
+                  <th>Sonuç</th>
+                  <th>Ayrıntı</th>
                 </tr>
               </thead>
               <tbody>

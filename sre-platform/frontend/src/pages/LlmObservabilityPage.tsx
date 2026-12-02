@@ -1,6 +1,6 @@
 import { AlertTriangle, ExternalLink } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { useMemo } from "react";
+import { Link, useSearchParams } from "react-router";
 import { TimeSeriesChart } from "@/components/charts/TimeSeriesChart";
 import { MetricStrip, StatTile } from "@/components/StatTile";
 import { RangeTabs, RefreshControl } from "@/components/filters";
@@ -79,7 +79,7 @@ function SyncStatus({ d }: { d: LlmObservability }) {
 }
 
 function AggTable({ rows, keyLabel, label }: { rows: (LlmAgg & { key: string })[]; keyLabel: string; label: (k: string) => string }) {
-  if (!rows.length) return <EmptyState title="Bu aralıkta LLM çağrısı yok" />;
+  if (!rows.length) return <EmptyState title="Bu aralıkta LLM çağrısı yok" description="Zaman aralığını genişletin ya da AI Danışma'da bir soru sorun." />;
   return (
     <div className="overflow-x-auto">
       <table className="data-table">
@@ -219,8 +219,22 @@ function CallErrorTable({ rows }: { rows: LlmCallError[] }) {
 }
 
 export default function LlmObservabilityPage() {
-  const [range, setRange] = useState<LlmRange>("24h");
-  const [tab, setTab] = useState("cost");
+  // Aralık ve sekme adreste tutulur: sayfa yenilenince ya da bağlantı paylaşılınca aynı görünüm açılır
+  const [sp, setSp] = useSearchParams();
+  const range = (RANGES.some((r) => r.value === sp.get("range")) ? sp.get("range") : "24h") as LlmRange;
+  const tab = sp.get("tab") || "cost";
+  const put = (k: string, v: string, def: string) =>
+    setSp(
+      (p) => {
+        const n = new URLSearchParams(p);
+        if (v === def) n.delete(k);
+        else n.set(k, v);
+        return n;
+      },
+      { replace: true },
+    );
+  const setRange = (v: LlmRange) => put("range", v, "24h");
+  const setTab = (v: string) => put("tab", v, "cost");
   const q = useLlmObservability(range);
   const d = q.data;
   const points = useMemo(() => (d ? fillSeries(d) : []), [d]);

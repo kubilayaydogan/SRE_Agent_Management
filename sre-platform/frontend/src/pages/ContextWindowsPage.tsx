@@ -6,7 +6,7 @@ import { RangeTabs } from "@/components/filters";
 import { MetricStrip, StatTile } from "@/components/StatTile";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
 import { Dialog } from "@/components/ui/overlay";
-import { Badge, Card, Input, Mono, Segmented, Select, Skeleton } from "@/components/ui/primitives";
+import { Badge, Card, CopyId, Input, Mono, Segmented, Select, Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Notice, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import {
   type CwCall,
@@ -289,7 +289,14 @@ function CallDetail({ d, onSelect }: { d: CwCallDetail; onSelect: (id: string) =
       <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-xs md:grid-cols-4">
         {(
           [
-            ["Run", d.run_id ? <Mono>{d.run_id}</Mono> : "run dışı"],
+            ["Run", d.run_id ? (
+              <>
+                <CopyId value={d.run_id} />
+                <Link to={`/agent-trace/${encodeURIComponent(d.run_id)}`} className="ml-2 text-xs text-accent-text hover:underline" title="Bu çağrıyı yapan run'ın adımları">
+                  Agent Trace
+                </Link>
+              </>
+            ) : "run dışı"],
             ["Node / görev", `${d.node ?? "—"} / ${d.task ?? "—"}`],
             ["Çağrı sırası", d.call_seq ?? "—"],
             ["Deneme", `${d.attempt_no + 1} / ${d.attempt_count}`],

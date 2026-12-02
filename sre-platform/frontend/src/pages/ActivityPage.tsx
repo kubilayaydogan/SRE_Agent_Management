@@ -285,7 +285,7 @@ export default function ActivityPage() {
                   </Link>
                 </li>
               ))}
-              {recent.data && !recent.data.items.length && <EmptyState title="Henüz inceleme yok" />}
+              {recent.data && !recent.data.items.length && <EmptyState title="Henüz inceleme yok" description="AI Danışma'da bir analiz sorusu sorulduğunda adımları burada canlı izlenir." />}
             </ul>
           </Card>
           {can("sre") && <ManualInvestigation />}

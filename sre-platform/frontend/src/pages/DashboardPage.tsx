@@ -8,7 +8,9 @@ import { RiskBreakdown, RiskValue } from "@/components/risk";
 import { MetricStrip, StatTile } from "@/components/StatTile";
 import { Card, CardHeader, Segmented, Skeleton } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Notice, Page, PageHeader } from "@/components/ui/states";
+import { PolicyModeNotice } from "@/features/guardrails/PolicyModeNotice";
 import { useDashboard, useInvestigation, useRiskHistory } from "@/hooks/queries";
+import { useAuth } from "@/services/auth";
 import { appColor, appLabel, CHART } from "@/lib/colors";
 import { bandOf, BAND_TEXT, RISK_BANDS, toNum, type AppRisk } from "@/lib/risk";
 import { mechanismLabel } from "@/lib/steps";
@@ -78,6 +80,7 @@ export default function DashboardPage() {
   };
   const dash = useDashboard(range, app || undefined);
   const risk = useRiskHistory(24);
+  const { can } = useAuth();
   const { data: d, isLoading: loading, error } = dash;
   const [metric, setMetric] = useState<Metric>("p95_ms");
 
@@ -142,6 +145,7 @@ export default function DashboardPage() {
           </>
         }
       />
+      {can("sre") && <PolicyModeNotice linkToPolicies className="mb-3" />}
       {error && !d ? (
         <Card>
           <ErrorState error={error} onRetry={() => dash.refetch()} />

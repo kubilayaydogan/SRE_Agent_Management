@@ -184,6 +184,10 @@ export interface Message {
   content: string;
   metadata: {
     intent?: string;
+    /** Router kararı (yalnız asistan mesajında). */
+    route?: { focus_apps?: string[] | null };
+    /** Kullanıcı mesajı kaydedilirken gizli / kişisel değer maskelendi. */
+    redacted?: boolean;
     suggestions?: string[];
     investigation?: InvestigationSummary | null;
     answer_source?: string;

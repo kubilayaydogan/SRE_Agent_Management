@@ -370,11 +370,11 @@ function CatalogTab({ range, open, onOpen }: { range: MwRange; open: string | nu
                 <tr>
                   <th className="num">Order</th>
                   <th>Middleware</th>
-                  <th>Type</th>
+                  <th>Tür</th>
                   <th>Hooks</th>
-                  <th>Status</th>
+                  <th>Durum</th>
                   <th>Scope</th>
-                  <th className="num">Version</th>
+                  <th className="num">Sürüm</th>
                   <th>Last updated</th>
                   <th>Last result</th>
                   <th className="num">Executions</th>
@@ -502,7 +502,7 @@ function DetailDialog({ name, range, onClose }: { name: string | null; range: Mw
                 <div className="text-xs text-muted">Kod varsayılanı (v0); değişiklik yapılmadı</div>
               ) : (
                 <table className="data-table">
-                  <thead><tr><th className="num">Version</th><th>Change</th><th>Actor</th><th>Time</th><th>Note</th></tr></thead>
+                  <thead><tr><th className="num">Sürüm</th><th>Change</th><th>Actor</th><th>Zaman</th><th>Note</th></tr></thead>
                   <tbody>
                     {d.versions.map((v) => (
                       <tr key={v.version}><td className="num">v{v.version}</td><td className="text-xs">{v.change}</td><td className="text-xs">{v.actor}</td><td className="text-xs">{fmtTime(v.created_at)}</td><td className="text-xs">{v.note ?? "—"}</td></tr>
@@ -632,15 +632,15 @@ function ExecTable({ items, onOpen, compact }: { items: Execution[]; onOpen: (id
       <table className="data-table">
         <thead>
           <tr>
-            <th>Time</th>
+            <th>Zaman</th>
             <th>Middleware</th>
             <th>Hook</th>
-            <th>Target</th>
+            <th>Hedef</th>
             <th>Decision</th>
-            <th>Result</th>
+            <th>Sonuç</th>
             <th className="num">Overhead</th>
             <th className="num">Wrapped</th>
-            <th>Reason</th>
+            <th>Neden</th>
             {!compact && <th>Run</th>}
           </tr>
         </thead>
@@ -837,7 +837,7 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
         {runs.isLoading ? (
           <TableSkeleton rows={8} cols={2} />
         ) : !runs.data?.items.length ? (
-          <EmptyState title="Bu aralıkta run yok" />
+          <EmptyState title="Bu aralıkta run yok" description="Middleware kayıtları her agent çalışmasında üretilir. Zaman aralığını genişletin ya da AI Danışma'da bir soru sorun." />
         ) : (
           <ul className="max-h-[70vh] divide-y divide-line overflow-auto">
             {runs.data.items.map((r) => (
@@ -1026,7 +1026,7 @@ function HitsTab({ range, run, onRun, onTimeline }: { range: MwRange; run: strin
           ) : tl.isLoading || !tl.data ? (
             <TableSkeleton rows={8} cols={5} />
           ) : !passes.length ? (
-            <EmptyState title="Bu çalıştırmada middleware kaydı yok" />
+            <EmptyState title="Bu çalıştırmada middleware kaydı yok" description="Run, middleware kaydı tutulmaya başlamadan önce çalışmış ya da model ve tool çağrısı yapmadan bitmiş olabilir." />
           ) : (
             <div className="space-y-5">
               <section>
