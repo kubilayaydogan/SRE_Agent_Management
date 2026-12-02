@@ -150,6 +150,14 @@ def test_chat_stream_and_records(api_settings, tmp_path):
         inv_id = msgs["items"][1]["investigation_id"]
         conv = (await c.get(f"/api/conversations/{cid}", headers=sre)).json()
         assert conv["resumable"] is False and conv["active_run_id"] is None
+        # yeniden adlandırma ve arşivleme: güncellenen kayıt (updated_at dahil) yanıtta döner
+        r = await c.patch(f"/api/conversations/{cid}", headers=sre, json={"title": "checkin yavaşladı (yeni ad)"})
+        assert r.status_code == 200, r.text
+        assert r.json()["title"] == "checkin yavaşladı (yeni ad)" and r.json()["updated_at"]
+        r = await c.patch(f"/api/conversations/{cid}", headers=sre, json={"archived": True})
+        assert r.status_code == 200 and r.json()["archived"] is True, r.text
+        r = await c.patch(f"/api/conversations/{cid}", headers=sre, json={"archived": False})
+        assert r.status_code == 200 and r.json()["archived"] is False, r.text
         # başka kullanıcı bu konuşmayı göremez
         other = await mkuser(c, h, "baska", "sre")
         assert (await c.get(f"/api/conversations/{cid}", headers=other)).status_code == 404

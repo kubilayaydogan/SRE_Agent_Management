@@ -10,10 +10,25 @@ export class ApiError extends Error {
     message: string,
     public correlationId?: string,
     public details?: unknown,
+    /** Alan ayrıntıları eklenmemiş kısa mesaj (ayrıntıyı kendi listeleyen ekranlar için). */
+    public base: string = message,
   ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+/** Doğrulama hatasındaki alan ayrıntılarını tek satıra indirir: "name: …; endpoint: …". */
+export function validationSummary(details: unknown, max = 4): string {
+  if (!Array.isArray(details)) return "";
+  const rows = (details as { loc?: (string | number)[]; msg?: string }[])
+    .filter((d) => d && typeof d.msg === "string")
+    .map((d) => {
+      const field = (d.loc ?? []).filter((x) => x !== "body" && x !== "query" && x !== "values").join(".");
+      return field ? `${field}: ${d.msg}` : String(d.msg);
+    });
+  if (!rows.length) return "";
+  return rows.slice(0, max).join("; ") + (rows.length > max ? ` (+${rows.length - max})` : "");
 }
 
 let onUnauthorized: (() => void) | null = null;
@@ -57,7 +72,16 @@ async function toError(res: Response): Promise<ApiError> {
   const msg =
     body.message ??
     (res.status === 502 || res.status === 504 ? "Backend'e ulaşılamıyor" : `İstek başarısız (HTTP ${res.status})`);
-  return new ApiError(res.status, body.error ?? "http_error", msg, body.correlation_id ?? res.headers.get("X-Correlation-ID") ?? undefined, body.details);
+  // Doğrulama hatasında hangi alanın neden reddedildiği mesaja eklenir; yoksa kullanıcı yalnız "istek doğrulanamadı" görür.
+  const fields = validationSummary(body.details);
+  return new ApiError(
+    res.status,
+    body.error ?? "http_error",
+    fields ? `${msg} — ${fields}` : msg,
+    body.correlation_id ?? res.headers.get("X-Correlation-ID") ?? undefined,
+    body.details,
+    msg,
+  );
 }
 
 export async function request<T>(method: string, path: string, body?: unknown, init?: RequestInit): Promise<T> {

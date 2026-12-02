@@ -26,6 +26,10 @@ SCHEMA = "sre"
 
 class Base(DeclarativeBase):
     type_annotation_map = {dict[str, Any]: JSONB, list[str]: ARRAY(Text)}
+    # Veritabanında üretilen değerler (updated_at = now() gibi) UPDATE ... RETURNING ile aynı flush'ta geri okunur.
+    # Aksi halde alan flush sonrası "süresi dolmuş" kalır ve eşzamansız oturumda ilk okunduğunda MissingGreenlet verir
+    # (güncelleme uçlarının 500 dönmesi).
+    __mapper_args__ = {"eager_defaults": True}
 
 
 # UUID primary key kolonu üretir.

@@ -280,7 +280,7 @@ export function SectionForm({ section, title, description, fields, render, child
       )}
       {err && (
         <Notice tone="critical">
-          <div className="font-medium text-ink">{err.message}</div>
+          <div className="font-medium text-ink">{Array.isArray(err.details) ? err.base : err.message}</div>
           {Array.isArray(err.details) &&
             (err.details as { loc?: (string | number)[]; msg?: string }[]).map((d, i) => (
               <div key={i}>
