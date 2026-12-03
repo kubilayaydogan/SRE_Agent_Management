@@ -363,8 +363,9 @@ describe("AgentTracePage", () => {
     expect(within(tl).queryByText("Stream olayı")).not.toBeInTheDocument();
     expect(within(tl).getAllByText("Graph başlangıcı")).toHaveLength(1);
     expect(within(tl).getAllByText(/^Graph adımı 1$/)).toHaveLength(1);
-    await userEvent.click(screen.getByRole("button", { name: "2 stream olayı gizli · göster" }));
-    expect(within(await screen.findByRole("list", { name: "olay zaman çizelgesi" })).getAllByText("Stream olayı")).toHaveLength(2);
+    // stream olayları için filtre ya da "göster" bağlantısı yok
+    expect(screen.queryByRole("radio", { name: "Stream" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/stream olayı gizli/)).not.toBeInTheDocument();
   });
 
   it("adım satırı: node fonksiyonu, LLM modeli / süresi ve routing kararı", async () => {

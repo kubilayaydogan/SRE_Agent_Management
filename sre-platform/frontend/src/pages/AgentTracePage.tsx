@@ -40,13 +40,12 @@ export const EVENT_TR: Record<TraceEventType, string> = {
   fallback: "Fallback",
   fn_call: "Fonksiyon çağrısı",
 };
-type Cat = "all" | "node" | "fn" | "llm" | "pydantic" | "stream" | "errors";
+type Cat = "all" | "node" | "fn" | "llm" | "pydantic" | "errors";
 const CATS: Record<Exclude<Cat, "all" | "errors">, TraceEventType[]> = {
   node: ["node_start", "node_end", "state_out", "transition", "routing", "run_start", "run_end", "fallback"],
   fn: ["fn_call"],
   llm: ["llm_request", "llm_provider_request", "llm_response"],
   pydantic: ["parser_input", "parser_output", "validation_error"],
-  stream: ["stream"],
 };
 const isError = (e: TraceEventMeta) => e.status === "error" || e.event_type === "validation_error" || !!e.summary?.capture_failed;
 const inCat = (e: TraceEventMeta, c: Cat) => (c === "all" ? true : c === "errors" ? isError(e) : CATS[c].includes(e.event_type));
@@ -503,7 +502,9 @@ function TraceDetailView({ traceKey }: { traceKey: string }) {
   const loc = useLocation();
   const flow = useMemo(() => mergeFlow(data?.run.run_id ?? traceKey, events, data?.children), [data?.run.run_id, data?.children, events, traceKey]);
   const steps = useMemo(() => buildSteps(flow, data?.children, data?.run.status === "running"), [flow, data?.children, data?.run.status]);
-  const cat = (sp.get("f") as Cat) || "all";
+  // Tanınmayan filtre (ör. kaldırılan "stream" filtresine eski bağlantı) "Tümü" sayılır
+  const f = sp.get("f") ?? "";
+  const cat: Cat = f === "errors" || f in CATS ? (f as Cat) : "all";
   const view: View = sp.get("v") === "events" || sp.get("f") ? "events" : "steps";
   const sel = sp.get("ev");
   const setParams = (kv: Record<string, string>) => {
@@ -1190,9 +1191,8 @@ function summaryText(e: TraceEventMeta): string {
 }
 
 function Timeline({ events, cat, onCat, selected, onSelect }: { events: FlowEvent[]; cat: Cat; onCat: (c: Cat) => void; selected: string | null; onSelect: (id: string) => void }) {
-  // "Tümü"nde stream olayları gizlenir (çoğu debug / checkpoint tekrarıdır); Stream filtresinde hepsi görünür
-  const nStream = events.filter((e) => e.event_type === "stream").length;
-  const shown = events.filter((e) => inCat(e, cat) && !(cat === "all" && e.event_type === "stream"));
+  // Stream olayları gösterilmez: graph motorunun ham yayınıdır, içerikleri State In / Node Update / State Out olaylarında durur
+  const shown = events.filter((e) => inCat(e, cat) && e.event_type !== "stream");
   // LangGraph'ın -1 (girdi) ve 0 (döngü başı) adımları tek "Graph başlangıcı" grubunda toplanır
   const norm = (st: number | null) => (st !== null && st <= 0 ? 0 : st);
   const groups: { step: number | null; runKey: string; depth: number; items: FlowEvent[] }[] = [];
@@ -1218,15 +1218,9 @@ function Timeline({ events, cat, onCat, selected, onSelect }: { events: FlowEven
             { value: "fn", label: "Fonksiyon" },
             { value: "llm", label: "LLM" },
             { value: "pydantic", label: "Pydantic" },
-            { value: "stream", label: "Stream" },
             { value: "errors", label: `Hatalar (${events.filter(isError).length})` },
           ]}
         />
-        {cat === "all" && nStream > 0 && (
-          <button type="button" className="mt-1.5 block text-2xs text-muted hover:text-ink-2 hover:underline" onClick={() => onCat("stream")}>
-            {nStream} stream olayı gizli · göster
-          </button>
-        )}
       </div>
       <ol className="max-h-[calc(100vh-21rem)] overflow-auto py-1" aria-label="olay zaman çizelgesi">
         {!shown.length && <li className="p-3 text-xs text-muted">Bu filtrede olay yok.</li>}
@@ -1373,14 +1367,12 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
     const e = execStart(id);
     if (e) onSelect(e.event_id);
   };
-  const stream = events.filter((e) => e.node_exec_id === exec && e.event_type === "stream");
   const nodeFn = asFn(execStart(exec)?.summary?.node_function);
   const calls = [...new Map(events.filter((e) => e.node_exec_id === exec && e.event_type === "llm_request").map((e) => [e.call_id, e])).values()];
   const tabs = [
     { value: "ba", label: "Before / After" },
     { value: "update", label: "Node Update" },
     { value: "diff", label: `Diff${n.diff.available ? ` (${n.diff.changes.length})` : ""}` },
-    { value: "stream", label: `Stream olayları (${stream.length})` },
   ];
   return (
     <div>
@@ -1500,43 +1492,7 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
           {n.diff.available ? <DiffTable changes={n.diff.changes} /> : <div className="text-xs text-muted">Diff hesaplanamadı: {n.diff.reason}</div>}
           {n.after.combined && <div className="mt-2 text-2xs text-muted">After birleşik state olduğu için diff paralel node'ların değişikliklerini de içerir; bu node'un kendi katkısı Node Update sekmesindedir.</div>}
         </TabPanel>
-        <TabPanel value="stream">
-          <StreamList events={stream} traceKey={traceKey} />
-        </TabPanel>
       </Tabs>
-    </div>
-  );
-}
-
-function StreamList({ events, traceKey }: { events: TraceEventMeta[]; traceKey: string }) {
-  const [open, setOpen] = useState<string | null>(null);
-  const { data } = useTraceEvent(traceKey, open);
-  if (!events.length) return <div className="text-xs text-muted">Stream olayı yok.</div>;
-  return (
-    <div className="space-y-2">
-      <table className="data-table">
-        <thead>
-          <tr>
-            <th className="num">#</th>
-            <th>Mode</th>
-            <th>Tür</th>
-            <th>Namespace</th>
-            <th>Taşıdığı veri</th>
-          </tr>
-        </thead>
-        <tbody>
-          {events.map((e) => (
-            <tr key={e.event_id} className="cursor-pointer" onClick={() => setOpen(e.event_id)}>
-              <td className="num text-2xs">{e.sequence}</td>
-              <td className="font-mono text-xs">{String(e.summary?.mode ?? "")}</td>
-              <td className="font-mono text-xs">{String(e.summary?.type ?? "")}</td>
-              <td className="font-mono text-2xs text-muted">{open === e.event_id && data ? JSON.stringify(data.payload.namespace ?? []) : "…"}</td>
-              <td className="text-xs">{open === e.event_id && data ? String(data.payload.data_ref ?? "") : ""}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {data && open && <JsonView title="Stream olayı" value={data.payload} open={2} />}
     </div>
   );
 }
