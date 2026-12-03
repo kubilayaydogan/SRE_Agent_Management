@@ -29,6 +29,10 @@ from sre_platform.repositories import investigations, users  # noqa: E402
 PLAN = {"http": ["ok"], "db_conn": ["timeout", "ok"]}
 
 
+def d_run_id(r) -> str:
+    return r["d_owner"]["run"]["run_id"]
+
+
 async def _sse(c, url, h, last=None):
     hh = dict(h)
     if last is not None:
@@ -198,8 +202,54 @@ def test_chat_turn_trace_child_fallback_and_owner_only(api_settings, tmp_path):
         l_title = (await c.get("/api/agent-traces", headers=owner, params={"q": "neden yavaş"})).json()
         l_child_q = (await c.get("/api/agent-traces", headers=owner, params={"q": child["run_id"]})).json()
         l_other_all = (await c.get("/api/agent-traces", headers=other)).json()
+        # Kimlik eşleştirme: hangi kimlik yazılırsa yazılsın aynı işin kayıtları
+        dns = "DNS-" + str(cid).replace("-", "")[:8].upper()
+        lk = {k: (await c.get("/api/id-lookup", headers=owner, params={"q": k})).json()
+              for k in (f"chat-{mid}", child["run_id"], dns, str(tid), "rep-yok-boyle-bir-sey")}
+        lk_other = (await c.get("/api/id-lookup", headers=other, params={"q": f"chat-{mid}"})).json()
+        lk_other_rep = (await c.get("/api/id-lookup", headers=other, params={"q": child["run_id"]})).json()
+        lk_other_dns = (await c.get("/api/id-lookup", headers=other, params={"q": dns})).json()
+        lk_anon = await c.get("/api/id-lookup", params={"q": dns})
+        l_dns = (await c.get("/api/agent-traces", headers=owner, params={"q": dns})).json()
+        from sre_platform.services import run_links
+        async with transaction(rt.sm) as s2:
+            fam = {k: await run_links.family(s2, k, (uid, False)) for k in (f"chat-{mid}", child["run_id"], dns, "yok-1")}
+            fam_other = await run_links.family(s2, f"chat-{mid}", ("00000000-0000-0000-0000-000000000000", False))
+            inv_run = (await investigations.get(s2, child["investigation_id"])).run_id
+        mcp = {k: (await c.get("/api/mcp-calls", headers=h, params={"run_id": k})).json()["total"]
+               for k in (f"chat-{mid}", child["run_id"], dns)}
+        from sre_platform.guardrails import runtime as g_rt2
+        if g_rt2.writer() is not None:
+            await g_rt2.writer().flush()
+        gr = {k: (await c.get("/api/guardrails/evaluations", headers=h, params={"run_id": k})).json()["total"]
+              for k in (f"chat-{mid}", child["run_id"])}
         return locals()
     r = with_client(api_settings, tmp_path, fn, llm=FakePort(route_fail=True))
+    # Kimlik eşleştirme
+    chat_id, rep_id, lk = d_run_id(r), r["child"]["run_id"], r["lk"]
+    assert lk[chat_id]["kind"] == "chat_turn" and lk[rep_id]["kind"] == "analysis"
+    assert lk[r["dns"]]["kind"] == "conversation" and lk[str(r["tid"])]["kind"] == "conversation"
+    for k in (chat_id, rep_id, r["dns"], str(r["tid"])):                  # dört kimlik de aynı aileyi bulur
+        assert lk[k]["run_ids"] == sorted([chat_id, rep_id]), k
+        assert [x["display_id"] for x in lk[k]["conversations"]] == [r["dns"]]
+        assert [x["id"] for x in lk[k]["investigations"]] == [r["child"]["investigation_id"]]
+    assert [x["run_id"] for x in lk[rep_id]["runs"] if x["matched"]] == [rep_id]
+    unknown = lk["rep-yok-boyle-bir-sey"]
+    assert unknown["kind"] == "unknown" and unknown["runs"] == [] and unknown["conversations"] == []
+    # görünürlük: başkası sohbet turunun kimliğiyle hiçbir şey bulamaz (bağlı analize de ulaşamaz); analizi kendi
+    # kimliğiyle arayınca yalnız analizi görür, üstündeki sohbet turunu ve danışmayı görmez
+    assert r["lk_other"]["kind"] == "unknown" and r["lk_other"]["run_ids"] == [] and r["lk_other"]["conversations"] == []
+    assert r["lk_other_rep"]["run_ids"] == [rep_id] and r["lk_other_rep"]["conversations"] == []
+    assert r["fam_other"] == [chat_id]
+    assert r["lk_other_dns"]["kind"] == "unknown" and r["lk_other_dns"]["runs"] == []
+    assert r["lk_anon"].status_code == 401
+    assert [x["run_id"] for x in r["l_dns"]["items"]] == [chat_id]         # Agent Trace'te Danışma ID ile arama
+    # MCP çağrıları analiz çalıştırmasına yazılır; sohbet turu ya da Danışma ID ile de aynı sayı gelir
+    assert len(set(r["mcp"].values())) == 1
+    # liste filtrelerinin kullandığı aile: üç kimlik de aynı run_id kümesini ve incelemenin run_id'sini verir
+    assert r["fam"][chat_id] == r["fam"][rep_id] and {chat_id, rep_id, r["inv_run"]} <= set(r["fam"][r["dns"]])
+    assert {chat_id, rep_id, r["inv_run"]} <= set(r["fam"][chat_id]) and r["fam"]["yok-1"] == ["yok-1"]
+    assert r["gr"][chat_id] == r["gr"][rep_id] and r["gr"][rep_id] > 0
     d = r["d_owner"]
     assert d["run"]["kind"] == "chat_turn" and d["run"]["thread_id"] == str(r["tid"])
     nodes = [e["node"] for e in d["events"] if e["event_type"] == "node_start"]

@@ -1,5 +1,6 @@
 import { ConceptHelp } from "@/components/ConceptHelp";
 import { ExternalLink } from "lucide-react";
+import { RUN_SEARCH_PLACEHOLDER, RUN_SEARCH_TITLE } from "@/lib/ids";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { DqlBlock } from "@/components/RecordTables";
@@ -91,7 +92,7 @@ export default function McpCallsPage() {
             </>
           }
         >
-          <Input aria-label="run_id" placeholder="run_id" value={g("run_id")} onChange={(e) => set("run_id", e.target.value.trim())} className="w-56 font-mono" />
+          <Input aria-label="run_id" placeholder={RUN_SEARCH_PLACEHOLDER} title={RUN_SEARCH_TITLE} value={g("run_id")} onChange={(e) => set("run_id", e.target.value.trim())} className="w-64 font-mono placeholder:font-sans" />
           <Select aria-label="connector" value={g("connector")} onChange={(e) => set("connector", e.target.value)} className="w-36">
             <option value="">Tüm connector'lar</option>
             {facets.data?.connectors.map((c) => (

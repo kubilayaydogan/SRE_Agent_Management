@@ -3,6 +3,7 @@
  *  Agent özel LangGraph StateGraph kullanır (create_agent yok); hook'lar gerçek çağrı yollarına adapter ile bağlıdır.
  *  Kaydedilmeyen alan "yakalanmadı", desteklenmeyen alan "desteklenmiyor" yazar; örnek veri gösterilmez. */
 import { ConceptHelp } from "@/components/ConceptHelp";
+import { RUN_SEARCH_PLACEHOLDER } from "@/lib/ids";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ExternalLink, FlaskConical, Lock, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -717,7 +718,7 @@ function ExecutionsTab({ range, sp, set }: { range: MwRange; sp: URLSearchParams
           <option value="agent">run kökü</option>
           <option value="all">hepsi</option>
         </Select>
-        <SearchInput value={f.run_id ?? ""} onChange={(v) => upd("run_id", v)} placeholder="run_id" className="w-56" />
+        <SearchInput value={f.run_id ?? ""} onChange={(v) => upd("run_id", v)} placeholder={RUN_SEARCH_PLACEHOLDER} className="w-64" />
         <SearchInput value={f.tool_call_id ?? ""} onChange={(v) => upd("tool_call_id", v)} placeholder="tool_call_id" className="w-56" />
       </div>
       <Card>

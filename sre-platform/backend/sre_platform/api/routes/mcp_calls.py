@@ -20,10 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from airlab_agent.mcp_gateway import request_preview, safe_error_summary, unmask_time_range
 
-from ...db.models import Investigation, ToolExecution, User
+from ...db.models import Investigation, Role, ToolExecution, User
 from ...repositories.base import paginate
 from ...security.permissions import P
-from ...services import langsmith_trace
+from ...services import langsmith_trace, run_links
 from ..deps import db
 from ..deps import require_perm as perm
 
@@ -108,7 +108,7 @@ async def list_calls(since: datetime | None = None, until: datetime | None = Non
                      connector: str | None = Query(None, max_length=64), tool: str | None = Query(None, max_length=64),
                      status: str | None = Query(None, description="outcome; virgülle birden çok"),
                      run_id: str | None = Query(None, max_length=128), page: int = 1, size: int = 50,
-                     _: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
+                     u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)):
     stmt = _base()
     if since:
         stmt = stmt.where(ToolExecution.created_at >= since)
@@ -125,7 +125,8 @@ async def list_calls(since: datetime | None = None, until: datetime | None = Non
             raise HTTPException(422, f"bilinmeyen durum: {', '.join(bad)}")
         stmt = stmt.where(ToolExecution.outcome.in_(wanted))
     if run_id:
-        stmt = stmt.where(Investigation.run_id == run_id)
+        # hangi kimlik yazılırsa yazılsın (chat-…, rep-…, DNS-…) aynı işin çağrıları gelir
+        stmt = stmt.where(Investigation.run_id.in_(await run_links.family(s, run_id, (u.id, u.role == Role.ADMIN))))
     stmt = stmt.order_by(ToolExecution.created_at.desc(), ToolExecution.id.desc())   # en yeni üstte
     p = await paginate(s, stmt, page, size, scalars=False)
     return {"items": [_row(t, rid) for t, rid in p.items], "total": p.total, "page": p.page, "size": p.size,

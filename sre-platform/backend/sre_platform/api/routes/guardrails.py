@@ -230,9 +230,10 @@ async def evaluations(range: Range = "24h", decision: str | None = Query(None, m
                       run_id: str | None = Query(None, max_length=160), q_: str | None = Query(None, alias="q",
                                                                                                max_length=160),
                       enforced: bool | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                      _: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
+                      u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
     return await q.logs(s, range_=range, decision=decision, policy=policy, category=category, stage=stage, agent=agent,
-                        run_id=run_id, q=q_, enforced=enforced, limit=limit, offset=offset)
+                        run_id=run_id, q=q_, enforced=enforced, limit=limit, offset=offset,
+                        viewer=(u.id, getattr(u.role, "value", u.role) == "admin"))
 
 
 # Tek bir guardrail değerlendirmesinin ayrıntısını döner.

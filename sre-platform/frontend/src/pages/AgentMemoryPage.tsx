@@ -2,6 +2,7 @@
  *  Değerler backend'in ölçtüğü gerçek verilerdir; ölçülmeyen değer "—" gösterilir. Embedding / vector search
  *  kurulmadığı için Semantic ve Hybrid stratejileri devre dışıdır. */
 import { ConceptHelp } from "@/components/ConceptHelp";
+import { RUN_SEARCH_PLACEHOLDER, RUN_SEARCH_TITLE } from "@/lib/ids";
 import { Archive, Check, Database, Download, ExternalLink, Plus, RotateCcw, ShieldCheck, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -1695,7 +1696,7 @@ function ActivityTab({ agent, range }: { agent: string; range: MemRange }) {
               <option key={s}>{s}</option>
             ))}
           </Select>
-          <Input aria-label="Run ID" value={run} onChange={(e) => (setRun(e.target.value), setPage(1))} placeholder="Run ID" className="w-56" />
+          <Input aria-label="Run ID" value={run} onChange={(e) => (setRun(e.target.value), setPage(1))} placeholder={RUN_SEARCH_PLACEHOLDER} title={RUN_SEARCH_TITLE} className="w-64" />
           <label className="ml-auto inline-flex items-center gap-1.5 text-xs">
             <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Live
             {live && <span className="text-muted">({liveState})</span>}

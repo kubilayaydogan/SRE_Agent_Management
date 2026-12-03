@@ -30,6 +30,7 @@ from ...db.session import transaction
 from ...security import sessions as sec_sessions
 from ...security.permissions import P
 from ...services import agent_trace as svc
+from ...services import run_links
 from ..deps import db
 from ..deps import require_perm as perm
 
@@ -125,6 +126,15 @@ def _run_out(r: AgentTraceRun) -> dict:
 
 # ---------------------------------------------------------------- liste
 # Trace run'larını ve trace'i olmayan eski investigation'ları filtreleyerek listeler.
+# Tek arama kutusu: yazılan kimliğin türünü ve bağlı kimlikleri döner.
+@router.get("/id-lookup")
+async def id_lookup(q: str = Query(..., min_length=3, max_length=160), u: User = Depends(perm(P.OBSERVABILITY_READ)),
+                    s: AsyncSession = Depends(db)) -> dict:
+    """Danışma ID (DNS-…, conv-…), sohbet turu (chat-…), analiz çalıştırması (rep-…) ya da inceleme ID'sinden
+    (MNL-/PRD-/SGK-) hangisi yazılırsa yazılsın aynı işe ait kimlikleri döner. Sohbet turlarını yalnız sahibi görür."""
+    return await run_links.lookup(s, q, (u.id, u.role == Role.ADMIN))
+
+
 @router.get("/agent-traces")
 async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_turn|custom_agent)$"),
                       status: str | None = Query(None, max_length=16), trigger: str | None = Query(None, max_length=16),
@@ -199,8 +209,10 @@ async def list_traces(kind: str | None = Query(None, pattern="^(analysis|chat_tu
         stmt = stmt.where(func.lower(u_all.c.trigger) == trigger.lower())
     if q:
         like = f"%{q}%"
+        fam = await run_links.family(s, q, (u.id, u.role == Role.ADMIN))   # DNS-…, MNL-…, conv-… ya da alt run: aynı işin satırları
         stmt = stmt.where(or_(u_all.c.run_id.ilike(like), u_all.c.title.ilike(like),
-                              u_all.c.child_run_ids.ilike(like), u_all.c.agent_name.ilike(like)))
+                              u_all.c.child_run_ids.ilike(like), u_all.c.agent_name.ilike(like),
+                              u_all.c.run_id.in_(fam)))
     if recorded is not None:
         stmt = stmt.where(u_all.c.recorded == recorded)
     if agent_id:

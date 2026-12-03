@@ -28,6 +28,7 @@ const Guardrails = lazy(() => import("@/pages/GuardrailsPage"));
 const ContextWindows = lazy(() => import("@/pages/ContextWindowsPage"));
 const AgentBuilder = lazy(() => import("@/pages/AgentBuilderPage"));
 const Settings = lazy(() => import("@/pages/SettingsPage"));
+const IdLookup = lazy(() => import("@/pages/IdLookupPage"));
 const HowItWorks = lazy(() => import("@/pages/HowItWorksPage"));
 const Account = lazy(() => import("@/pages/AccountPage"));
 
@@ -69,6 +70,7 @@ const router = createBrowserRouter([
       { path: "rca", element: s(<Rcas />) },
       { path: "evidence", element: s(<Evidences />) },
       { path: "evaluation", element: s(<Evaluation />) },
+      { path: "find", element: s(<IdLookup />) },
       { path: "rca/:id", element: s(<RcaDetail />) },
       { path: "knowledge", element: s(<Knowledge />) },
       { path: "approvals", element: s(<Approvals />) },

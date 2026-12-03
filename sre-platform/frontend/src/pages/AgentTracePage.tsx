@@ -10,6 +10,8 @@ import { JsonView, pathPrefixes } from "@/components/JsonView";
 import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
 import { NodeGuardrails } from "@/features/agenttrace/NodeGuardrails";
 import { RiskCalc } from "@/features/agenttrace/RiskCalc";
+import { IdKindBadge, IdTag } from "@/components/IdTag";
+import { RUN_SEARCH_TITLE } from "@/lib/ids";
 import { StateTransfer } from "@/features/agenttrace/StateTransfer";
 import { describeStateKey, stateValueHint } from "@/features/agenttrace/stateGlossary";
 import { orderState } from "@/features/agenttrace/stateOrder";
@@ -350,7 +352,7 @@ function TraceList() {
       <PageHeader title="Agent Trace" description="Her run'ın adım adım kaydı: hangi adım çalıştı, ne girdi, ne çıktı (hassas veri maskelenir)" meta={<ConceptHelp k="trace" />} />
       <Card>
         <FilterBar active={active} onClear={() => clear(FILTER_KEYS)} right={data && <span className="text-xs text-muted tabular-nums">{data.total} run</span>}>
-          <Input aria-label="soru, başlık ya da run_id ara" placeholder="soru, başlık ya da run_id" value={g("q")} onChange={(e) => set("q", e.target.value)} className="w-64" />
+          <Input aria-label="soru, başlık ya da run_id ara" placeholder="Soru, başlık ya da herhangi bir kimlik" title={RUN_SEARCH_TITLE} value={g("q")} onChange={(e) => set("q", e.target.value)} className="w-64" />
           <Select aria-label="tür" value={g("kind")} onChange={(e) => set("kind", e.target.value)} className="w-36">
             <option value="">Tüm türler</option>
             <option value="analysis">Analiz</option>
@@ -417,7 +419,12 @@ function TraceList() {
                           <Link to={to} className="block truncate text-sm text-accent-text hover:underline" title={r.title ?? r.run_id}>
                             {r.title || <span className="font-mono text-xs">{r.run_id}</span>}
                           </Link>
-                          {r.title && <div className="truncate font-mono text-2xs text-muted">{r.run_id}</div>}
+                          {r.title && (
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <IdKindBadge id={r.run_id} kind={r.kind === "chat_turn" ? "chat_turn" : r.kind === "analysis" ? "analysis" : undefined} />
+                              <span className="truncate font-mono text-2xs text-muted">{r.run_id}</span>
+                            </div>
+                          )}
                           {(r.session_count ?? 1) > 1 && (
                             <div className="mt-0.5 text-2xs text-ink-2" title="Aynı danışmadaki tüm sorular bu satırda toplanır; açınca sorular tek sayfada görünür">
                               <Badge>{r.session_count} soru</Badge>
@@ -551,7 +558,7 @@ function TraceDetailView({ traceKey }: { traceKey: string }) {
       <PageHeader
         title="Agent Trace"
         crumbs={[{ label: "Agent Trace", to: "/agent-trace" }, { label: run.title || run.run_id }]}
-        description={<Mono>{run.run_id}</Mono>}
+        description={<IdTag id={run.run_id} kind={run.kind === "chat_turn" ? "chat_turn" : run.kind === "analysis" ? "analysis" : undefined} copy />}
         actions={
           <div className="flex gap-2">
             {inv && (

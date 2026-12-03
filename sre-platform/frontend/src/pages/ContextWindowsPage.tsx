@@ -1,5 +1,6 @@
 import { ConceptHelp } from "@/components/ConceptHelp";
 import { AlertTriangle, CheckCircle2, CircleSlash, ExternalLink, RotateCcw, XCircle } from "lucide-react";
+import { RUN_SEARCH_PLACEHOLDER, RUN_SEARCH_TITLE } from "@/lib/ids";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { RangeTabs } from "@/components/filters";
@@ -147,7 +148,7 @@ export default function ContextWindowsPage() {
             </div>
           }
         >
-          <Input aria-label="run_id" placeholder="run_id" value={g("run_id")} onChange={(e) => set("run_id", e.target.value.trim())} className="w-56 font-mono" />
+          <Input aria-label="run_id" placeholder={RUN_SEARCH_PLACEHOLDER} title={RUN_SEARCH_TITLE} value={g("run_id")} onChange={(e) => set("run_id", e.target.value.trim())} className="w-64 font-mono placeholder:font-sans" />
           <Select aria-label="node" value={g("node")} onChange={(e) => set("node", e.target.value)} className="w-36">
             <option value="">Tüm node'lar</option>
             {facets.data?.nodes.map((n) => (

@@ -145,7 +145,10 @@ async def calls(s: AsyncSession, viewer: Viewer, *, rng: str | None = "24h", run
                 node: str | None = None, model: str | None = None, status: str | None = None,
                 sort: str = "time", limit: int = 50, offset: int = 0) -> dict:
     conds = [visible(viewer)] + ([] if run_id else [C.started_at >= since_of(rng)])
-    for col, v in ((C.run_id, run_id), (C.node, node), (C.model, model), (C.status, status)):
+    if run_id:                                           # bağlı çalıştırmalar da dahil (sohbet turu ↔ analiz)
+        from ..services import run_links
+        conds.append(C.run_id.in_(await run_links.family(s, run_id, viewer)))
+    for col, v in ((C.node, node), (C.model, model), (C.status, status)):
         if v:
             conds.append(col == v)
     total = (await s.execute(select(func.count()).select_from(C).where(*conds))).scalar_one()

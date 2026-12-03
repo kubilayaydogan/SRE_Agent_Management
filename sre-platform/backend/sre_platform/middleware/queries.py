@@ -177,10 +177,13 @@ async def executions(s: AsyncSession, viewer: Viewer, *, rng: str | None = "24h"
                      entry_type: str | None = "middleware", limit: int = 50, offset: int = 0) -> dict:
     conds = [visible(viewer)] + ([E.started_at >= since_of(rng)] if not run_id and not tool_call_id else [])
     for col, v in ((E.middleware, middleware), (E.hook, hook), (E.decision, decision), (E.result, result),
-                   (E.run_id, run_id), (E.target, target), (E.tool_call_id, tool_call_id),
+                   (E.target, target), (E.tool_call_id, tool_call_id),
                    (E.entry_type, entry_type)):
         if v:
             conds.append(col == v)
+    if run_id:                                           # bağlı çalıştırmalar da dahil (sohbet turu ↔ analiz)
+        from ..services import run_links
+        conds.append(E.run_id.in_(await run_links.family(s, run_id, viewer)))
     total = (await s.execute(select(func.count()).select_from(E).where(*conds))).scalar_one()
     rows = (await s.execute(select(E).where(*conds).order_by(E.started_at.desc(), E.sequence.desc())
                             .limit(min(max(limit, 1), 200)).offset(max(offset, 0)))).scalars()

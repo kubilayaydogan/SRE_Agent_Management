@@ -3,6 +3,7 @@
  *  Mandatory policy'ler arayüzde lock ikonu ile işaretlenir ve zayıflatılamaz (backend de reddeder).
  *  Ölçülmeyen değer "—" yazar; FP/FN oranı yalnız etiketli veriden gelir. */
 import { PolicyModeNotice } from "@/features/guardrails/PolicyModeNotice";
+import { RUN_SEARCH_PLACEHOLDER, RUN_SEARCH_TITLE } from "@/lib/ids";
 import { ConceptHelp } from "@/components/ConceptHelp";
 import { AlertTriangle, Ban, CheckCircle2, Copy, History, Lock, Play, Power, ShieldAlert, ShieldCheck, Undo2 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
@@ -738,7 +739,7 @@ function LogsTab({ range, initial }: { range: GrRange; initial: { run_id?: strin
           ))}
         </Select>
         <Input aria-label="policy" placeholder="policy key" value={f.policy ?? ""} onChange={(e) => upd("policy", e.target.value)} className="w-40" />
-        <Input aria-label="run id" placeholder="run id" value={f.run_id ?? ""} onChange={(e) => upd("run_id", e.target.value)} className="w-48" />
+        <Input aria-label="run id" placeholder={RUN_SEARCH_PLACEHOLDER} title={RUN_SEARCH_TITLE} value={f.run_id ?? ""} onChange={(e) => upd("run_id", e.target.value)} className="w-64" />
         <SearchInput value={f.q ?? ""} onChange={(v) => upd("q", v)} placeholder="reason / tool ara…" className="w-48" />
         <div className="ml-auto">
           <RefreshControl onRefresh={() => void refetch()} fetching={isFetching} updatedAt={dataUpdatedAt} />

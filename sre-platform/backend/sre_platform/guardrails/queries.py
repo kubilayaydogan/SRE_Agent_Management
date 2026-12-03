@@ -138,8 +138,8 @@ def _filters(range_: str | None, decision, policy, category, stage, agent, run_i
         w.append(E.stage == stage)
     if agent:
         w.append(or_(E.agent_id == agent, E.agent_key == agent))
-    if run_id:
-        w.append(E.run_id == run_id)
+    if run_id:                                           # liste (bağlı çalıştırmalar dahil) ya da tek değer
+        w.append(E.run_id.in_(run_id) if isinstance(run_id, (list, tuple)) else E.run_id == run_id)
     if enforced is not None:
         w.append(E.enforced.is_(enforced))
     if q:
@@ -170,7 +170,11 @@ def _row(e: E, full: bool = False) -> dict:
 
 # Değerlendirme kayıtlarını filtre ve sayfalama ile listeler.
 async def logs(s: AsyncSession, *, range_: str = "24h", decision=None, policy=None, category=None, stage=None,
-               agent=None, run_id=None, q=None, enforced=None, limit: int = 50, offset: int = 0) -> dict:
+               agent=None, run_id=None, q=None, enforced=None, limit: int = 50, offset: int = 0,
+               viewer=None) -> dict:
+    if run_id:                                           # sohbet turu ↔ analiz: hangi kimlik yazılırsa yazılsın
+        from ..services import run_links
+        run_id = await run_links.family(s, run_id, viewer)
     w = _filters(range_, decision, policy, category, stage, agent, run_id, q, enforced)
     total = int((await s.execute(select(func.count()).select_from(E).where(*w))).scalar_one())
     rows = (await s.execute(select(E).where(*w).order_by(E.ts.desc()).limit(limit).offset(offset))).scalars()

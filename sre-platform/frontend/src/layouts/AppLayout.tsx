@@ -23,6 +23,7 @@ import {
   Layers,
   PanelsTopLeft,
   Workflow,
+  Search,
   Settings,
   ShieldCheck,
   Siren,
@@ -32,7 +33,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { DemoTour, useDemoTour } from "@/components/DemoTour";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { Select } from "@/components/ui/primitives";
@@ -83,6 +84,7 @@ const NAV: { group: string | null; items: NavItem[] }[] = [
     // Bir run'ın nasıl çalıştığını gösteren kayıt sayfaları (salt okunur)
     group: "Gözlem",
     items: [
+      { to: "/find", label: "Kimlik arama", icon: Search, role: "sre" },
       { to: "/evaluation", label: "Agent Evaluation", icon: Target, role: "sre" },
       { to: "/agent-trace", label: "Agent Trace", icon: Network, role: "sre" },
       { to: "/llm", label: "LLM Monitoring", icon: Gauge, role: "sre" },
@@ -238,6 +240,35 @@ function readCollapsed() {
   }
 }
 
+/** Üst çubuktaki tek arama: herhangi bir kimlik yazılır, Kimlik arama sayfası ne olduğunu ve bağlılarını gösterir. */
+function IdSearch() {
+  const nav = useNavigate();
+  const [v, setV] = useState("");
+  return (
+    <form
+      role="search"
+      className="relative hidden lg:block"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const q = v.trim();
+        if (q.length < 3) return;
+        nav(`/find?q=${encodeURIComponent(q)}`);
+        setV("");
+      }}
+    >
+      <Search aria-hidden className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
+      <input
+        aria-label="kimlik ara"
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        placeholder="Kimlik ara: DNS-, chat-, rep-, MNL-"
+        title="Danışma, sohbet turu, analiz ya da inceleme ID'si yapıştır; ne olduğunu ve bağlı kimlikleri gösterir"
+        className="h-7 w-64 rounded-md border border-line bg-surface-2 pl-7 pr-2 font-mono text-xs text-ink placeholder:font-sans placeholder:text-muted focus:border-accent focus:outline-none"
+      />
+    </form>
+  );
+}
+
 export function AppLayout() {
   const { user, logout, can } = useAuth();
   const [open, setOpen] = useState(false);
@@ -362,6 +393,7 @@ export function AppLayout() {
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-3">
+            <IdSearch />
             <div className="hidden md:block">
               <SystemStatus />
             </div>

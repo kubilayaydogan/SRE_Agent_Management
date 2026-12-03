@@ -616,7 +616,8 @@ async def list_events(s: AsyncSession, *, agent_id: str, user, admin: bool, type
     if types:
         q = q.where(MemoryEvent.event_type.in_(types))
     if run_id:
-        q = q.where(MemoryEvent.run_id == run_id)
+        from ..services import run_links               # bağlı çalıştırmalar da dahil
+        q = q.where(MemoryEvent.run_id.in_(await run_links.family(s, run_id, (getattr(user, "id", None), admin))))
     if thread_id:
         q = q.where(MemoryEvent.thread_id == thread_id)
     if memory_id:
@@ -673,7 +674,8 @@ async def list_retrievals(s: AsyncSession, *, agent_id: str, user, admin: bool, 
     if not admin:
         q = q.where(_visible_threads_cond(user, admin))
     if run_id:
-        q = q.where(MemoryRetrieval.run_id == run_id)
+        from ..services import run_links               # bağlı çalıştırmalar da dahil
+        q = q.where(MemoryRetrieval.run_id.in_(await run_links.family(s, run_id, (getattr(user, "id", None), admin))))
     if origin:
         q = q.where(MemoryRetrieval.origin == origin)
     if since:
