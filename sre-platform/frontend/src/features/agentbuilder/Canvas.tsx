@@ -104,8 +104,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
     <div
       data-testid={`node-${n.id}`}
       className={cn(
-        isInv ? "w-[26rem]" : "w-56",
-        "rounded-md border bg-surface text-left shadow-sm",
+        "w-56 rounded-md border bg-surface text-left shadow-sm",
         subOf && "border-dashed",
         selected ? "border-accent ring-2 ring-accent/30" : "border-line-strong",
         errors.length ? "border-st-critical" : warns.length ? "border-st-warning" : "",
@@ -113,9 +112,9 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
       )}
       title={issues.map((i) => `${i.severity === "error" ? "Hata" : "Uyarı"}: ${i.message}`).join("\n") || undefined}
     >
-      {n.type !== "start" && !subOf && <Handle type="target" position={Position.Left} title="Giriş: önceki adımın çıkışını buraya bırakın" className="!size-3 !bg-ink-2" />}
+      {n.type !== "start" && !subOf && <Handle type="target" position={Position.Left} style={isInv ? { top: 34 } : undefined} title="Giriş: önceki adımın çıkışını buraya bırakın" className="!size-3 !bg-ink-2" />}
       {SLOT_TYPES.has(n.type) && (
-        <Handle id="slot" type="target" position={Position.Top} title="Alt adım girişi: Investigate node'undaki aynı adlı alandan buraya bağlayın" className="!size-3 !rounded-sm !bg-accent" />
+        <Handle id="slot" type="target" position={Position.Left} style={{ top: 14 }} title="Alt adım girişi: Investigate node'undaki aynı adlı alandan buraya bağlayın" className="!size-3 !rounded-sm !bg-accent" />
       )}
       <div className="flex items-center gap-1.5 border-b border-line px-2 py-1.5">
         <Icon className="size-3.5 shrink-0 text-accent-text" aria-hidden />
@@ -160,19 +159,21 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
         )}
       </div>
       {isInv && (
-        <div className="grid grid-cols-6 border-t border-line" role="group" aria-label="alt adım alanları">
-          {SLOTS.map((s, i) => (
+        <div className="border-t border-line" role="group" aria-label="alt adım alanları">
+          <div className="px-2 pt-1 text-[10px] uppercase tracking-wide text-muted">Alt adımlar</div>
+          {SLOTS.map((s) => (
             <div
               key={s}
               data-testid={`slot-${s}`}
-              className={cn("relative border-l border-line px-1 pb-2.5 pt-1 text-center first:border-l-0", slots?.[s] ? "bg-surface-2" : "")}
-              title={slots?.[s] ? `${SLOT_LABEL[s]}: ${slots[s]} node'unun ayarlarıyla çalışır` : `${SLOT_LABEL[s]}: boş (varsayılan ayarlarla çalışır). Alttaki noktadan bir ${SLOT_LABEL[s]} node'una sürükleyin.`}
+              className={cn("relative flex items-center gap-2 px-2 py-0.5 text-2xs", slots?.[s] && "bg-surface-2")}
+              title={slots?.[s] ? `${SLOT_LABEL[s]}: ${slots[s]} node'unun ayarlarıyla çalışır` : `${SLOT_LABEL[s]}: boş (varsayılan ayarlarla çalışır). Sağdaki noktadan bir ${SLOT_LABEL[s]} node'una sürükleyin.`}
             >
-              <div className="text-2xs font-medium text-ink">{SLOT_LABEL[s]}</div>
-              <div className={cn("truncate text-[10px]", slots?.[s] ? "text-accent-text" : "text-muted")}>{slots?.[s] ?? "varsayılan"}</div>
-              <Handle id={`slot:${s}`} type="source" position={Position.Bottom} style={{ left: `${((i + 0.5) / 6) * 100}%` }} className={cn("!size-3 !rounded-sm", slots?.[s] ? "!bg-accent" : "!bg-line-strong")} />
+              <span className="w-12 shrink-0 font-medium text-ink">{SLOT_LABEL[s]}</span>
+              <span className={cn("min-w-0 flex-1 truncate", slots?.[s] ? "text-accent-text" : "text-muted")}>{slots?.[s] ?? "varsayılan"}</span>
+              <Handle id={`slot:${s}`} type="source" position={Position.Right} className={cn("!size-2.5 !rounded-sm", slots?.[s] ? "!bg-accent" : "!bg-line-strong")} />
             </div>
           ))}
+          <div className="h-1" />
         </div>
       )}
       {isCond ? (
@@ -183,7 +184,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
           <span className="pointer-events-none absolute -right-9 top-[63%] text-2xs text-st-critical-ink">false</span>
         </>
       ) : (
-        n.type !== "result" && !subOf && <Handle type="source" position={Position.Right} title="Çıkış: sürükleyip bir sonraki adımın girişine bırakın" className="!size-3 !bg-ink-2" />
+        n.type !== "result" && !subOf && <Handle type="source" position={Position.Right} style={isInv ? { top: 34 } : undefined} title="Çıkış: sürükleyip bir sonraki adımın girişine bırakın" className="!size-3 !bg-ink-2" />
       )}
     </div>
   );
@@ -214,7 +215,6 @@ function toFlowEdge(e: WfEdge): Edge {
       target: e.target,
       sourceHandle: `slot:${e.slot}`,
       targetHandle: "slot",
-      label: SLOT_LABEL[e.slot],
       style: { strokeDasharray: "4 3" },
       className: "stroke-accent",
     };
@@ -385,7 +385,7 @@ function Inner(p: CanvasProps) {
                 <li>Akış soldan sağa gider: Başlangıç → (veri topla) → (karar ver) → LLM → Sonuç.</li>
                 <li>Bir node'a tıklayınca ne işe yaradığını ve sonrasına ne bağlanacağını sağ panelde görürsünüz.</li>
                 <li>
-                  <b>Investigate</b> node'unun altındaki alanlardan Plan, Collect, Analyze, Extra, Explain ve Finalize node'larına bağlayın; bağlı adım o node'un ayarlarıyla çalışır.
+                  <b>Investigate</b> node'undaki “Alt adımlar” satırlarının sağındaki noktalardan Plan, Collect, Analyze, Extra, Explain ve Finalize node'larına bağlayın; bağlı adım o node'un ayarlarıyla çalışır.
                 </li>
                 <li>Silmek için seçip Delete; turuncu yazı eksik bağlantıyı, kırmızı çerçeve hatayı gösterir.</li>
               </ol>
