@@ -288,6 +288,12 @@ def test_risk_score_integrity_does_not_change_score_only_appends_note():
     assert out.payload["risk"]["score"] == 42
     same = e.evaluate("final_output", {"text": "Risk skoru 42/100, risk seviyesi orta.", **facts}, ctx())
     assert "Düzeltme" not in same.payload["text"]
+    # runbook'un riski analizin risk seviyesi değildir; gerçek çelişki yine yakalanır
+    crit = {"risk": {"score": 90, "band": "kritik", "allowed_scores": [90], "allowed_bands": ["kritik"]}, "evidence": None}
+    rb = "Risk score 90.0, severity kritik. Bunun için salt okunur rb:097a7820 (risk düşük, onay gerekmiyor) kullanılabilir."
+    assert "Düzeltme" not in e.evaluate("final_output", {"text": rb, **crit}, ctx()).payload["text"]
+    wrong = "Runbook rb:097a7820 önerilir. Genel risk seviyesi düşük."
+    assert "Düzeltme" in e.evaluate("final_output", {"text": wrong, **crit}, ctx()).payload["text"]
 
 
 def test_unsupported_root_cause_with_insufficient_evidence():

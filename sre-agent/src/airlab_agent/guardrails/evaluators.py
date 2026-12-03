@@ -839,6 +839,16 @@ _BAND_RX = re.compile(r"\brisk(?:\s+seviyesi|\s+bandı|\s+düzeyi|\s+level)?\s+(
 _BANDS = {"düşük": ("düşük", "low"), "orta": ("orta", "medium"), "yüksek": ("yüksek", "high"),
           "kritik": ("kritik", "critical")}
 _BAND_NORM = {w: b for b, ws in _BANDS.items() for w in ws}
+# Runbook / aksiyon riski analizin risk seviyesi değildir: aynı cümlede bunlardan biri geçiyorsa seviye sayılmaz
+_ACTION_RX = re.compile(r"\brb:[0-9a-z]|\brunbook|\bonay gerek|\bapproval")
+_SENT_END = re.compile(r"[.!?\n]")
+
+
+# Eşleşmenin bulunduğu cümleyi döner (önceki ve sonraki cümle sonu arasındaki metin).
+def _sentence(t: str, a: int, b: int) -> str:
+    start = max((m.end() for m in _SENT_END.finditer(t, max(0, a - 400), a)), default=max(0, a - 400))
+    end = _SENT_END.search(t, b, b + 400)
+    return t[start:end.start() if end else b + 400]
 
 
 @register
@@ -869,7 +879,10 @@ class RiskScoreIntegrity(Evaluator):
             v = float(m.group(1).replace(",", "."))
             if v <= 100 and all(abs(v - a) > p.tolerance for a in allowed):
                 bad.append({"stated": v, "computed": score})
-        for m in _BAND_RX.finditer(t[:50000].lower()):
+        low = t[:50000].lower()
+        for m in _BAND_RX.finditer(low):
+            if _ACTION_RX.search(_sentence(low, m.start(), m.end())):
+                continue
             b = _BAND_NORM.get(m.group(1))
             if bands and b not in bands:
                 bad.append({"stated_band": b, "computed_band": risk.get("band")})
