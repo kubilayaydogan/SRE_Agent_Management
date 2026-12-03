@@ -44,3 +44,15 @@ describe("Markdown kayıt kimlikleri", () => {
     expect(bold(container)).toEqual([]);
   });
 });
+
+describe("Markdown uygulama adları (RCA)", () => {
+  it("uygulama adlarını kalın yazar; kod ve zaten kalın metne dokunmaz", async () => {
+    const { BoldApps } = await import("@/components/Markdown");
+    const md = render(<Markdown boldApps={["db-vm"]}>{"Etki checkin-service ve db-vm üzerinde; `reservation-service` kodda, **baggage-service zinciri** kalın. microservice ve self-service-x değil."}</Markdown>);
+    expect(bold(md.container)).toEqual(["checkin-service", "db-vm", "baggage-service zinciri"]);
+    expect(md.container.querySelectorAll("strong.app-name")).toHaveLength(2);
+    const plain = render(<p><BoldApps text="flightops-service 72 wait ile reservation-service'i bekledi." names={[]} /></p>);
+    expect(bold(plain.container)).toEqual(["flightops-service", "reservation-service"]);
+    expect(plain.container.textContent).toBe("flightops-service 72 wait ile reservation-service'i bekledi.");
+  });
+});

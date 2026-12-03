@@ -2,10 +2,10 @@ import { Download, Printer } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { ConfidenceBadge } from "@/components/badges";
-import { Markdown } from "@/components/Markdown";
+import { BoldApps, Markdown } from "@/components/Markdown";
 import { Button, Skeleton } from "@/components/ui/primitives";
 import { ErrorState, Page, PageHeader } from "@/components/ui/states";
-import { errorToast, useRca } from "@/hooks/queries";
+import { errorToast, useApplications, useRca } from "@/hooks/queries";
 import { FeedbackBar } from "@/features/chat/FeedbackBar";
 import { downloadText } from "@/services/api";
 import { mechanismLabel } from "@/lib/steps";
@@ -32,21 +32,25 @@ function Section({ id, title, children }: { id: string; title: string; children:
   );
 }
 
-const List = ({ items, ordered }: { items: string[]; ordered?: boolean }) =>
+const List = ({ items, ordered, apps }: { items: string[]; ordered?: boolean; apps: string[] }) =>
   items.length ? (
     ordered ? (
       <ol className="space-y-1 text-ink">
         {items.map((x, i) => (
           <li key={x} className="flex gap-2">
             <span className="w-4 shrink-0 text-right text-xs text-muted tabular-nums">{i + 1}.</span>
-            {x}
+            <span>
+              <BoldApps text={x} names={apps} />
+            </span>
           </li>
         ))}
       </ol>
     ) : (
       <ul className="list-disc space-y-1 pl-5">
         {items.map((x) => (
-          <li key={x}>{x}</li>
+          <li key={x}>
+            <BoldApps text={x} names={apps} />
+          </li>
         ))}
       </ul>
     )
@@ -57,6 +61,8 @@ const List = ({ items, ordered }: { items: string[]; ordered?: boolean }) =>
 export default function RcaDetailPage() {
   const { id } = useParams();
   const { data: r, isLoading, error, refetch } = useRca(id);
+  // Uygulama adları rapor metninde kalın yazılır; liste gelmese de "…-service" kalıbı yakalanır
+  const apps = (useApplications().data ?? []).flatMap((a) => [a.id, a.name]);
   if (error) return <ErrorState className="mt-10" error={error} onRetry={() => refetch()} />;
   if (isLoading || !r)
     return (
@@ -103,10 +109,12 @@ export default function RcaDetailPage() {
       <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_13rem]">
         <article className="rounded-lg border border-line bg-surface print:border-0">
           <Section id="summary" title="Executive Summary">
-            <Markdown>{r.summary}</Markdown>
+            <Markdown boldApps={apps}>{r.summary}</Markdown>
           </Section>
           <Section id="problem" title="Problem tanımı">
-            <p>{r.problem_description ?? "—"}</p>
+            <p>
+              <BoldApps text={r.problem_description ?? "—"} names={apps} />
+            </p>
           </Section>
           <Section id="timeline" title="Incident Timeline">
             {r.timeline.length ? (
@@ -114,7 +122,9 @@ export default function RcaDetailPage() {
                 {r.timeline.map((t, i) => (
                   <li key={i} className="grid grid-cols-[9rem_1fr] gap-3">
                     <span className="text-xs text-muted tabular-nums">{fmtTime(t.at)}</span>
-                    <span className="text-ink">{t.event}</span>
+                    <span className="text-ink">
+                      <BoldApps text={t.event} names={apps} />
+                    </span>
                   </li>
                 ))}
               </ol>
@@ -123,7 +133,7 @@ export default function RcaDetailPage() {
             )}
           </Section>
           <Section id="impact" title="Etki analizi">
-            <Markdown>{r.impact_analysis ?? "—"}</Markdown>
+            <Markdown boldApps={apps}>{r.impact_analysis ?? "—"}</Markdown>
           </Section>
           <Section id="evidence" title="Supporting Evidence">
             {r.supporting_evidence.length ? (
@@ -144,7 +154,9 @@ export default function RcaDetailPage() {
                         <td className="font-mono text-xs text-ink">{e.key}</td>
                         <td className="text-xs">{e.type ?? "—"}</td>
                         <td className="text-xs">{e.mechanism ? mechanismLabel(e.mechanism) : "—"}</td>
-                        <td className="text-xs">{e.summary ?? "—"}</td>
+                        <td className="text-xs">
+                          <BoldApps text={e.summary ?? "—"} names={apps} />
+                        </td>
                         <td className="font-mono text-2xs text-muted">
                           {e.trace_id && <div>trace:{e.trace_id}</div>}
                           {e.dynatrace_query_id && <div>q:{e.dynatrace_query_id}</div>}
@@ -160,25 +172,29 @@ export default function RcaDetailPage() {
             )}
           </Section>
           <Section id="root-cause" title="Root Cause">
-            <p className="text-ink">{r.suspected_root_cause ?? "Bilinen problem türleriyle açıklanamadı."}</p>
+            <p className="text-ink">
+              <BoldApps text={r.suspected_root_cause ?? "Bilinen problem türleriyle açıklanamadı."} names={apps} />
+            </p>
             <p className="mt-1 text-2xs text-muted">Korelasyon temelli hipotezdir; değişiklik öncesi doğrulanmalıdır.</p>
           </Section>
           <Section id="factors" title="Katkıda bulunan faktörler">
-            <List items={r.contributing_factors} />
+            <List items={r.contributing_factors} apps={apps} />
           </Section>
           <Section id="actions" title="Recommended Actions">
-            <List items={r.recommended_actions} ordered />
+            <List items={r.recommended_actions} ordered apps={apps} />
             <p className="mt-2 text-2xs text-muted">Ajan hiçbir aksiyonu kendisi uygulamaz; kritik aksiyonlar Onaylar ekranından onaya sunulur.</p>
           </Section>
           <Section id="confidence" title="Confidence ve belirsizlik">
             <div className="mb-2">
               <ConfidenceBadge confidence={r.confidence} />
             </div>
-            <p className="whitespace-pre-wrap">{r.uncertainty ?? "—"}</p>
+            <p className="whitespace-pre-wrap">
+              <BoldApps text={r.uncertainty ?? "—"} names={apps} />
+            </p>
             {r.alternatives.length > 0 && (
               <div className="mt-2">
                 <div className="mb-1 text-xs font-medium text-ink">Alternative Hypotheses</div>
-                <List items={r.alternatives} />
+                <List items={r.alternatives} apps={apps} />
               </div>
             )}
           </Section>
