@@ -67,3 +67,38 @@ describe("JsonView zaman damgaları", () => {
     expect(container.querySelector('[title="2026-12-03T12:10:00Z"]')).not.toBeNull();
   });
 });
+
+describe("JsonView alan açıklamaları", () => {
+  it("fare alan adında 1 sn durunca açıklama çıkar; erken ayrılınca ya da açıklama yoksa çıkmaz", async () => {
+    const { act, fireEvent, screen } = await import("@testing-library/react");
+    const { vi } = await import("vitest");
+    const { JsonView } = await import("@/components/JsonView");
+    const { describeStateKey } = await import("@/features/agenttrace/stateGlossary");
+    expect(describeStateKey("route.intent")).toMatch(/analyze/);
+    expect(describeStateKey("results.http.dql")).toMatch(/DQL/);
+    expect(describeStateKey("windows[0].name")).toMatch(/baseline/);
+    expect(describeStateKey("bilinmeyen_alan")).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      render(<JsonView value={{ baseline_start: "2026-12-01T02:00:00Z", bilinmeyen_alan: 1 }} describe={describeStateKey} />);
+      const key = screen.getByText(/^baseline_start:/);
+      fireEvent.mouseEnter(key);
+      act(() => void vi.advanceTimersByTime(900));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      act(() => void vi.advanceTimersByTime(200));
+      expect(screen.getByRole("tooltip").textContent).toMatch(/Karşılaştırma döneminin \(baseline\) başlangıcı/);
+      fireEvent.mouseLeave(key);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.mouseEnter(key);
+      act(() => void vi.advanceTimersByTime(500));
+      fireEvent.mouseLeave(key);
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.mouseEnter(screen.getByText(/^bilinmeyen_alan:/));
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -69,16 +69,53 @@ export function pathPrefixes(path: string): string[] {
   return out;
 }
 
-function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean; path?: string; bold?: Set<string> }) {
+export const KEY_TIP_DELAY_MS = 1000;
+
+/** Alan adı. Açıklaması varsa fare üzerinde 1 sn durunca adın üstünde kısa bir ipucu gösterir (ekran kenarında altına geçer). */
+function KeyLabel({ children, className, bold, tip }: { children: ReactNode; className: string; bold: boolean; tip?: string }) {
+  const [at, setAt] = useState<{ x: number; y: number; below: boolean } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const el = useRef<HTMLSpanElement>(null);
+  const hide = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    setAt(null);
+  };
+  useEffect(() => hide, []);
+  const show = () => {
+    if (!tip) return;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const r = el.current?.getBoundingClientRect();
+      if (r) setAt({ x: Math.max(8, Math.min(r.left, window.innerWidth - 340)), y: r.top < 90 ? r.bottom + 6 : r.top - 6, below: r.top < 90 });
+    }, KEY_TIP_DELAY_MS);
+  };
+  return (
+    <span ref={el} className={className} data-bold={bold ? "true" : undefined} onMouseEnter={show} onMouseLeave={hide} onMouseDown={hide}>
+      {children}
+      {at && tip && (
+        <span
+          role="tooltip"
+          style={{ left: at.x, top: at.y, transform: at.below ? undefined : "translateY(-100%)" }}
+          className="pointer-events-none fixed z-50 max-w-xs rounded-md border border-line-strong bg-surface px-2 py-1 font-sans text-xs font-normal leading-snug whitespace-normal text-ink shadow-lg"
+        >
+          {tip}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold, describe }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean; path?: string; bold?: Set<string>; describe?: (path: string) => string | undefined }) {
   const isObj = v !== null && typeof v === "object";
   // Aranan ifadeyi içeren düğüm her zaman açılır ("Tümünü daralt" seçilmiş olsa da)
   const hit = q !== "" && countHits(v, q) > 0;
   const [open, setOpen] = useState<boolean | null>(null);
   const isOpen = open ?? (hit || (all === null ? depth < open0 : all || depth === 0));
   const label = k !== null && (
-    <span className={bold?.has(path) ? "font-bold text-ink" : "text-ink-2"} data-bold={bold?.has(path) ? "true" : undefined}>
+    <KeyLabel className={bold?.has(path) ? "font-bold text-ink" : "text-ink-2"} bold={!!bold?.has(path)} tip={isArrayItem ? undefined : describe?.(path)}>
       {isArrayItem ? k : <Hi text={k} q={q} />}:{" "}
-    </span>
+    </KeyLabel>
   );
   if (!isObj) {
     return (
@@ -103,7 +140,7 @@ function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold
       {isOpen && (
         <div className="ml-1.5 border-l border-line pl-1">
           {entries.map(([kk, x]) => (
-            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} all={all} isArrayItem={Array.isArray(v)} path={childPath(path, kk, Array.isArray(v))} bold={bold} />
+            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} all={all} isArrayItem={Array.isArray(v)} path={childPath(path, kk, Array.isArray(v))} bold={bold} describe={describe} />
           ))}
           <span className="pl-1 text-muted">{brace[1]}</span>
         </div>
@@ -112,9 +149,11 @@ function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold
   );
 }
 
-export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60vh]", bold }: {
+export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60vh]", bold, describe }: {
   /** Ağaç görünümünde anahtarı kalın yazılacak JSON path'leri (a.b[0].c biçiminde). */
   bold?: Set<string>;
+  /** Alanın kısa açıklaması (JSON path'ine göre). Fare alan adının üzerinde 1 sn durunca gösterilir. */
+  describe?: (path: string) => string | undefined;
   value: unknown;
   title?: string;
   open?: number;
@@ -175,7 +214,7 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
             <Hi text={raw} q={ql} />
           </pre>
         ) : (
-          <Node key={`${fold.gen}|${ql}`} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} bold={bold} />
+          <Node key={`${fold.gen}|${ql}`} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} bold={bold} describe={describe} />
         )}
       </div>
     </div>
