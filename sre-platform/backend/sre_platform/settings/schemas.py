@@ -135,7 +135,7 @@ class RiskSettings(_Section):
     ramps: dict[str, list[float]] = Field(
         default_factory=lambda: {"latency_ratio": [1.2, 3.0], "error_rate": [0.005, 0.05], "pool_ratio": [0.75, 1.0],
                                  "lock_waiters": [0.0, 3.0], "cpu_pct": [70.0, 95.0]},
-        json_schema_extra=_meta(help="Sinyal eşikleri: [değer_sıfır, değer_bir] arası doğrusal 0..1"))
+        json_schema_extra=_meta(help="Her bileşen için iki değer: 'sorun yok' (not 0) ve 'en kötü' (not 1). Arası doğrusal"))
     bands: dict[str, float] = Field(default_factory=lambda: {"low": 25, "medium": 50, "high": 75},
                                     json_schema_extra=_meta(help="Severity bantları (0–100): düşük < orta < yüksek < kritik"))
     min_score_coverage: float = Field(0.6, ge=0.3, le=1.0, json_schema_extra=_meta(
@@ -383,7 +383,7 @@ LABELS = {
     "health_check_enabled": "Periyodik inceleme", "health_check_interval_minutes": "Periyodik inceleme aralığı",
     "health_check_window_minutes": "Periyodik inceleme penceresi", "watch_enabled": "Sağlık kontrolü",
     "watch_poll_seconds": "Sağlık kontrolü aralığı", "langsmith_sync_enabled": "LangSmith senkronu",
-    "langsmith_sync_minutes": "Senkron aralığı", "weights": "Bileşen ağırlıkları", "ramps": "Normalizasyon aralıkları",
+    "langsmith_sync_minutes": "Senkron aralığı", "weights": "Bileşen ağırlıkları", "ramps": "Bileşen threshold değerleri",
     "bands": "Risk bantları", "min_score_coverage": "Minimum coverage", "chat_profile": "Chat profili",
     "rca_profile": "RCA profili", "model_override": "Model seçimi (üst bar)", "langsmith_enabled": "LangSmith tracing",
     "langsmith_project": "LangSmith project", "sampling_rate": "Sampling oranı", "environment_tag": "Environment etiketi",

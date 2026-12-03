@@ -118,9 +118,11 @@ const RISK = {
   updated_at: null,
   values: {
     weights: { latency: 0.3, errors: 0.2, saturation: 0.2, lock: 0.2, resource: 0.1 },
+    ramps: { latency_ratio: [1.2, 3], error_rate: [0.005, 0.05], pool_ratio: [0.75, 1], lock_waiters: [0, 3], cpu_pct: [70, 95] },
     bands: { low: 25, medium: 50, high: 75 },
   },
   fields: {
+    ramps: { ...meta, label: "Bileşen threshold değerleri", kind: "object", value: null, source: "default" },
     weights: { ...meta, label: "Bileşen ağırlıkları", kind: "object", value: null, source: "default" },
     bands: { ...meta, label: "Risk bantları", kind: "object", value: null, source: "default" },
   },
@@ -141,6 +143,22 @@ describe("Risk Scoring", () => {
     await u.type(lat, "0.5");
     expect(screen.getByText(/Toplam 1.200/)).toBeInTheDocument();
     expect(screen.getByLabelText("bant high")).toHaveValue(75);
+  });
+  it("bileşen threshold değerleri okunuşuyla birlikte düzenlenir", async () => {
+    mount({ "/api/settings/risk": () => json(RISK), "/api/settings": () => json(OVERVIEW) }, USER, "/settings/risk");
+    const u = userEvent.setup();
+    const t = within(await screen.findByRole("table", { name: "bileşen threshold değerleri" }));
+    const row = t.getByText("Saturation").closest("tr")!;
+    expect(row).toHaveTextContent("%75 → %100");
+    const lo = screen.getByLabelText("pool_ratio alt");
+    await u.clear(lo);
+    await u.type(lo, "0.8");
+    expect(row).toHaveTextContent("%80 → %100");
+    // sıra bozulursa satır uyarır
+    const hi = screen.getByLabelText("cpu_pct üst");
+    await u.clear(hi);
+    await u.type(hi, "50");
+    expect(t.getByText("Resource").closest("tr")).toHaveTextContent("sorun yok değeri en kötü değerinden küçük olmalı");
   });
 });
 

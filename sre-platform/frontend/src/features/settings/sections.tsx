@@ -200,12 +200,13 @@ function SchedulingAgents() {
 
 // ------------------------------------------------------------------ Risk
 const COMP_LABEL: Record<string, string> = { latency: "Latency", errors: "Errors", saturation: "Saturation", lock: "Lock", resource: "Resource" };
-const RAMP_LABEL: Record<string, string> = {
-  latency_ratio: "Latency oranı (× önceki dönem)",
-  error_rate: "Error rate (oran)",
-  pool_ratio: "Connection Pool doluluğu (oran)",
-  lock_waiters: "Lock waiter (ortalama)",
-  cpu_pct: "CPU (%)",
+/** Threshold satırı: hangi bileşeni besler, birimi ne, değer nasıl okunur. */
+const RAMP_INFO: Record<string, { comp: string; what: string; unit: string; read: (v: number) => string }> = {
+  latency_ratio: { comp: "Latency", what: "Response time baseline'ın kaç katı", unit: "kat", read: (v) => `×${fmtNum(v, 2)}` },
+  error_rate: { comp: "Errors", what: "5xx alan isteklerin oranı", unit: "oran (0–1)", read: (v) => `%${fmtNum(v * 100, 2)}` },
+  pool_ratio: { comp: "Saturation", what: "Connection Pool doluluğu", unit: "oran (0–1)", read: (v) => `%${fmtNum(v * 100, 0)}` },
+  lock_waiters: { comp: "Lock", what: "Lock bekleyen oturum ortalaması", unit: "oturum", read: (v) => `${fmtNum(v, 1)} oturum` },
+  cpu_pct: { comp: "Resource", what: "APP_VM CPU kullanımı", unit: "%", read: (v) => `%${fmtNum(v, 0)}` },
 };
 
 function NumberCell({ value, onChange, disabled, step = "any", label }: { value: number; onChange: (v: number) => void; disabled: boolean; step?: string; label: string }) {
@@ -231,16 +232,46 @@ const riskRender: FieldRenderer = ({ name, value, onChange, disabled }) => {
   if (name === "ramps") {
     const r = value as Record<string, [number, number]>;
     return (
-      <div className="space-y-1">
-        {Object.entries(r).map(([k, [lo, hi]]) => (
-          <div key={k} className="flex flex-wrap items-center gap-2">
-            <span className="w-48 text-xs text-ink-2">{RAMP_LABEL[k] ?? k}</span>
-            <NumberCell label={`${k} alt`} value={lo} disabled={disabled} onChange={(x) => onChange({ ...r, [k]: [x, hi] })} />
-            <span className="text-xs text-muted">→</span>
-            <NumberCell label={`${k} üst`} value={hi} disabled={disabled} onChange={(x) => onChange({ ...r, [k]: [lo, x] })} />
-          </div>
-        ))}
-        <div className="text-2xs text-muted">Alt değerin altı 0, üst değerin üstü 1; arası doğrusal.</div>
+      <div className="space-y-1.5">
+        <table className="data-table rounded-md border border-line" aria-label="bileşen threshold değerleri">
+          <thead>
+            <tr>
+              <th>Bileşen</th>
+              <th>Sorun yok (not 0)</th>
+              <th>En kötü (not 1)</th>
+              <th>Okunuşu</th>
+            </tr>
+          </thead>
+          <tbody>
+            {Object.entries(r).map(([k, [lo, hi]]) => {
+              const info = RAMP_INFO[k];
+              const bad = !(Number.isFinite(lo) && Number.isFinite(hi) && lo < hi);
+              return (
+                <tr key={k}>
+                  <td className="primary">
+                    {info?.comp ?? k}
+                    <div className="text-xs font-normal text-muted">
+                      {info ? `${info.what} · birim: ${info.unit}` : k}
+                    </div>
+                  </td>
+                  <td>
+                    <NumberCell label={`${k} alt`} value={lo} disabled={disabled} onChange={(x) => onChange({ ...r, [k]: [x, hi] })} />
+                  </td>
+                  <td>
+                    <NumberCell label={`${k} üst`} value={hi} disabled={disabled} onChange={(x) => onChange({ ...r, [k]: [lo, x] })} />
+                  </td>
+                  <td className={cn("whitespace-nowrap", bad && "!text-st-critical-ink")}>
+                    {bad ? "sorun yok değeri en kötü değerinden küçük olmalı" : info ? `${info.read(lo)} → ${info.read(hi)}` : `${lo} → ${hi}`}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <div className="text-2xs text-muted">
+          Ölçülen değer "sorun yok" değerinin altındaysa not 0, "en kötü" değerinin üstündeyse not 1; aradaysa not = (ölçülen − sorun yok) ÷ (en kötü − sorun yok).
+          Kaydedilen değerler sonraki analizlerde geçerli olur; geçmiş skorlar yeniden hesaplanmaz.
+        </div>
       </div>
     );
   }
