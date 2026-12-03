@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { JsonView, pathPrefixes } from "@/components/JsonView";
 import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
 import { NodeGuardrails } from "@/features/agenttrace/NodeGuardrails";
+import { StateTransfer } from "@/features/agenttrace/StateTransfer";
 import { describeStateKey, stateValueHint } from "@/features/agenttrace/stateGlossary";
 import { orderState } from "@/features/agenttrace/stateOrder";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
@@ -1371,6 +1372,10 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
   };
   const nodeFn = asFn(execStart(exec)?.summary?.node_function);
   const calls = [...new Map(events.filter((e) => e.node_exec_id === exec && e.event_type === "llm_request").map((e) => [e.call_id, e])).values()];
+  // Sohbet turunun investigate node'u: içinde çalışan analizin ilk (plan) ve son (finalize) adımı
+  const inner = (events as FlowEvent[]).filter((e) => e.parentExec === exec && e.event_type === "node_start");
+  const planEv = n.node === "investigate" ? inner.find((e) => e.node === "plan") : undefined;
+  const finEv = inner.filter((e) => e.node === "finalize").pop();
   const tabs = [
     { value: "ba", label: "Before / After" },
     { value: "update", label: "Node Update" },
@@ -1378,6 +1383,7 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
     // yalnız explain node'unda: hazırlanan rapor ve modele gönderilen payload
     ...(n.explain_report || n.node === "explain" ? [{ value: "report", label: "Rapor ve payload" }] : []),
     // guardrail'in bu node'da yaptıkları; alanı dönmeyen eski backend'de sekme çıkmaz
+    ...(planEv ? [{ value: "transfer", label: "State aktarımı" }] : []),
     ...(n.guardrails !== undefined ? [{ value: "guardrails", label: `Guardrails${n.guardrails ? ` (${n.guardrails.checks})` : ""}` }] : []),
   ];
   return (
@@ -1494,6 +1500,11 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
           )}
           <SnapshotView title="Node Update (node'un döndürdüğü değer)" s={n.update} order={{ node: n.node, lead: true }} />
         </TabPanel>
+        {planEv && (
+          <TabPanel value="transfer">
+            <StateTransfer inv={n} childKey={planEv.runKey} planExec={planEv.node_exec_id!} finalizeExec={finEv?.node_exec_id} live={live} />
+          </TabPanel>
+        )}
         <TabPanel value="guardrails">
           <NodeGuardrails g={n.guardrails} node={n.node} />
         </TabPanel>

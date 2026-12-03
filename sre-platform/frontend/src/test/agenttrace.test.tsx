@@ -249,7 +249,15 @@ describe("AgentTracePage", () => {
       ev({ event_type: "node_end", node: "plan", node_exec_id: "c-plan", step: 1, attempt: 1, status: "ok", duration_ms: 5, ts: at(2) }),
       ev({ event_type: "node_start", node: "collect", node_exec_id: "c-col", step: 2, attempt: 1, ts: at(2) }),
       ev({ event_type: "node_end", node: "collect", node_exec_id: "c-col", step: 2, attempt: 1, status: "ok", duration_ms: 6000, ts: at(8) }),
+      ev({ event_type: "node_start", node: "finalize", node_exec_id: "c-fin", step: 3, attempt: 1, ts: at(8) }),
+      ev({ event_type: "node_end", node: "finalize", node_exec_id: "c-fin", step: 3, attempt: 1, status: "ok", duration_ms: 5, ts: at(8) }),
     ];
+    const snap = (value: unknown) => ({ captured: true, truncated: false, value, event_id: "s" });
+    const invExec = { ...col, node: "investigate", node_exec_id: "p-inv",
+      before: snap({ question: "Son 10 dakikada checkin neden yavaşladı?", route: { intent: "analyze", minutes: 10, focus_apps: ["checkin-service"] }, messages: [{ role: "user" }], focus: { apps: [] } }),
+      update: { ...col.update, value: { investigation: { run_id: "chat-20261126-a1", status: "COMPLETED", risk_score: 72, severity: "high", mechanism: "row_lock" }, last_investigation_id: "inv-9" } } };
+    const planExec = { ...col, node: "plan", node_exec_id: "c-plan", before: snap({ run_id: "chat-20261126-a1", mode: "chat", question: "Son 10 dakikada checkin neden yavaşladı?", start: "2026-11-26T09:50:00Z", end: "2026-11-26T10:00:00Z", window_source: "user_question", use_llm: true, notes: ["Odak: checkin-service"] }) };
+    const finExec = { ...col, node: "finalize", node_exec_id: "c-fin", update: { ...col.update, value: { report: { id: "chat-20261126-a1", status: "complete", risk: { overall: { score: 72, band: "high" } }, causality: { primary_mechanism: "row_lock" }, impacted: { "checkin-service": {} } } } } };
     const child = { ...detail.run, run_id: "chat-20261126-a1", parent_run_id: "chat-m1", duration_ms: 7000, started_at: at(2), events: childEvents };
     const chat: TraceDetail = {
       run: { ...detail.run, run_id: "chat-m1", kind: "chat_turn", trigger: "chat", investigation_id: null, duration_ms: 12000, title: "Checkin neden yavaşladı?" },
@@ -258,15 +266,18 @@ describe("AgentTracePage", () => {
     // saf birleştirme: analiz bloğu investigate'in başlangıcından hemen sonra, bölünmeden
     const flow = mergeFlow("chat-m1", parentEvents, [child]);
     expect(flow.map((e) => e.node ?? e.event_type).join(" ")).toBe(
-      "run_start route route investigate run_start plan plan collect collect investigate respond respond");
+      "run_start route route investigate run_start plan plan collect collect finalize finalize investigate respond respond");
     expect(flow.filter((e) => e.depth === 1).every((e) => e.runKey === "chat-20261126-a1" && e.parentExec === "p-inv")).toBe(true);
     const steps = buildSteps(flow, [child]);
     expect(steps.map((x) => x.node)).toEqual(["route", "investigate", "respond"]);
-    expect(steps[1].sub.map((x) => x.node)).toEqual(["plan", "collect"]);
+    expect(steps[1].sub.map((x) => x.node)).toEqual(["plan", "collect", "finalize"]);
 
     const f = mockFetch([
       ["/api/auth/me", USER],
       ["/api/agent-traces/chat-20261126-a1/node-execs/c-col", { ...col, node_exec_id: "c-col" }],
+      ["/api/agent-traces/chat-20261126-a1/node-execs/c-plan", planExec],
+      ["/api/agent-traces/chat-20261126-a1/node-execs/c-fin", finExec],
+      ["/api/agent-traces/chat-m1/node-execs/p-inv", invExec],
       // alt run'ın adresi açılırsa üst akışa yönlenir
       ["/api/agent-traces/chat-20261126-a1", { run: child, events: childEvents, children: [], parent: chat.run, langsmith_url: null }],
       ["/api/agent-traces/chat-m1", chat],
@@ -275,11 +286,22 @@ describe("AgentTracePage", () => {
     expect(await screen.findByText("Checkin neden yavaşladı?", { selector: "div" })).toBeInTheDocument();
     const list = await screen.findByRole("list", { name: "adım akışı" });
     const inner = within(list).getByRole("list", { name: "investigate içindeki adımlar" });
-    expect(within(inner).getAllByRole("button", { name: /^Adım 2\.\d: / })).toHaveLength(2);
+    expect(within(inner).getAllByRole("button", { name: /^Adım 2\.\d: / })).toHaveLength(3);
     expect(within(list).getByRole("button", { name: "Adım 3: respond" })).toBeInTheDocument();
     await userEvent.click(within(inner).getByRole("button", { name: "Adım 2.2: collect" }));
     expect(await screen.findByText("Before · State In")).toBeInTheDocument();
     expect(f.mock.calls.some(([u]) => String(u).includes("/agent-traces/chat-20261126-a1/node-execs/c-col"))).toBe(true);
+    // State aktarımı: yalnız sohbet turunun investigate node'unda; gidiş ve dönüş gerçek değerlerle
+    expect(screen.queryByRole("tab", { name: "State aktarımı" })).not.toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "Adım 2: investigate" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "State aktarımı" }));
+    const go = within(await screen.findByRole("table", { name: "gidiş aktarımı" }));
+    expect(go.getByText("window_source").closest("tr")).toHaveTextContent("user_question");
+    expect(go.getByText("start").closest("tr")).toHaveTextContent("26-11-2026 12:50");
+    const back = within(screen.getByRole("table", { name: "dönüş aktarımı" }));
+    expect(back.getByText("investigation.risk_score").closest("tr")).toHaveTextContent("report.risk.overall.score72→investigation.risk_score72");
+    expect(back.getByText("investigation.severity").closest("tr")).toHaveTextContent("high");
+    expect(screen.getByText(/Analize aktarılmayan ChatState alanları/)).toHaveTextContent("messages, focus");
   });
 
   it("liste: başlık (soru) ve analiz içeren soru tek satır", async () => {
