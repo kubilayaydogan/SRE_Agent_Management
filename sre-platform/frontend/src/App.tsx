@@ -14,6 +14,7 @@ const InvestigationDetail = lazy(() => import("@/pages/InvestigationDetailPage")
 const Incidents = lazy(() => import("@/pages/IncidentsPage"));
 const IncidentDetail = lazy(() => import("@/pages/IncidentDetailPage"));
 const Rcas = lazy(() => import("@/pages/RcaListPage"));
+const Evidences = lazy(() => import("@/pages/EvidencesPage"));
 const RcaDetail = lazy(() => import("@/pages/RcaDetailPage"));
 const Knowledge = lazy(() => import("@/pages/KnowledgePage"));
 const Approvals = lazy(() => import("@/pages/ApprovalsPage"));
@@ -65,6 +66,7 @@ const router = createBrowserRouter([
       { path: "incidents", element: s(<Incidents />) },
       { path: "incidents/:id", element: s(<IncidentDetail />) },
       { path: "rca", element: s(<Rcas />) },
+      { path: "evidence", element: s(<Evidences />) },
       { path: "rca/:id", element: s(<RcaDetail />) },
       { path: "knowledge", element: s(<Knowledge />) },
       { path: "approvals", element: s(<Approvals />) },

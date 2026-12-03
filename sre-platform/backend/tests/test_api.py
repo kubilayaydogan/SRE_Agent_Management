@@ -171,6 +171,14 @@ def test_chat_stream_and_records(api_settings, tmp_path):
         assert inv["status"] == "COMPLETED" and inv["primary_mechanism"] == "row_lock" and inv["report"]
         tools = (await c.get(f"/api/investigations/{inv_id}/tools", headers=sre)).json()
         assert len(tools) >= 17 and {"app_metrics", "db_metrics", "correlate", "rca"} <= {t["step"] for t in tools}
+        # Evidence sayfası: kimlikle arama, ait olduğu investigation ve tool çağrısı
+        one = (await c.get(f"/api/investigations/{inv_id}/evidence", headers=sre)).json()[0]
+        found = (await c.get("/api/evidence", headers=sre, params={"q": one["evidence_key"].upper()})).json()
+        assert found["total"] >= 1 and all(x["evidence_key"] == one["evidence_key"] for x in found["items"])
+        hit = next(x for x in found["items"] if x["investigation"]["id"] == inv_id)
+        assert hit["investigation"]["title"] and hit["signal"] == one["signal"] and "tool" in hit
+        assert (await c.get("/api/evidence", headers=sre, params={"q": "ev-yok%_"})).json()["total"] == 0
+        assert (await c.get("/api/evidence", headers=sre, params={"size": 2})).json()["size"] == 2
         ev = (await c.get(f"/api/investigations/{inv_id}/evidence", headers=sre)).json()
         assert any(e["evidence_type"] == "TRACE" for e in ev) and all("records" not in e["metadata"] or
                                                                       isinstance(e["metadata"]["records"], int)

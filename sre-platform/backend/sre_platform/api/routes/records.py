@@ -78,6 +78,47 @@ async def get_evidence(inv_id: uuid.UUID, _: User = Depends(perm(P.RECORD_READ))
             for e in sorted(inv.evidence, key=lambda e: (e.evidence_type.value, e.signal or ""))]
 
 
+# Evidence kayıtlarını kimliğe (ev-…), sinyale ya da özet metnine göre arar.
+@router.get("/evidence", tags=["investigations"])
+async def search_evidence(q: str = Query("", max_length=100), page: int = Query(1, ge=1),
+                          size: int = Query(50, ge=1, le=200), _: User = Depends(perm(P.RECORD_READ)),
+                          s: AsyncSession = Depends(db)):
+    """Tüm investigation'lardaki evidence kayıtları, en yeni önce. Aynı kimlik birden çok investigation'da
+    bulunabilir (kimlik investigation içinde tekildir). Her kayıtla birlikte ait olduğu investigation ve
+    evidence'ı üreten tool çağrısı (süre, kayıt sayısı) döner."""
+    from sqlalchemy import func, or_, select
+
+    from ...db.models import Investigation, InvestigationEvidence as E, ToolExecution
+    stmt = select(E, Investigation).join(Investigation, Investigation.id == E.investigation_id)
+    term = q.strip()
+    if term:
+        like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        stmt = stmt.where(or_(E.evidence_key.ilike(like, escape="\\"), E.signal.ilike(like, escape="\\"),
+                              E.content.ilike(like, escape="\\")))
+    total = (await s.execute(stmt.with_only_columns(func.count(E.id)).order_by(None))).scalar_one()
+    rows = (await s.execute(stmt.order_by(E.created_at.desc(), E.evidence_key).offset((page - 1) * size)
+                            .limit(size))).all()
+    tools: dict[tuple, ToolExecution] = {}
+    if rows:
+        for t in (await s.execute(select(ToolExecution).where(
+                ToolExecution.investigation_id.in_({e.investigation_id for e, _ in rows}),
+                ToolExecution.evidence_key.in_({e.evidence_key for e, _ in rows})))).scalars():
+            tools.setdefault((t.investigation_id, t.evidence_key), t)
+    items = []
+    for e, inv in rows:
+        t = tools.get((e.investigation_id, e.evidence_key))
+        items.append({
+            **EvidenceOut.model_validate(e).model_dump(mode="json", by_alias=True),
+            "created_at": e.created_at.isoformat() if e.created_at else None,
+            "investigation": {"id": str(inv.id), "title": inv.title, "run_id": inv.run_id,
+                              "trigger": inv.trigger.value, "status": inv.status.value,
+                              "window_start": inv.window_start.isoformat(), "window_end": inv.window_end.isoformat()},
+            "tool": ({"step": t.step, "tool_name": t.tool_name, "result_status": t.result_status,
+                      "record_count": t.record_count, "duration_ms": t.duration_ms,
+                      "started_at": t.started_at.isoformat() if t.started_at else None} if t else None)})
+    return {"items": items, "total": total, "page": page, "size": size, "pages": max(1, -(-total // size))}
+
+
 # Investigation'ın tool çağrı kayıtlarını döner.
 @router.get("/investigations/{inv_id}/tools", response_model=list[ToolOut], tags=["investigations"])
 async def get_tools(inv_id: uuid.UUID, _: User = Depends(perm(P.RECORD_READ)), s: AsyncSession = Depends(db)):
