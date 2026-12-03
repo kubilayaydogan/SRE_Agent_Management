@@ -46,22 +46,22 @@ function Row({ r }: { r: NodeGuardrailRow }) {
   const target = r.tool ?? r.model;
   return (
     <>
-      <tr className="border-t border-line align-top">
-        <td className="py-1.5 pr-3">
+      <tr>
+        <td>
           <div className="text-ink">{r.policy_name}</div>
           <div className="font-mono text-2xs text-muted">{r.policy_key}</div>
         </td>
-        <td className="py-1.5 pr-3 text-ink-2">
+        <td>
           {STAGE[r.stage] ?? r.stage}
           {target && <div className="font-mono text-2xs text-muted">{target}</div>}
         </td>
-        <td className="py-1.5 pr-3">
+        <td>
           <span className={cn("font-medium", d.cls)}>{d.label}</span>
           {!r.enforced && <Badge className="ml-1.5" title="Monitor modunda: karar kaydedildi ama uygulanmadı">monitor</Badge>}
         </td>
-        <td className="py-1.5 pr-3 tabular-nums text-ink-2">{r.count}×</td>
-        <td className="py-1.5 pr-3 tabular-nums text-ink-2">{r.duration_ms == null ? "—" : r.duration_ms < 1 ? "<1 ms" : fmtDuration(Math.round(r.duration_ms))}</td>
-        <td className="py-1.5 text-ink-2">
+        <td className="num">{r.count}×</td>
+        <td className="num">{r.duration_ms == null ? "—" : r.duration_ms < 1 ? "<1 ms" : fmtDuration(Math.round(r.duration_ms))}</td>
+        <td>
           {r.reason ?? (r.error ? `hata: ${r.error}` : "—")}
           {detail && (
             <button type="button" className="ml-2 text-accent-text hover:underline" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
@@ -72,7 +72,7 @@ function Row({ r }: { r: NodeGuardrailRow }) {
       </tr>
       {detail && open && (
         <tr>
-          <td colSpan={6} className="pb-3">
+          <td colSpan={6} className="!bg-surface-2">
             <div className="grid gap-2 xl:grid-cols-2">
               {!!r.matched?.length && <JsonView title="Eşleşen kural" value={r.matched} open={2} maxH="max-h-64" />}
               {!!r.thresholds && Object.keys(r.thresholds).length > 0 && <JsonView title="Threshold değerleri" value={r.thresholds} open={2} maxH="max-h-64" />}
@@ -121,15 +121,15 @@ export function NodeGuardrails({ g, node }: { g: Data | null | undefined; node: 
             </h4>
             <div className="mb-1 text-2xs text-muted">{p.hint}</div>
             {rows.length > 0 && (
-              <table className="w-full text-xs">
+              <table className="data-table rounded-md border border-line">
                 <thead>
-                  <tr className="text-left text-2xs text-muted">
-                    <th className="py-1 pr-3 font-normal">Policy</th>
-                    <th className="py-1 pr-3 font-normal">Denetlenen</th>
-                    <th className="py-1 pr-3 font-normal">Karar</th>
-                    <th className="py-1 pr-3 font-normal">Sayı</th>
-                    <th className="py-1 pr-3 font-normal">Süre (ort.)</th>
-                    <th className="py-1 font-normal">Neden</th>
+                  <tr>
+                    <th>Policy</th>
+                    <th>Denetlenen</th>
+                    <th>Karar</th>
+                    <th className="num">Sayı</th>
+                    <th className="num">Süre (ort.)</th>
+                    <th>Neden</th>
                   </tr>
                 </thead>
                 <tbody>

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 import { toast } from "sonner";
 import { AppTag } from "@/components/badges";
+import { MetricStrip, StatTile } from "@/components/StatTile";
 import { TableWrap } from "@/components/table";
 import { Button, Card, Segmented } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Notice, Page, PageHeader, TableSkeleton } from "@/components/ui/states";
@@ -93,16 +94,6 @@ function Expected({ e }: { e: EvalRow["expected"] }) {
   );
 }
 
-function Tile({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: string }) {
-  return (
-    <Card className="px-3 py-2">
-      <div className="text-2xs text-muted">{label}</div>
-      <div className={cn("text-xl font-semibold tabular-nums text-ink", tone)}>{value}</div>
-      {sub && <div className="text-2xs text-muted">{sub}</div>}
-    </Card>
-  );
-}
-
 export default function EvaluationPage() {
   const qc = useQueryClient();
   const [picked, setPicked] = useState<string | null>(null);
@@ -147,12 +138,12 @@ export default function EvaluationPage() {
         <EmptyState title="Henüz değerlendirme çalıştırılmadı" description={list.data?.available ? "Sağ üstteki düğmeyle ilk değerlendirmeyi başlatın; birkaç saniye sürer." : "Senaryo dosyaları bu kurulumda yok."} />
       ) : (
         <>
-          <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
-            <Tile label="İsabet" value={`${cur.passed} / ${cur.total}`} sub={`%${pct(cur.passed, cur.total)} senaryo doğru`} tone={failed ? "text-st-warning-ink" : "text-st-good-ink"} />
-            <Tile label="Yanlış sonuç" value={String(failed)} sub={failed ? "aşağıda ayrıntısı var" : "tüm senaryolar geçti"} tone={failed ? "text-st-critical-ink" : undefined} />
-            <Tile label="Toplam süre" value={fmtDuration(cur.duration_ms)} sub={`senaryo başına ortalama ${fmtDuration(Math.round(cur.duration_ms / Math.max(cur.total, 1)))}`} />
-            <Tile label="Çalıştırma" value={fmtTime(cur.started_at)} sub={cur.started_by ? `başlatan: ${cur.started_by}` : undefined} />
-          </div>
+          <MetricStrip className="mb-3 grid-cols-2 lg:grid-cols-4">
+            <StatTile label="İsabet" value={`${cur.passed} / ${cur.total}`} sub={`%${pct(cur.passed, cur.total)} senaryo doğru`} tone={failed ? "text-st-warning-ink" : "text-st-good-ink"} />
+            <StatTile label="Yanlış sonuç" value={String(failed)} sub={failed ? "aşağıda ayrıntısı var" : "tüm senaryolar geçti"} tone={failed ? "text-st-critical-ink" : undefined} />
+            <StatTile label="Toplam süre" value={fmtDuration(cur.duration_ms)} sub={`senaryo başına ortalama ${fmtDuration(Math.round(cur.duration_ms / Math.max(cur.total, 1)))}`} />
+            <StatTile label="Çalıştırma" value={<span className="text-base">{fmtTime(cur.started_at)}</span>} sub={cur.started_by ? `başlatan: ${cur.started_by}` : undefined} />
+          </MetricStrip>
           <div className="mb-2 flex items-center justify-between gap-2">
             <Segmented
               label="senaryo filtresi"
@@ -165,41 +156,43 @@ export default function EvaluationPage() {
             />
             <span className="font-mono text-2xs text-muted">{cur.id}</span>
           </div>
-          <TableWrap>
-            <table className="w-full text-xs" aria-label="senaryo sonuçları">
+          <Card className="overflow-hidden">
+          <TableWrap maxH="max-h-[calc(100vh-22rem)]">
+            <table className="data-table" aria-label="senaryo sonuçları">
               <thead>
-                <tr className="text-left text-2xs text-muted">
-                  <th className="px-3 py-2 font-normal">Senaryo</th>
-                  <th className="px-3 py-2 font-normal">Beklenen</th>
-                  <th className="px-3 py-2 font-normal">Agent'ın bulduğu</th>
-                  <th className="px-3 py-2 font-normal">Risk score</th>
-                  <th className="px-3 py-2 font-normal">Confidence</th>
-                  <th className="px-3 py-2 font-normal">Süre</th>
-                  <th className="px-3 py-2 font-normal">Sonuç</th>
+                <tr>
+                  <th>Senaryo</th>
+                  <th>Beklenen</th>
+                  <th>Agent'ın bulduğu</th>
+                  <th className="num">Risk score</th>
+                  <th>Confidence</th>
+                  <th className="num">Süre</th>
+                  <th>Sonuç</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
                   <Fragment key={r.case}>
-                    <tr className="cursor-pointer border-t border-line align-top hover:bg-surface-2" onClick={() => setOpen(open === r.case ? null : r.case)}>
-                      <td className="px-3 py-2 font-mono text-ink">
-                        <button type="button" className="text-left hover:underline" aria-expanded={open === r.case}>
+                    <tr className={cn("cursor-pointer", !r.passed && "[&>td]:bg-st-critical/5")} onClick={() => setOpen(open === r.case ? null : r.case)}>
+                      <td className="primary font-mono">
+                        <button type="button" className="text-left hover:underline" aria-expanded={open === r.case} aria-label={r.case}>
+                          <span aria-hidden className="mr-1.5 inline-block w-2 text-muted">{open === r.case ? "▾" : "▸"}</span>
                           {r.case}
                         </button>
                       </td>
-                      <td className="px-3 py-2"><Expected e={r.expected} /></td>
-                      <td className="px-3 py-2">
+                      <td><Expected e={r.expected} /></td>
+                      <td>
                         <div className="text-ink">{r.primary ? mechanismLabel(r.primary) : "problem bulunmadı"}</div>
                         {r.sources.length > 0 && <div className="mt-0.5"><Apps list={r.sources} /></div>}
                       </td>
-                      <td className="px-3 py-2 tabular-nums text-ink-2">{r.score ?? "—"}{r.band ? ` · ${r.band}` : ""}</td>
-                      <td className="px-3 py-2 text-ink-2">{r.confidence ?? "—"}</td>
-                      <td className="px-3 py-2 tabular-nums text-ink-2">{fmtDuration(r.duration_ms)}</td>
-                      <td className={cn("px-3 py-2 font-medium", r.passed ? "text-st-good-ink" : "text-st-critical-ink")}>{r.passed ? "doğru" : "yanlış"}</td>
+                      <td className="num">{r.score ?? "—"}{r.band ? <span className="text-muted"> · {r.band}</span> : ""}</td>
+                      <td>{r.confidence ?? "—"}</td>
+                      <td className="num">{fmtDuration(r.duration_ms)}</td>
+                      <td className={cn("font-medium", r.passed ? "!text-st-good-ink" : "!text-st-critical-ink")}>{r.passed ? "✓ doğru" : "✕ yanlış"}</td>
                     </tr>
                     {open === r.case && (
-                      <tr className="border-t border-line bg-surface-2">
-                        <td colSpan={7} className="px-3 py-2">
+                      <tr>
+                        <td colSpan={7} className="!bg-surface-2">
                           {r.fails.length > 0 && (
                             <ul className="mb-2 list-disc pl-4 text-st-critical-ink">
                               {r.fails.map((f) => (
@@ -227,13 +220,14 @@ export default function EvaluationPage() {
                   </Fragment>
                 ))}
                 {rows.length === 0 && (
-                  <tr className="border-t border-line">
-                    <td colSpan={7} className="px-3 py-4 text-center text-muted">Yanlış sonuç veren senaryo yok.</td>
+                  <tr>
+                    <td colSpan={7} className="!py-4 text-center !text-muted">Yanlış sonuç veren senaryo yok.</td>
                   </tr>
                 )}
               </tbody>
             </table>
           </TableWrap>
+          </Card>
           {(list.data?.runs.length ?? 0) > 1 && (
             <section className="mt-4" aria-label="önceki çalıştırmalar">
               <h3 className="mb-1 text-xs font-medium text-ink">Önceki çalıştırmalar</h3>

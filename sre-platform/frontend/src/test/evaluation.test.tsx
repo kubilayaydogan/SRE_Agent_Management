@@ -55,7 +55,7 @@ describe("EvaluationPage", () => {
     const table = within(screen.getByRole("table", { name: "senaryo sonuçları" }));
     expect(table.getByText("sorun yok (problem bulunmamalı)")).toBeInTheDocument();
     expect(table.getByText("problem bulunmadı")).toBeInTheDocument();
-    expect(table.getAllByText("doğru")).toHaveLength(2);
+    expect(table.getAllByText("✓ doğru")).toHaveLength(2);
     await userEvent.click(table.getByRole("button", { name: "row_lock" }));
     expect(await screen.findByText("Beklenen risk score")).toBeInTheDocument();
     expect(screen.getByText("en az 50")).toBeInTheDocument();

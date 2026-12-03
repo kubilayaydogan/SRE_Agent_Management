@@ -1459,7 +1459,8 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
           ))}
         </div>
       )}
-      <Tabs value={tab} onValueChange={setTab} tabs={tabs}>
+      {/* Seçili sekme bu node'da yoksa (ör. explain'den collect'e geçiş) ilk sekme gösterilir; panel boş kalmaz */}
+      <Tabs value={tabs.some((t) => t.value === tab) ? tab : "ba"} onValueChange={setTab} tabs={tabs}>
         <TabPanel value="ba">
           <div className="grid gap-3 xl:grid-cols-2">
             <SnapshotView

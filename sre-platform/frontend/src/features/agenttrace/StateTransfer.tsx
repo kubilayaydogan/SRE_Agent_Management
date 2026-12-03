@@ -27,26 +27,26 @@ interface Row {
 
 function Table({ rows, left, right, label }: { rows: Row[]; left: string; right: string; label: string }) {
   return (
-    <table className="w-full text-xs" aria-label={label}>
+    <table className="data-table rounded-md border border-line" aria-label={label}>
       <thead>
-        <tr className="text-left text-2xs text-muted">
-          <th className="py-1 pr-3 font-normal">{left}</th>
-          <th className="py-1 pr-3 font-normal">Değer</th>
-          <th className="py-1 pr-3 font-normal" aria-hidden />
-          <th className="py-1 pr-3 font-normal">{right}</th>
-          <th className="py-1 pr-3 font-normal">Değer</th>
-          <th className="py-1 font-normal">Nasıl aktarıldı</th>
+        <tr>
+          <th>{left}</th>
+          <th>Değer</th>
+          <th aria-hidden />
+          <th>{right}</th>
+          <th>Değer</th>
+          <th>Nasıl aktarıldı</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={r.to + r.from} className="border-t border-line align-top">
-            <td className="py-1.5 pr-3 font-mono text-ink">{r.from}</td>
-            <td className="py-1.5 pr-3 break-all text-ink-2">{show(r.fromValue)}</td>
-            <td className="py-1.5 pr-3 text-muted">→</td>
-            <td className="py-1.5 pr-3 font-mono text-ink">{r.to}</td>
-            <td className="py-1.5 pr-3 break-all text-ink-2">{show(r.toValue)}</td>
-            <td className="py-1.5 text-muted">{r.via}</td>
+          <tr key={r.to + r.from}>
+            <td className="primary font-mono text-xs">{r.from}</td>
+            <td className="break-all">{show(r.fromValue)}</td>
+            <td className="!px-0 !text-muted" aria-hidden>→</td>
+            <td className="primary font-mono text-xs">{r.to}</td>
+            <td className="break-all">{show(r.toValue)}</td>
+            <td className="!text-muted">{r.via}</td>
           </tr>
         ))}
       </tbody>
