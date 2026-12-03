@@ -409,6 +409,8 @@ async def node_exec(key: str, exec_id: str, u: User = Depends(perm(P.OBSERVABILI
         "status": end.status if end else "running", "duration_ms": end.duration_ms if end else None,
         "before": {"captured": before is not None, "truncated": start.truncated, "value": before,
                    "event_id": str(start.id)},
+        # Node'un adıyla okuduğu üst düzey state alanları; eski run'larda kayıt yoktur (None)
+        "reads": (end.payload or {}).get("state_reads") if end else None,
         "update": {"captured": end is not None, "truncated": bool(end and end.truncated),
                    "value": (end.payload or {}).get("node_update") if end else None,
                    "error": (end.payload or {}).get("error") if end else None,

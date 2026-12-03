@@ -80,6 +80,7 @@ const col: NodeExec = {
 const ana: NodeExec = {
   ...col, node: "analyze", node_exec_id: "t-ana", step: 3,
   before: { ...col.after, event_id: "e6" },
+  reads: { keys: ["results"], bulk: false },
   update: { captured: true, truncated: false, value: { attribution: { mechanism: "row_lock" } }, error: null, event_id: "e7" },
   after: { captured: true, truncated: false, value: { results, attribution: { mechanism: "row_lock" } }, combined: false, step_node_exec_ids: ["t-ana"], event_id: "e8" },
   diff: { available: true, reason: null, changes: [{ path: "attribution.mechanism", change: "added", old: null, new: "row_lock" }] },
@@ -114,6 +115,8 @@ describe("AgentTracePage", () => {
     expect(await screen.findByText("Before · State In")).toBeInTheDocument();
     expect(screen.getByText("After · State Out")).toBeInTheDocument();
     expect(screen.getAllByText(/^results:/)).toHaveLength(1); // yalnız After'da (collect'in ürettiği alan)
+    expect(screen.getByText(/^results:/)).toHaveAttribute("data-bold", "true");
+    expect(screen.getByText(/Okunan alan kaydı yok/)).toBeInTheDocument();      // eski run: okuma kaydı yok
     await userEvent.click(screen.getByRole("tab", { name: "Node Update" }));
     expect(await screen.findByText(/^results:/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Diff/ }));
@@ -125,6 +128,12 @@ describe("AgentTracePage", () => {
     expect(await screen.findByText(/graph adımı 3/)).toBeInTheDocument();
     expect(screen.getAllByText(/^results:/)).toHaveLength(2); // State In'de collect'in sonucu var
     expect(screen.getByText(/routing: needs_extra\(\) → explain/)).toBeInTheDocument();
+    // State In: okunan alan kalın; State Out: eklenen alan kalın, dokunulmayan alan normal
+    const [inResults, outResults] = screen.getAllByText(/^results:/);
+    expect(inResults).toHaveAttribute("data-bold", "true");
+    expect(outResults).not.toHaveAttribute("data-bold");
+    expect(screen.getByText(/^attribution:/)).toHaveAttribute("data-bold", "true");
+    expect(screen.getByText(/node'un adıyla okuduğu alanlar \(1\)/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: "Node Update" }));
     expect(await screen.findByText(/^attribution:/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Diff/ }));

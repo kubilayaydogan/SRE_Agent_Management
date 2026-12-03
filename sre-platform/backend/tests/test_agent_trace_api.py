@@ -107,6 +107,8 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     assert col["transition_out"]["to_exec_ids"] == [ana["node_exec_id"]]
     assert ana["transition_in"]["from"] == ["collect"]
     assert ana["before"]["value"]["results"] == col["after"]["value"]["results"]       # State Out → State In
+    # node'un okuduğu state alanları: analyze, collect'in yazdığı results'ı okur
+    assert "results" in ana["reads"]["keys"] and ana["reads"]["bulk"] is False
     assert "attribution" in ana["update"]["value"] and "attribution" in ana["after"]["value"]
     assert any(d["path"].startswith("attribution") for d in ana["diff"]["changes"])
     assert ana["transition_out"]["routing"]["analyze"][0]["function"] == "needs_extra"

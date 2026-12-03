@@ -6,7 +6,7 @@ import { ArrowRight, CornerDownRight, ExternalLink, Radio, X } from "lucide-reac
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { JsonView } from "@/components/JsonView";
+import { JsonView, pathPrefixes } from "@/components/JsonView";
 import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
 import { orderState } from "@/features/agenttrace/stateOrder";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
@@ -1291,7 +1291,7 @@ function PanelTitle({ children, meta }: { children: ReactNode; meta?: ReactNode 
 }
 
 /** State kutusu. Alanlar akış sırasıyla yazılır (bkz. stateOrder); order.lead: node'un döndürdükleri başta. */
-function SnapshotView({ title, s, note, order }: { title: string; s: Snapshot | undefined; note?: ReactNode; order?: { node?: string | null; lead?: boolean } }) {
+function SnapshotView({ title, s, note, order, bold, legend }: { title: string; s: Snapshot | undefined; note?: ReactNode; order?: { node?: string | null; lead?: boolean }; bold?: Set<string>; legend?: ReactNode }) {
   if (!s || !s.captured)
     return (
       <div className="rounded-md border border-dashed border-line p-3 text-xs text-muted">
@@ -1302,9 +1302,31 @@ function SnapshotView({ title, s, note, order }: { title: string; s: Snapshot | 
   return (
     <div className="min-w-0">
       {note && <div className="mb-1 text-2xs text-muted">{note}</div>}
-      <JsonView title={s.truncated ? `${title} (kırpıldı)` : title} value={orderState(s.value, order?.node, order?.lead)} open={1} />
+      <JsonView title={s.truncated ? `${title} (kırpıldı)` : title} value={orderState(s.value, order?.node, order?.lead)} open={1} bold={bold} />
+      {legend && <div className="mt-1 text-2xs text-muted">{legend}</div>}
     </div>
   );
+}
+
+/** State In'de kalın yazılacak alanlar: node'un adıyla okuduğu üst düzey alanlar. */
+export function readBold(n: NodeExec): Set<string> {
+  return new Set(n.reads?.keys ?? []);
+}
+
+/** State Out'ta kalın yazılacak alanlar: node'un döndürdüğü üst düzey alanlar + değeri eklenen / değişen alt alanların yolu.
+ *  Birleşik state'te (paralel node'lar) diff diğer node'ların değişikliklerini de içerir; yalnız node'un döndürdükleri alınır. */
+export function writeBold(n: NodeExec): Set<string> {
+  const upd = n.update.value;
+  const own = new Set(upd && typeof upd === "object" && !Array.isArray(upd) ? Object.keys(upd as object) : []);
+  const out = new Set(own);
+  if (n.diff.available)
+    for (const c of n.diff.changes) {
+      if (c.change === "removed") continue;
+      const pre = pathPrefixes(c.path);
+      if (n.after.combined && !own.has(pre[0])) continue;
+      pre.forEach((p) => out.add(p));
+    }
+  return out;
 }
 
 const fmtVal = (v: unknown) => (v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v));
@@ -1435,9 +1457,30 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
       <Tabs value={tab} onValueChange={setTab} tabs={tabs}>
         <TabPanel value="ba">
           <div className="grid gap-3 xl:grid-cols-2">
-            <SnapshotView title="Before · State In" s={n.before} note="Node'a verilen state (graph adımı başı)" />
+            <SnapshotView
+              title="Before · State In"
+              s={n.before}
+              note="Node'a verilen state (graph adımı başı)"
+              bold={readBold(n)}
+              legend={
+                n.reads ? (
+                  <>
+                    <b className="text-ink">Kalın</b>: node'un adıyla okuduğu alanlar ({n.reads.keys.length}).
+                    {n.reads.keys.length === 0 && " Bu node state'ten adıyla alan okumadı."} State'in tamamının başka bir fonksiyona aktarılması tek tek okuma sayılmaz.
+                  </>
+                ) : (
+                  "Okunan alan kaydı yok: bu run, okuma kaydı eklenmeden önce çalıştı ya da node izlenmiyor."
+                )
+              }
+            />
             <SnapshotView
               title={n.after.combined ? "Bu adımın birleşik state'i" : "After · State Out"}
+              bold={writeBold(n)}
+              legend={
+                <>
+                  <b className="text-ink">Kalın</b>: node'un eklediği ya da güncellediği alanlar (döndürdüğü alanlar ve değeri değişen alt alanlar).
+                </>
+              }
               s={n.after}
               order={{ node: n.after.combined ? null : n.node }}
               note={n.after.combined ? `Paralel node'ların reducer'larla birleşmiş state'i (${n.after.step_node_exec_ids.length} node)` : "Reducer'lar uygulandıktan sonra (graph adımı sonu)"}

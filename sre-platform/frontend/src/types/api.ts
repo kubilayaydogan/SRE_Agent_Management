@@ -881,6 +881,8 @@ export interface NodeExec {
   status: string;
   duration_ms: number | null;
   before: Snapshot;
+  /** Node'un adıyla okuduğu üst düzey state alanları. Özellikten önceki run'larda null. */
+  reads?: { keys: string[]; bulk: boolean } | null;
   update: Snapshot & { error?: { error_type: string; message: string } | null };
   after: Snapshot & { combined: boolean; step_node_exec_ids: string[] };
   diff: { available: boolean; changes: DiffChange[]; reason: string | null };

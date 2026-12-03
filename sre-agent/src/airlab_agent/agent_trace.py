@@ -284,6 +284,7 @@ class TraceRecorder:
         self.fn_auto = 0                              # otomatik yakalanan çağrı yolu satırı
         self._fn_tree: dict[str | None, dict] = {}    # node yürütmesi → {(üst düğüm, fonksiyon): _FnNode}
         self._fn_done: set = set()                    # fonksiyon özeti yazılmış node yürütmeleri
+        self.state_reads: dict[str, dict] = {}        # node yürütmesi → okunan state alanları (track_reads)
         self._open: dict[int, list] = {}              # çalışan frame → [düğüm, başlangıç, önceki düğüm]
         self.auto_fn = _auto_enabled() and _install_auto()
         self._closed = False
@@ -377,7 +378,7 @@ class TraceRecorder:
             self.emit("stream", {"mode": "debug", "namespace": ns, "type": "task_result", "step": step,
                                  "data_ref": "Node Update"}, node=node, node_exec_id=tid, step=step,
                       attempt=ex.get("attempt"))
-            self.emit("node_end", {"node_update": p.get("result"),
+            self.emit("node_end", {"node_update": p.get("result"), "state_reads": self.state_reads.pop(tid, None),
                                    "error": {"error_type": type(err).__name__, "message": str(err)} if err else None},
                       node=node, node_exec_id=tid, step=step, attempt=ex.get("attempt"),
                       status="error" if err else "ok",
@@ -462,6 +463,113 @@ def _current_exec(rec: "TraceRecorder") -> tuple[str | None, dict]:
     except Exception:  # noqa: BLE001
         pass
     return rec.exec_of(md)
+
+
+# ------------------------------------------------------------------ node'un okuduğu state alanları
+class _ReadState(dict):
+    """Node'a verilen state'in kopyası: adıyla okunan üst düzey alanları (`state["x"]`, `state.get("x")`,
+    `"x" in state`) kaydeder. State'in tamamının kopyalanması (`{**state}`, `dict(state)`) tek tek okuma sayılmaz;
+    `bulk` olarak işaretlenir."""
+    __slots__ = ("reads", "bulk", "_skip")
+
+    # Kopyayı ve boş okuma kaydını kurar.
+    def __init__(self, src):
+        super().__init__(src)
+        self.reads: set[str] = set()
+        self.bulk = False
+        self._skip: set = set()
+
+    # Okunan alanı kaydeder; toplu kopyalama sırasında gelen okuma sayılmaz.
+    def _note(self, k):
+        if k in self._skip:
+            self._skip.discard(k)
+        elif isinstance(k, str):
+            self.reads.add(k)
+
+    # Alanı adıyla okur ve kaydeder.
+    def __getitem__(self, k):
+        self._note(k)
+        return super().__getitem__(k)
+
+    # Alanı varsayılan değerle okur ve kaydeder.
+    def get(self, k, default=None):
+        self._note(k)
+        return super().get(k, default)
+
+    # Alanın varlık kontrolünü okuma olarak kaydeder.
+    def __contains__(self, k):
+        self._note(k)
+        return super().__contains__(k)
+
+    # Tüm alan adlarını döner: ardından gelen sıralı okuma toplu kopyalamadır.
+    def keys(self):
+        self.bulk = True
+        self._skip = set(super().keys())
+        return super().keys()
+
+    # Tüm alanları döner (toplu kopyalama).
+    def items(self):
+        self.bulk = True
+        return super().items()
+
+    # Tüm değerleri döner (toplu kopyalama).
+    def values(self):
+        self.bulk = True
+        return super().values()
+
+    # Düz sözlük kopyası döner (toplu kopyalama).
+    def copy(self):
+        self.bulk = True
+        return dict(super().items())
+
+
+# Node'u, okuduğu state alanlarını kaydederek çalıştırır. Kaydedici yoksa ya da state sözlük değilse aynen çağırır.
+def track_reads(fn: Callable) -> Callable:
+    """LangGraph node sarmalayıcı (sync / async). Okunan alanlar `node_end` olayına `state_reads` olarak yazılır.
+    Kayıt hatası node'u etkilemez."""
+    # State'i izlenen kopyayla değiştirir; kaydedici yoksa None döner.
+    def wrap(state):
+        rec = ACTIVE.get()
+        if rec is None or type(state) is not dict:
+            return None, None
+        try:
+            return rec, _ReadState(state)
+        except Exception:  # noqa: BLE001
+            return None, None
+
+    # Okunan alanları bulunulan node yürütmesine yazar.
+    def done(rec, ts):
+        try:
+            tid, _ = _current_exec(rec)
+            if tid:
+                rec.state_reads[tid] = {"keys": sorted(ts.reads), "bulk": ts.bulk}
+        except Exception:  # noqa: BLE001
+            pass
+
+    if inspect.iscoroutinefunction(fn):
+        # Async node'u izlenen state ile çalıştırır.
+        @functools.wraps(fn)
+        async def anode(state, *a, **kw):
+            rec, ts = wrap(state)
+            if ts is None:
+                return await fn(state, *a, **kw)
+            try:
+                return await fn(ts, *a, **kw)
+            finally:
+                done(rec, ts)
+        return anode
+
+    # Sync node'u izlenen state ile çalıştırır.
+    @functools.wraps(fn)
+    def node(state, *a, **kw):
+        rec, ts = wrap(state)
+        if ts is None:
+            return fn(state, *a, **kw)
+        try:
+            return fn(ts, *a, **kw)
+        finally:
+            done(rec, ts)
+    return node
 
 
 # Aktif kaydedici varsa, bulunulan node'a bağlı bir trace olayı ekler.

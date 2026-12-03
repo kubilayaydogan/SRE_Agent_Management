@@ -58,6 +58,9 @@ def test_analysis_graph_nodes_state_transitions_llm(tmp_path):
     assert "results" in c_end["payload"]["node_update"] and "plan" not in c_end["payload"]["node_update"]
     assert "attribution" not in after_collect and "attribution" in states[a_end["step"]]["payload"]["values"]
     assert states[c_end["step"]]["payload"]["node_exec_ids"] == [c_end["node_exec_id"]]
+    # node'un okuduğu state alanları: analyze, collect'in yazdığı results'ı okur
+    reads = a_end["payload"]["state_reads"]
+    assert "results" in reads["keys"] and reads["keys"] == sorted(reads["keys"])
     # diff: analyze'nin eklediği alanlar
     diff = state_diff(a_start["payload"]["state_in"], states[a_end["step"]]["payload"]["values"])
     assert any(d["path"].startswith("attribution") and d["change"] == "added" for d in diff)

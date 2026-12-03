@@ -57,14 +57,25 @@ function Scalar({ v, q }: { v: unknown; q: string }) {
 }
 
 /** all: "Tümünü aç" (true) / "Tümünü daralt" (false; kök açık kalır) düğmesinin son seçimi; null → varsayılan derinlik. */
-function Node({ k, v, depth, q, open0, all, isArrayItem = false }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean }) {
+/** JSON path: state diff'iyle aynı biçim (a.b[0].c). */
+const childPath = (parent: string, key: string, inArray: boolean) => (inArray ? `${parent}[${key}]` : parent ? `${parent}.${key}` : key);
+
+/** Bir path'in kendisi ve tüm üst path'leri (a.b[0].c → a, a.b, a.b[0], a.b[0].c). */
+export function pathPrefixes(path: string): string[] {
+  const out: string[] = [];
+  for (let i = 1; i < path.length; i++) if (path[i] === "." || path[i] === "[") out.push(path.slice(0, i));
+  out.push(path);
+  return out;
+}
+
+function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean; path?: string; bold?: Set<string> }) {
   const isObj = v !== null && typeof v === "object";
   // Aranan ifadeyi içeren düğüm her zaman açılır ("Tümünü daralt" seçilmiş olsa da)
   const hit = q !== "" && countHits(v, q) > 0;
   const [open, setOpen] = useState<boolean | null>(null);
   const isOpen = open ?? (hit || (all === null ? depth < open0 : all || depth === 0));
   const label = k !== null && (
-    <span className="text-ink-2">
+    <span className={bold?.has(path) ? "font-bold text-ink" : "text-ink-2"} data-bold={bold?.has(path) ? "true" : undefined}>
       {isArrayItem ? k : <Hi text={k} q={q} />}:{" "}
     </span>
   );
@@ -91,7 +102,7 @@ function Node({ k, v, depth, q, open0, all, isArrayItem = false }: { k: string |
       {isOpen && (
         <div className="ml-1.5 border-l border-line pl-1">
           {entries.map(([kk, x]) => (
-            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} all={all} isArrayItem={Array.isArray(v)} />
+            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} all={all} isArrayItem={Array.isArray(v)} path={childPath(path, kk, Array.isArray(v))} bold={bold} />
           ))}
           <span className="pl-1 text-muted">{brace[1]}</span>
         </div>
@@ -100,7 +111,9 @@ function Node({ k, v, depth, q, open0, all, isArrayItem = false }: { k: string |
   );
 }
 
-export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60vh]" }: {
+export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60vh]", bold }: {
+  /** Ağaç görünümünde anahtarı kalın yazılacak JSON path'leri (a.b[0].c biçiminde). */
+  bold?: Set<string>;
   value: unknown;
   title?: string;
   open?: number;
@@ -161,7 +174,7 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
             <Hi text={raw} q={ql} />
           </pre>
         ) : (
-          <Node key={`${fold.gen}|${ql}`} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} />
+          <Node key={`${fold.gen}|${ql}`} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} bold={bold} />
         )}
       </div>
     </div>

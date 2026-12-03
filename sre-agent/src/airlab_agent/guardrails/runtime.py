@@ -290,6 +290,8 @@ def node_end(name: str) -> None:
 # LangGraph node'unu, öncesinde ve sonrasında guardrail kontrolü yapan sarmalayıcıyla sarar.
 def guard_node(name: str, fn: Callable) -> Callable:
     """LangGraph node sarmalayıcı (sync / async). Guardrail hatası node hatası olarak yükselir."""
+    from ..agent_trace import track_reads
+    fn = track_reads(fn)                    # Agent Trace: node'un okuduğu state alanları
     if inspect.iscoroutinefunction(fn):
         # Async node'u guardrail kontrolleri arasında çalıştırır.
         @functools.wraps(fn)
