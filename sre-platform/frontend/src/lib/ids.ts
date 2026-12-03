@@ -34,7 +34,7 @@ export function idKind(id: string | null | undefined): IdKind {
   const v = (id ?? "").trim();
   if (!v) return "unknown";
   if (/^DNS-[0-9a-f]{4,8}$/i.test(v) || /^conv-/i.test(v)) return "conversation";
-  if (/^(MNL|PRD|SGK)-[0-9a-f]{4,8}$/i.test(v)) return "investigation";
+  if (/^(MNL|PRD|SGK)-[0-9a-f]{4,8}$/i.test(v) || new RegExp(`^inv:${UUID}$`, "i").test(v)) return "investigation";
   if (new RegExp(`^chat-${UUID}`, "i").test(v)) return "chat_turn";
   if (/^eval-/i.test(v)) return "evaluation";
   if (/^ev-/i.test(v)) return "evidence";

@@ -48,6 +48,7 @@ describe("kimlik türü biçimden okunur", () => {
     expect(idKind("DNS-3C3C34C8")).toBe("conversation");
     expect(idKind("conv-20261203-ab12cd34ef56")).toBe("conversation");
     expect(idKind("MNL-1A2B3C4D")).toBe("investigation");
+    expect(idKind("inv:665e04e6-b1d9-4f3c-9ef8-586cbe204b60")).toBe("investigation");
     expect(idKind("bir-sey")).toBe("unknown");
     expect(idKind(null)).toBe("unknown");
   });

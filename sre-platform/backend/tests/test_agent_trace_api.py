@@ -207,7 +207,10 @@ def test_chat_turn_trace_child_fallback_and_owner_only(api_settings, tmp_path):
         lk = {k: (await c.get("/api/id-lookup", headers=owner, params={"q": k})).json()
               for k in (f"chat-{mid}", child["run_id"], dns, str(tid), "rep-yok-boyle-bir-sey")}
         lk_other = (await c.get("/api/id-lookup", headers=other, params={"q": f"chat-{mid}"})).json()
-        lk_other_rep = (await c.get("/api/id-lookup", headers=other, params={"q": child["run_id"]})).json()
+        inv_uuid = child["investigation_id"]
+        lk_inv = {k: (await c.get("/api/id-lookup", headers=owner, params={"q": k})).json()
+                  for k in (f"inv:{inv_uuid}", inv_uuid, str(cid), "inv:bozuk")}
+        lk_other_rep =(await c.get("/api/id-lookup", headers=other, params={"q": child["run_id"]})).json()
         lk_other_dns = (await c.get("/api/id-lookup", headers=other, params={"q": dns})).json()
         lk_anon = await c.get("/api/id-lookup", params={"q": dns})
         l_dns = (await c.get("/api/agent-traces", headers=owner, params={"q": dns})).json()
@@ -234,6 +237,12 @@ def test_chat_turn_trace_child_fallback_and_owner_only(api_settings, tmp_path):
         assert [x["display_id"] for x in lk[k]["conversations"]] == [r["dns"]]
         assert [x["id"] for x in lk[k]["investigations"]] == [r["child"]["investigation_id"]]
     assert [x["run_id"] for x in lk[rep_id]["runs"] if x["matched"]] == [rep_id]
+    # inv:<uuid> (Agent Memory ve RCA'da görünen biçim) ve çıplak UUID de aynı işi bulur
+    li = r["lk_inv"]
+    for k in (f"inv:{r['inv_uuid']}", r["inv_uuid"]):
+        assert li[k]["kind"] == "investigation" and li[k]["run_ids"] == sorted([chat_id, rep_id]), k
+    assert li[str(r["cid"])]["kind"] == "conversation" and li[str(r["cid"])]["run_ids"] == sorted([chat_id, rep_id])
+    assert li["inv:bozuk"]["kind"] == "unknown"
     unknown = lk["rep-yok-boyle-bir-sey"]
     assert unknown["kind"] == "unknown" and unknown["runs"] == [] and unknown["conversations"] == []
     # görünürlük: başkası sohbet turunun kimliğiyle hiçbir şey bulamaz (bağlı analize de ulaşamaz); analizi kendi

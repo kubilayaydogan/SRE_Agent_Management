@@ -7,6 +7,7 @@ bağlar. Kaynak `agent_trace_runs` tablosudur (parent_run_id, conversation_id, i
 """
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from sqlalchemy import String, cast, or_, select, true
@@ -49,6 +50,15 @@ def investigation_display_id(inv: Investigation) -> str:
     return f"DNS-{_short(inv.conversation_id)}" if inv.conversation_id else str(inv.id)
 
 
+# `inv:<uuid>` ya da çıplak UUID ise UUID'yi döner; değilse None.
+def _uuid_of(key: str) -> uuid.UUID | None:
+    v = key[4:] if key.lower().startswith("inv:") else key
+    try:
+        return uuid.UUID(v.strip())
+    except (ValueError, AttributeError):
+        return None
+
+
 # Yazılan kimliğin doğrudan işaret ettiği kayıtları bulur: (tür, danışma, incelemeler, çalıştırmalar).
 async def _seeds(s: AsyncSession, key: str, viewer: Viewer | None
                  ) -> tuple[str, Conversation | None, list[Investigation], list[T]]:
@@ -62,7 +72,12 @@ async def _seeds(s: AsyncSession, key: str, viewer: Viewer | None
         exact = next((r for r in runs if r.run_id == key), runs[0])
         return exact.kind, None, [], runs
     inv = (await s.execute(select(Investigation).where(Investigation.run_id == key))).scalar_one_or_none()
-    own = None if inv else inceleme_prefix(key)
+    full = _uuid_of(key)                                 # inv:<uuid> (Agent Memory, RCA) ya da çıplak UUID
+    if inv is None and full is not None:
+        inv = (await s.execute(select(Investigation).where(Investigation.id == full))).scalar_one_or_none()
+        if inv is None and not key.lower().startswith("inv:"):
+            conv = (await s.execute(select(Conversation).where(Conversation.id == full))).scalar_one_or_none()
+    own = None if inv or conv else inceleme_prefix(key)
     if own:
         inv = (await s.execute(select(Investigation).where(
             Investigation.trigger == Trigger(own[0]), cast(Investigation.id, String).like(own[1] + "%"))
@@ -70,7 +85,8 @@ async def _seeds(s: AsyncSession, key: str, viewer: Viewer | None
     if inv:
         runs = list((await s.execute(select(T).where(T.investigation_id == inv.id, vis).limit(MAX_RUNS))).scalars())
         return "investigation", None, [inv], runs
-    conv = (await s.execute(select(Conversation).where(Conversation.thread_id == key))).scalar_one_or_none()
+    if conv is None:
+        conv = (await s.execute(select(Conversation).where(Conversation.thread_id == key))).scalar_one_or_none()
     pre = None if conv else danisma_prefix(key)
     if pre:
         conv = (await s.execute(select(Conversation).where(cast(Conversation.id, String).like(pre + "%"))
