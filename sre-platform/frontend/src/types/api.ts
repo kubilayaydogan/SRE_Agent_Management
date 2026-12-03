@@ -732,7 +732,7 @@ export type TraceCapture = "complete" | "truncated" | "partial" | "failed" | "no
 export type TraceEventType =
   | "run_start" | "run_end" | "node_start" | "node_end" | "state_out" | "transition" | "routing" | "stream"
   | "llm_request" | "llm_provider_request" | "llm_response" | "parser_input" | "parser_output" | "validation_error"
-  | "fallback" | "fn_call" | "explain_report";
+  | "fallback" | "fn_call" | "explain_report" | "risk_calc";
 
 export interface TraceRunRow {
   trace_id: string | null;
@@ -881,6 +881,8 @@ export interface NodeExec {
   status: string;
   duration_ms: number | null;
   before: Snapshot;
+  /** Analyze node'u: risk score'un girdileri ve o koşudaki ayarlar. Kayıt yoksa null. */
+  risk_calc?: RiskCalcRecord | null;
   /** Guardrail'in bu node'da yaptıkları. Okunamadıysa null. */
   guardrails?: NodeGuardrails | null;
   /** Explain node'unun hazırladığı taslak rapor ve modele gönderilen payload. Kayıt yoksa null. */
@@ -933,4 +935,21 @@ export interface NodeGuardrails {
   changed: number;
   stopped: number;
   other: number;
+}
+
+/** Risk score hesabının girdileri (uygulama başına ölçülen değerler) ve koşuda geçerli ağırlık / eşik ayarları. */
+export interface RiskCalcRecord {
+  apps: Record<string, {
+    latency_ratio: number | null; latency_source: string | null; latency_delta_ms: number | null; requests: number | null;
+    error_rate: number | null; pool_ratio: number | null; db_conn_ratio: number | null; pool_timeouts: number | null;
+    pool_pending_max: number | null; lock_waiters_avg: number | null; app_host_cpu: number | null;
+  }> | null;
+  config: {
+    weights: Record<string, number>;
+    bands: { low: number; medium: number; high: number };
+    thresholds: Record<string, [number, number]>;
+    min_score_coverage: number;
+    latency_min_delta_ms: number;
+  } | null;
+  event_id: string;
 }

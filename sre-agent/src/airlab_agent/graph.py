@@ -24,7 +24,7 @@ from .features import assess_quality, extract, window_list
 from .llm import RUN_BUDGET, LlmBudgetExceeded, LlmUnavailable
 from .mcp_gateway import OUTCOME, McpUnavailable, QueryResult
 from .redact import strip_fields
-from .scoring import score_all
+from .scoring import calc_inputs, score_all
 from .guardrails.model import GuardrailBlocked
 from .guardrails.runtime import final_output as guard_final_output
 from .guardrails.runtime import guard_node
@@ -232,6 +232,10 @@ def make_nodes(settings, gateway_factory, llm=None, persist_files: bool = True,
                     quality[k]["true_zero"] = True
                     quality[k]["detail"] = "gerçek sıfır (collector o pencerede başarılı ölçüm yazdı)"
         scores = score_all(F["window"], F["baseline"], cfg)
+        try:                                    # Agent Trace: risk score'un girdileri ve kullanılan ayarlar
+            mark("risk_calc", calc_inputs(F["window"], F["baseline"], cfg))
+        except Exception:  # noqa: BLE001 — açıklama kaydı; analiz sonucunu etkilemez
+            pass
         ev_ids = {k: r.get("evidence_id") for k, r in results.items() if r["status"] == "OK"}
         attr = detect(F["window"], F["baseline"], cfg, ev_ids)
         # Yanıt vermeyen query (hata, timeout, yetki, bütçe) eksik veridir: rapor "partial" olur. EMPTY / STALE

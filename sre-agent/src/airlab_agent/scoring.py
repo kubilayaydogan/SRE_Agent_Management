@@ -105,6 +105,30 @@ def band(score: float | None, cfg: dict) -> str | None:
     return "kritik"
 
 
+# Risk hesabının girdilerini (ölçülen ham değerler) ve kullanılan ayarları döner; hesaplamaz, yalnız açıklar.
+def calc_inputs(cur_fw: dict, base_fw: dict, cfg: dict) -> dict[str, Any]:
+    """Agent Trace'te "risk score nasıl hesaplandı" görünümü için: her uygulamanın ölçülen değerleri ve o koşuda
+    geçerli ağırlık / eşik ayarları. `score_all` ile aynı kaynaklardan okunur."""
+    s, host = cfg["score"], (cur_fw["hosts"].get(cfg["hosts"]["app"]) or {})
+    apps = {}
+    for app in cfg["apps"]:
+        cur, base = cur_fw["apps"].get(app, {}), base_fw["apps"].get(app, {})
+        ratio, src, delta = latency_ratio(cur, base, cfg)
+        apps[app] = {"latency_ratio": ratio, "latency_source": src, "latency_delta_ms": delta,
+                     "requests": cur.get("req"), "error_rate": cur.get("err_rate") if cur.get("req") else None,
+                     "pool_ratio": cur.get("pool_ratio_avg", cur.get("pool_ratio")),
+                     "db_conn_ratio": cur_fw["db"].get("conn_ratio"), "pool_timeouts": cur.get("pool_timeouts"),
+                     "pool_pending_max": cur.get("pool_pending_max"), "lock_waiters_avg": cur.get("lock_waiters_avg"),
+                     "app_host_cpu": host.get("cpu")}
+    return {"apps": apps,
+            "config": {"weights": dict(s["weights"]), "bands": dict(s["bands"]),
+                       "thresholds": {"latency": list(s["latency_ratio"]), "errors": list(s["error_rate"]),
+                                      "saturation": list(s["pool_ratio"]), "lock": list(s["lock_waiters"]),
+                                      "resource": list(s["cpu_pct"])},
+                       "min_score_coverage": cfg["quality"]["min_score_coverage"],
+                       "latency_min_delta_ms": cfg["impact"]["latency_min_delta_ms"]}}
+
+
 # Tüm uygulamaların risk score'unu ve genel score'u hesaplar.
 @traced()
 def score_all(cur_fw: dict, base_fw: dict, cfg: dict) -> dict[str, Any]:

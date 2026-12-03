@@ -58,6 +58,14 @@ def test_analysis_graph_nodes_state_transitions_llm(tmp_path):
     assert "results" in c_end["payload"]["node_update"] and "plan" not in c_end["payload"]["node_update"]
     assert "attribution" not in after_collect and "attribution" in states[a_end["step"]]["payload"]["values"]
     assert states[c_end["step"]]["payload"]["node_exec_ids"] == [c_end["node_exec_id"]]
+    # analyze: risk score'un girdileri ve kullanılan ayarlar ayrı bir olay olarak yazılır
+    rc = by(evs, "risk_calc")
+    assert len(rc) == 1 and rc[0]["node"] == "analyze" and rc[0]["node_exec_id"] == ends["analyze"]["node_exec_id"]
+    rcp = rc[0]["payload"]
+    assert set(rcp["config"]["weights"]) == {"latency", "errors", "saturation", "lock", "resource"}
+    assert abs(sum(rcp["config"]["weights"].values()) - 1.0) < 1e-9 and rcp["config"]["thresholds"]["latency"] == [1.2, 3.0]
+    assert rcp["apps"] and all({"latency_ratio", "error_rate", "pool_ratio", "lock_waiters_avg", "app_host_cpu"} <= set(v)
+                               for v in rcp["apps"].values())
     # explain: hazırlanan taslak rapor ve modele gönderilen payload ayrı bir olay olarak yazılır
     er = by(evs, "explain_report")
     assert len(er) == 1 and er[0]["node"] == "explain" and er[0]["node_exec_id"] == ends["explain"]["node_exec_id"]

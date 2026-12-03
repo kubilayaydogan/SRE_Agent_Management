@@ -106,6 +106,10 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     xr = nodes["explain"]["explain_report"]
     assert xr["report"]["risk"] and xr["llm_payload"]["risk"] == xr["report"]["risk"] and "evidence" not in xr["llm_payload"]
     assert col["explain_report"] is None
+    # analyze: risk score'un girdileri ve ayarları; node'un yazdığı skorlarla aynı uygulamaları kapsar
+    rk = ana["risk_calc"]
+    assert set(rk["apps"]) == set(ana["update"]["value"]["scores"]["apps"]) and rk["config"]["weights"]["latency"] > 0
+    assert col["risk_calc"] is None
     # guardrail'in node'daki işleri: her node'da başlangıç kontrolü; node içi kontroller de node adını taşır
     for name, nd in nodes.items():
         g = nd["guardrails"]

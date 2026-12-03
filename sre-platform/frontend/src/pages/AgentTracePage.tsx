@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { JsonView, pathPrefixes } from "@/components/JsonView";
 import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
 import { NodeGuardrails } from "@/features/agenttrace/NodeGuardrails";
+import { RiskCalc } from "@/features/agenttrace/RiskCalc";
 import { StateTransfer } from "@/features/agenttrace/StateTransfer";
 import { describeStateKey, stateValueHint } from "@/features/agenttrace/stateGlossary";
 import { orderState } from "@/features/agenttrace/stateOrder";
@@ -42,10 +43,11 @@ export const EVENT_TR: Record<TraceEventType, string> = {
   fallback: "Fallback",
   fn_call: "Fonksiyon çağrısı",
   explain_report: "Rapor taslağı ve LLM payload",
+  risk_calc: "Risk score girdileri",
 };
 type Cat = "all" | "node" | "fn" | "llm" | "pydantic" | "errors";
 const CATS: Record<Exclude<Cat, "all" | "errors">, TraceEventType[]> = {
-  node: ["node_start", "node_end", "state_out", "transition", "routing", "run_start", "run_end", "fallback", "explain_report"],
+  node: ["node_start", "node_end", "state_out", "transition", "routing", "run_start", "run_end", "fallback", "explain_report", "risk_calc"],
   fn: ["fn_call"],
   llm: ["llm_request", "llm_provider_request", "llm_response"],
   pydantic: ["parser_input", "parser_output", "validation_error"],
@@ -1376,12 +1378,17 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
   const inner = (events as FlowEvent[]).filter((e) => e.parentExec === exec && e.event_type === "node_start");
   const planEv = n.node === "investigate" ? inner.find((e) => e.node === "plan") : undefined;
   const finEv = inner.filter((e) => e.node === "finalize").pop();
+  const upd = n.update.value as { scores?: { apps?: unknown } } | null | undefined;
+  const scoresOut = upd && typeof upd === "object" && upd.scores?.apps ? upd.scores : null;
   const tabs = [
     { value: "ba", label: "Before / After" },
     { value: "update", label: "Node Update" },
     { value: "diff", label: `Diff${n.diff.available ? ` (${n.diff.changes.length})` : ""}` },
     // yalnız explain node'unda: hazırlanan rapor ve modele gönderilen payload
-    ...(n.explain_report || n.node === "explain" ? [{ value: "report", label: "Rapor ve payload" }] : []),
+    // analyze node'u: risk score'un nasıl hesaplandığı
+    ...(scoresOut ? [{ value: "risk", label: "Risk score" }] : []),
+    // model çağrılmadıysa payload gösterilmez; sekme yalnız raporu taşır
+    ...(n.explain_report || n.node === "explain" ? [{ value: "report", label: n.explain_report?.sent_to_llm === false ? "Rapor" : "Rapor ve payload" }] : []),
     // guardrail'in bu node'da yaptıkları; alanı dönmeyen eski backend'de sekme çıkmaz
     ...(planEv ? [{ value: "transfer", label: "State aktarımı" }] : []),
     ...(n.guardrails !== undefined ? [{ value: "guardrails", label: `Guardrails${n.guardrails ? ` (${n.guardrails.checks})` : ""}` }] : []),
@@ -1501,6 +1508,11 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
           )}
           <SnapshotView title="Node Update (node'un döndürdüğü değer)" s={n.update} order={{ node: n.node, lead: true }} />
         </TabPanel>
+        {scoresOut && (
+          <TabPanel value="risk">
+            <RiskCalc scores={scoresOut} calc={n.risk_calc} />
+          </TabPanel>
+        )}
         {planEv && (
           <TabPanel value="transfer">
             <StateTransfer inv={n} childKey={planEv.runKey} planExec={planEv.node_exec_id!} finalizeExec={finEv?.node_exec_id} live={live} />
@@ -1513,16 +1525,20 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
           {n.explain_report ? (
             <>
               <div className="mb-2 text-xs text-muted">
-                Node önce state'teki bulgulardan taslak raporu kurar, sonra bu rapordan seçtiği alanları modele gönderir.{" "}
                 {n.explain_report.sent_to_llm === false ? (
-                  <span className="text-st-warning-ink">Bu çalıştırmada model çağrılmadı; payload hazırlandı ama gönderilmedi.</span>
+                  <>
+                    Node state'teki bulgulardan taslak raporu kurdu.{" "}
+                    <span className="text-st-warning-ink">Bu çalıştırmada model çağrılmadı; açıklamayı kurallar yazdı, modele veri gönderilmedi.</span>
+                  </>
                 ) : (
-                  "Model skoru ve Root Cause hipotezini değiştiremez; yalnız bu veriyi anlatır."
+                  "Node önce state'teki bulgulardan taslak raporu kurar, sonra bu rapordan seçtiği alanları modele gönderir. Model skoru ve Root Cause hipotezini değiştiremez; yalnız bu veriyi anlatır."
                 )}
               </div>
-              <div className="grid gap-3 xl:grid-cols-2">
+              <div className={cn("grid gap-3", n.explain_report.sent_to_llm !== false && "xl:grid-cols-2")}>
                 <JsonView title="Hazırlanan rapor (taslak)" value={n.explain_report.report} open={1} describe={describeStateKey} valueHint={stateValueHint} />
-                <JsonView title="LLM payload (modele gönderilen veri)" value={n.explain_report.llm_payload} open={1} describe={describeStateKey} valueHint={stateValueHint} />
+                {n.explain_report.sent_to_llm !== false && (
+                  <JsonView title="LLM payload (modele gönderilen veri)" value={n.explain_report.llm_payload} open={1} describe={describeStateKey} valueHint={stateValueHint} />
+                )}
               </div>
             </>
           ) : (

@@ -444,6 +444,9 @@ async def node_exec(key: str, exec_id: str, u: User = Depends(perm(P.OBSERVABILI
                    "event_id": str(start.id)},
         # Guardrail'in bu node'da yaptıkları (başlamadan önce / çalışırken / bittikten sonra)
         "guardrails": await _node_guardrails(s, run.run_id, start.node),
+        # Analyze node'u: risk score'un girdileri (ölçülen değerler) ve o koşudaki ağırlık / eşik ayarları
+        "risk_calc": next(({"apps": (e.payload or {}).get("apps"), "config": (e.payload or {}).get("config"),
+                            "event_id": str(e.id)} for e in own if e.event_type == "risk_calc"), None),
         # Explain node'unun hazırladığı taslak rapor ve modele gönderilen payload; kayıt yoksa None
         "explain_report": next(({"report": (e.payload or {}).get("report"),
                                  "llm_payload": (e.payload or {}).get("llm_payload"),

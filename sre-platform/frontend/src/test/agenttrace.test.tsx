@@ -612,3 +612,69 @@ describe("AgentTracePage", () => {
     expect(within(tr).getByText("draft")).toBeInTheDocument();
   });
 });
+
+describe("Agent Trace: explain raporu, model çağrılmadıysa", () => {
+  it("LLM payload gösterilmez; sekme yalnız raporu taşır", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    mockFetch([
+      ["/api/auth/me", USER],
+      ["/api/agent-traces/man-1/node-execs/t-ana", { ...ana, explain_report: { ...ana.explain_report!, sent_to_llm: false } }],
+      ["/api/agent-traces/man-1", detail],
+    ]);
+    wrap("/agent-trace/man-1");
+    await userEvent.click(await screen.findByRole("button", { name: /^Adım \d+: analyze/ }));
+    expect(screen.queryByRole("tab", { name: "Rapor ve payload" })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("tab", { name: "Rapor" }));
+    expect(await screen.findByText("Hazırlanan rapor (taslak)")).toBeInTheDocument();
+    expect(screen.queryByText("LLM payload (modele gönderilen veri)")).not.toBeInTheDocument();
+    expect(screen.getByText(/model çağrılmadı/)).toBeInTheDocument();
+  });
+});
+
+describe("Agent Trace: analyze node'unda risk score hesabı", () => {
+  const scores = {
+    apps: {
+      "checkin-service": { score: 42.8, band: "orta", coverage: 1, missing: [], components: { latency: 0.5, errors: 0.333, saturation: 0.6, lock: 0.5, resource: 0, _latency_ratio: 2.1 } },
+      "baggage-service": { score: null, band: null, coverage: 0.45, missing: ["latency", "errors"], components: { latency: null, errors: null, saturation: 0, lock: 0, resource: 0 } },
+    },
+    overall: { score: 42.8, band: "orta", coverage: 0.72, scored_apps: 1, total_apps: 2 },
+  };
+  const risk_calc = {
+    event_id: "rc1",
+    apps: {
+      "checkin-service": { latency_ratio: 2.1, latency_source: "span_p95", latency_delta_ms: 180, requests: 1200, error_rate: 0.02, pool_ratio: 0.9, db_conn_ratio: 0.4, pool_timeouts: 0, pool_pending_max: 0, lock_waiters_avg: 1.5, app_host_cpu: 60 },
+      "baggage-service": { latency_ratio: null, latency_source: null, latency_delta_ms: null, requests: 0, error_rate: null, pool_ratio: 0.2, db_conn_ratio: 0.4, pool_timeouts: 0, pool_pending_max: 0, lock_waiters_avg: 0, app_host_cpu: 60 },
+    },
+    config: { weights: { latency: 0.3, errors: 0.25, saturation: 0.2, lock: 0.15, resource: 0.1 }, bands: { low: 25, medium: 50, high: 75 }, thresholds: { latency: [1.2, 3], errors: [0.005, 0.05], saturation: [0.75, 1], lock: [0, 3], resource: [70, 95] }, min_score_coverage: 0.6, latency_min_delta_ms: 20 },
+  };
+
+  it("genel skor, belirleyen uygulama ve adım adım hesap; skor üretilemeyen uygulamada nedeni", async () => {
+    tokenStore.set("tok", new Date(Date.now() + 3_600_000).toISOString());
+    mockFetch([
+      ["/api/auth/me", USER],
+      ["/api/agent-traces/man-1/node-execs/t-ana", { ...ana, update: { ...ana.update, value: { scores } }, risk_calc }],
+      ["/api/agent-traces/man-1/node-execs/t-col", col],
+      ["/api/agent-traces/man-1", detail],
+    ]);
+    wrap("/agent-trace/man-1");
+    await userEvent.click(await screen.findByRole("button", { name: /^Adım \d+: analyze/ }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Risk score" }));
+    expect(await screen.findByText(/Genel skor uygulama skorlarının en yükseğidir/)).toBeInTheDocument();
+    const t = within(screen.getByRole("table", { name: "checkin-service risk hesabı" }));
+    const lat = t.getByText("Latency").closest("tr")!;
+    expect(lat).toHaveTextContent("×2,1 baseline (fark 180 ms) · span_p95");
+    expect(lat).toHaveTextContent("×1,2 → ×3");
+    expect(lat).toHaveTextContent("0,5");
+    expect(within(lat).getAllByRole("cell")[6]).toHaveTextContent("15");
+    expect(t.getByText("Saturation").closest("tr")).toHaveTextContent("pool %90, DB connection %40 (büyük olan alınır)");
+    expect(screen.getByText(/100 × 0,428 ÷ 1 =/)).toHaveTextContent("42,8");
+    // skor üretilemeyen uygulama: ağırlığın %45'i ölçüldü, en az %60 gerekir
+    await userEvent.click(screen.getByRole("tab", { name: /baggage/ }));
+    expect(await screen.findByText("Skor üretilmedi.")).toBeInTheDocument();
+    expect(screen.getByText(/en az %60 gerekir/)).toHaveTextContent("0,45 / 1 = %45");
+    // risk score üretmeyen node'da sekme yok
+    await userEvent.click(screen.getByRole("button", { name: /^Adım \d+: collect/ }));
+    await screen.findByText("Before · State In");
+    expect(screen.queryByRole("tab", { name: "Risk score" })).not.toBeInTheDocument();
+  });
+});
