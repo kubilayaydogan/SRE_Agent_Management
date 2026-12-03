@@ -257,3 +257,32 @@ describe("AgentMiddlewarePage", () => {
     expect(await screen.findByText(/Payload yakalanmadı/)).toBeInTheDocument();
   });
 });
+
+describe("Execution Explorer filtreleri", () => {
+  it("listeden seçilen filtre seçili kalır, isteğe eklenir ve sayfa başa döner; ikinci filtre ilkini silmez", async () => {
+    login();
+    const f = mockFetch([
+      ["/api/auth/me", SRE],
+      ["/api/middleware/overview", OVERVIEW],
+      ["/api/middleware/hooks", HOOKS],
+      ["/api/middleware/catalog", { range: "24h", items: [ITEM] }],
+      ["/api/middleware/executions", { total: 120, items: [EXEC], limit: 50, offset: 0 }],
+    ]);
+    wrap(<AgentMiddlewarePage />, "/?tab=executions&page=2");
+    const asked = () => f.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/middleware/executions?"));
+    const decision = await screen.findByLabelText("Decision");
+    await waitFor(() => expect(asked().some((u) => u.includes("offset=50"))).toBe(true));       // 2. sayfa
+    await userEvent.selectOptions(decision, "block");
+    expect(decision).toHaveValue("block");
+    await waitFor(() => expect(asked().some((u) => u.includes("decision=block") && u.includes("offset=0"))).toBe(true));
+    const result = screen.getByLabelText("Result");
+    await userEvent.selectOptions(result, "error");
+    expect(result).toHaveValue("error");
+    expect(decision).toHaveValue("block");
+    await waitFor(() => expect(asked().some((u) => u.includes("decision=block") && u.includes("result=error"))).toBe(true));
+    // "Tüm kararlar" seçilince filtre kalkar, diğeri kalır
+    await userEvent.selectOptions(decision, "");
+    expect(decision).toHaveValue("");
+    expect(result).toHaveValue("error");
+  });
+});

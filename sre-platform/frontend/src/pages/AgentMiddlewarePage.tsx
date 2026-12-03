@@ -118,16 +118,21 @@ export default function AgentMiddlewarePage() {
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "overview";
   const range = (sp.get("range") as MwRange) || "24h";
-  const set = (k: string, v: string | null) =>
+  // Birden çok parametre TEK güncellemede yazılır: setSearchParams art arda çağrılırsa ikincisi ilkinin
+  // değişikliğini görmez ve ezer (filtre seçimi kaybolur).
+  const setMany = (kv: Record<string, string | null>) =>
     setSp(
       (p) => {
         const n = new URLSearchParams(p);
-        if (v) n.set(k, v);
-        else n.delete(k);
+        for (const [k, v] of Object.entries(kv)) {
+          if (v) n.set(k, v);
+          else n.delete(k);
+        }
         return n;
       },
       { replace: true },
     );
+  const set = (k: string, v: string | null) => setMany({ [k]: v });
   const ov = useMwOverview(range);
   // Tek adımda sekme + filtre (KPI bağlantıları): önceki sekmenin filtreleri taşınmaz
   const go = (t: string, params: Record<string, string> = {}) => setSp({ tab: t, range, ...params }, { replace: true });
@@ -152,7 +157,7 @@ export default function AgentMiddlewarePage() {
           <CatalogTab range={range} open={sp.get("mw")} onOpen={(n) => set("mw", n)} />
         </TabPanel>
         <TabPanel value="executions">
-          <ExecutionsTab range={range} sp={sp} set={set} />
+          <ExecutionsTab range={range} sp={sp} set={set} setMany={setMany} />
         </TabPanel>
         <TabPanel value="timeline">
           <TimelineTab range={range} run={sp.get("run")} onRun={(r) => set("run", r)} />
@@ -668,7 +673,7 @@ function ExecTable({ items, onOpen, compact }: { items: Execution[]; onOpen: (id
   );
 }
 
-function ExecutionsTab({ range, sp, set }: { range: MwRange; sp: URLSearchParams; set: (k: string, v: string | null) => void }) {
+function ExecutionsTab({ range, sp, set, setMany }: { range: MwRange; sp: URLSearchParams; set: (k: string, v: string | null) => void; setMany: (kv: Record<string, string | null>) => void }) {
   const cat = useMwCatalog(range);
   const hooks = useMwHooks();
   const page = Number(sp.get("page") || 1);
@@ -686,10 +691,8 @@ function ExecutionsTab({ range, sp, set }: { range: MwRange; sp: URLSearchParams
   };
   const { data, isLoading, error, refetch, isFetching } = useMwExecutions(f);
   const [open, setOpen] = useState<string | null>(sp.get("exec"));
-  const upd = (k: string, v: string) => {
-    set(k, v || null);
-    set("page", null);
-  };
+  // filtre değişince ilk sayfaya dönülür; ikisi tek güncellemede yazılır
+  const upd = (k: string, v: string) => setMany({ [k]: v || null, page: null });
   if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / 50));
   return (
