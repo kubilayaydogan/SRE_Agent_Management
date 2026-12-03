@@ -200,7 +200,8 @@ export function NodeSettings({ node: n, def, cat, issues, resolved, readOnly, on
   onAddAfter?: (type: string, branch: "true" | "false" | null) => void;
 }) {
   const c = n.config ?? {};
-  const outs = def.workflow.edges.filter((e) => e.source === n.id);
+  const outs = def.workflow.edges.filter((e) => e.source === n.id && !e.slot);
+  const subOf = def.workflow.edges.find((e) => e.slot && e.target === n.id);
   const hasNext = { out: outs.some((e) => !e.branch), true: outs.some((e) => e.branch === "true"), false: outs.some((e) => e.branch === "false") };
   const set = (k: string, v: unknown) => {
     const next = { ...c };
@@ -228,6 +229,12 @@ export function NodeSettings({ node: n, def, cat, issues, resolved, readOnly, on
   );
   return (
     <div>
+      {subOf && (
+        <p role="note" aria-label="alt adım" className="mb-3 rounded-md border border-line bg-surface-2 p-2 text-xs text-ink-2">
+          Bu node <span className="font-mono">{subOf.source}</span> (Investigate) node'unun <b>{subOf.slot}</b> alt adımıdır. Ana akışta ayrı çalışmaz; Investigate bu adımı buradaki ayarlarla çalıştırır.
+          Girdi ve çıktı değişkeni alanları kullanılmaz. Taşınan ayarlar: Plan → zaman penceresi, Collect → signal seçimi, Explain → LLM kullanımı ve soru.
+        </p>
+      )}
       <div className="mb-3 flex items-center gap-2">
         <span className="text-[13px] font-semibold text-ink">{NODE_TR[n.type] ?? n.type}</span>
         <span className="font-mono text-2xs text-muted">{n.id}</span>

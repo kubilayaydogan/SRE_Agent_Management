@@ -602,6 +602,36 @@ def test_sre_graph_nodes(api_settings, tmp_path, lg_ready, monkeypatch):
         assert row["agent_name"] == "SRE adımları" and row["title"] == "son 30 dakikada kilit var mı"
         td = (await c.get(f"/api/agent-traces/{res['run_id']}", headers=h)).json()
         assert td["run"]["agent_name"] == "SRE adımları" and td["run"]["title"] == "son 30 dakikada kilit var mı"
+        # Investigate alt adım alanları: bağlı node akışta çalışmaz, ayarları Investigate'in o adımına taşınır
+        inv_nodes = [{"id": "start", "type": "start", "config": {}},
+                     {"id": "inv", "type": "sre_investigate", "config": {"output_var": "an", "use_llm": True}},
+                     {"id": "p", "type": "sre_plan", "label": "Pencere", "config": {"minutes": "45"}},
+                     {"id": "x", "type": "sre_explain", "config": {"use_llm": False}},
+                     {"id": "f", "type": "sre_finalize", "config": {}},
+                     {"id": "result", "type": "result", "config": {"template": "risk={{an.summary.risk_band}}"}}]
+        flow = [{"id": "e1", "source": "start", "target": "inv"}, {"id": "e2", "source": "inv", "target": "result"}]
+        sl = [{"id": "s1", "source": "inv", "target": "p", "slot": "plan"},
+              {"id": "s2", "source": "inv", "target": "x", "slot": "explain"},
+              {"id": "s3", "source": "inv", "target": "f", "slot": "finalize"}]
+        d2 = _defn(ids["ab-opus"], nodes=inv_nodes, edges=flow + sl, tools=tools)
+        _, issues = V.structural(d2)
+        assert not issues, issues
+        bad = [{**sl[0], "slot": "collect"}, {**sl[1], "source": "start"}, {**sl[2], "id": "s3"},
+               {"id": "s4", "source": "inv", "target": "x", "slot": "finalize"},
+               {"id": "e3", "source": "f", "target": "result"}]
+        _, issues = V.structural(_defn(ids["ab-opus"], nodes=inv_nodes, edges=flow + bad, tools=tools))
+        assert {"slot_type", "slot_source", "slot_flow"} <= {i["code"] for i in issues}
+        a2 = await _agent(c, h, "Investigate alt adım", ["scheduled"], d2, publish_h=h)
+        n_llm = len(sent)
+        res2 = await runs.scheduled_run(rt, agent_id=a2["id"], schedule_name="t", input_="kilit var mı",
+                                        created_by="admin")
+        assert res2["status"] == "completed", res2["error"]
+        by2 = {x["node_id"]: x for x in res2["nodes"]}
+        assert list(by2) == ["start", "inv", "result"]                  # alt adımlar ayrı node olarak çalışmaz
+        assert by2["inv"]["slots"] == {"plan": "p", "explain": "x", "finalize": "f"}
+        assert by2["inv"]["steps"][:3] == ["plan", "collect", "analyze"] and by2["inv"]["steps"][-1] == "finalize"
+        assert len(sent) == n_llm                                       # Explain alanı: use_llm=False taşındı
+        assert str(res2["output"]).startswith("risk=")
         assert td["run"]["nodes"]["collect"] == {"label": "sre_collect", "type": "sre_collect"}
         assert any(e["event_type"] == "node_end" and e["node"] == "analyze" for e in td["events"])
         return True

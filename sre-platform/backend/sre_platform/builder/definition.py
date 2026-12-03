@@ -29,6 +29,12 @@ PLATFORM_LLM_TYPES = ("sre_explain", "sre_route", "sre_investigate")    # platfo
 # Analyze adımının çalışabilmesi için aynı analiz değişkenine daha önce yazmış olması gereken adım
 SRE_PREREQ = {"sre_collect": "sre_plan", "sre_analyze": "sre_collect", "sre_extra_evidence": "sre_analyze",
               "sre_explain": "sre_analyze", "sre_finalize": "sre_analyze"}
+# Investigate node'unun alt adım alanları (slot): her alana aynı türden tek bir Analyze adımı node'u bağlanır.
+# Bağlı node ana akışta çalışmaz; Investigate o adımı bağlı node'un ayarlarıyla çalıştırır. Boş alan = varsayılan.
+SLOTS = ("plan", "collect", "analyze", "extra_evidence", "explain", "finalize")
+# Alt adım node'undan Investigate'e taşınan ayar alanları
+SLOT_CONFIG = {"plan": ("route_var", "minutes", "start", "end", "baseline_minutes"), "collect": ("signals",),
+               "explain": ("use_llm", "question")}
 # Başka bir değişkene adıyla (şablonsuz) başvuran ayar alanları
 VAR_FIELDS = ("input_var", "route_var", "analysis_var", "memory_var")
 OPERATORS = ("eq", "neq", "contains", "not_contains", "gt", "gte", "lt", "lte", "exists", "not_exists", "empty",
@@ -142,6 +148,8 @@ class Edge(_M):
     source: str
     target: str
     branch: Literal["true", "false"] | None = None
+    # Investigate → alt adım bağlantısı (akış bağlantısı değildir)
+    slot: Literal["plan", "collect", "analyze", "extra_evidence", "explain", "finalize"] | None = None
 
 
 class Workflow(_M):
@@ -200,7 +208,9 @@ CATALOG: list[dict[str, Any]] = [
     {"type": "sre_route", "label": "Route", "group": "chat", "status": "available",
      "description": "Soruyu yapılandırılmış niyete çevirir: intent, zaman penceresi, uygulama, mechanism."},
     {"type": "sre_investigate", "label": "Investigate", "group": "chat", "status": "available",
-     "description": "Analyze graph'ın tamamını tek adımda çalıştırır (Plan → … → Finalize)."},
+     "description": "Analyze graph'ın tamamını tek adımda çalıştırır (Plan → … → Finalize). Alt adım alanlarına "
+                    "Plan, Collect, Analyze, Extra Evidence, Explain ve Finalize node'ları bağlanabilir; bağlı adım o "
+                    "node'un ayarlarıyla çalışır.", "slots": list(SLOTS)},
     {"type": "sre_recall", "label": "Recall", "group": "chat", "status": "available",
      "description": "Route ve analiz sonucuna göre geçmiş investigation, incident, RCA ve runbook kayıtlarını getirir."},
     {"type": "sre_respond", "label": "Respond", "group": "chat", "status": "available",
@@ -244,6 +254,11 @@ TEMPLATE_VAR = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*)\
 # Metindeki şablon değişkenlerinin adlarını listeler.
 def template_vars(text: str | None) -> list[str]:
     return [m.group(1) for m in TEMPLATE_VAR.finditer(text or "")]
+
+
+# Investigate alt adım bağlantıları: {alt adım node kimliği: (investigate node kimliği, slot)}.
+def slot_map(wf: "Workflow") -> dict[str, tuple[str, str]]:
+    return {e.target: (e.source, e.slot) for e in wf.edges if e.slot}
 
 
 # Node'un çıktısını yazdığı değişkenin adını döner.

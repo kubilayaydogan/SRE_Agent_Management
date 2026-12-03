@@ -78,7 +78,14 @@ export interface WfEdge {
   source: string;
   target: string;
   branch: "true" | "false" | null;
+  /** Investigate → alt adım bağlantısı (akış bağlantısı değildir). */
+  slot?: SlotName | null;
 }
+
+/** Investigate node'unun alt adım alanları; her alana aynı türden (sre_<alan>) tek node bağlanır. */
+export const SLOTS = ["plan", "collect", "analyze", "extra_evidence", "explain", "finalize"] as const;
+export type SlotName = (typeof SLOTS)[number];
+export const SLOT_LABEL: Record<SlotName, string> = { plan: "Plan", collect: "Collect", analyze: "Analyze", extra_evidence: "Extra", explain: "Explain", finalize: "Finalize" };
 
 export interface Definition {
   format: 1;

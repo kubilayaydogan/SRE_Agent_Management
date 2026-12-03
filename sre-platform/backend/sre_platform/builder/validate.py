@@ -116,7 +116,37 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
     outgoing: dict[str, list[D.Edge]] = {i: [] for i in by_id}
     incoming: dict[str, list[D.Edge]] = {i: [] for i in by_id}
     seen = set()
+    # Investigate alt adım bağlantıları akış bağlantısı değildir: ayrı doğrulanır, akış hesabına girmez
+    attached: dict[str, tuple[str, str]] = {}
+    used_slots: set[tuple[str, str]] = set()
+    for e in [x for x in edges if x.slot]:
+        src, tgt = by_id.get(e.source), by_id.get(e.target)
+        if src is None or tgt is None:
+            out.append(issue("edge_dangling", "alt adım bağlantısı var olmayan node'a işaret ediyor",
+                             node=e.source if src is not None else None, field_=f"edge:{e.id}"))
+        elif src.type != "sre_investigate":
+            out.append(issue("slot_source", "alt adım alanı yalnız Investigate node'unda bulunur", node=src.id,
+                             field_=f"edge:{e.id}"))
+        elif tgt.type != f"sre_{e.slot}":
+            label = next(c["label"] for c in D.CATALOG if c["type"] == f"sre_{e.slot}")
+            out.append(issue("slot_type", f"'{e.slot}' alanına yalnız {label} node'u bağlanabilir", node=src.id,
+                             field_=f"edge:{e.id}"))
+        elif (src.id, e.slot) in used_slots:
+            out.append(issue("slot_duplicate", f"'{e.slot}' alanına tek node bağlanabilir", node=src.id,
+                             field_=f"edge:{e.id}"))
+        elif tgt.id in attached:
+            out.append(issue("slot_shared", "alt adım node'u tek bir Investigate'e bağlanabilir", node=tgt.id,
+                             field_=f"edge:{e.id}"))
+        else:
+            used_slots.add((src.id, e.slot))
+            attached[tgt.id] = (src.id, e.slot)
+    edges = [x for x in edges if not x.slot]
     for e in edges:
+        if e.source in attached or e.target in attached:
+            sub = e.source if e.source in attached else e.target
+            out.append(issue("slot_flow", "Investigate'e alt adım olarak bağlı node ana akışa bağlanamaz", node=sub,
+                             field_=f"edge:{e.id}"))
+            continue
         bad = [x for x in (e.source, e.target) if x not in by_id]
         if bad:
             out.append(issue("edge_dangling", f"bağlantı var olmayan node'a işaret ediyor: {', '.join(bad)}",
@@ -145,6 +175,8 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
             if br != ["false", "true"]:
                 out.append(issue("condition_branches", "Koşul node'u bir 'true' ve bir 'false' çıkışına sahip olmalı",
                                  node=n.id))
+        elif n.id in attached:
+            pass                                # alt adım: akış çıkışı yok
         elif n.type in D.NODE_TYPES:
             if len(o) != 1:
                 out.append(issue("single_outgoing" if o else "no_outgoing",
@@ -184,7 +216,7 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
             reach.add(u)
             st.extend(e.target for e in outgoing.get(u, []))
         for n in nodes:
-            if n.id not in reach:
+            if n.id not in reach and (n.id not in attached or attached[n.id][0] not in reach):
                 out.append(issue("unreachable", "node Başlangıç'tan erişilemiyor", node=n.id))
     # node ayarları + şablon değişkenleri (yalnız atalar tarafından üretilen değişkenler kullanılabilir)
     var_names = {v.name for v in d.settings.instructions.variables}
@@ -199,6 +231,9 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
         if nid in ancestors:
             return ancestors[nid]
         res: set[str] = set()
+        if nid in attached:                     # alt adım, bağlı olduğu Investigate'in gördüğü değişkenleri görür
+            ancestors[nid] = anc(attached[nid][0], path | {nid})
+            return ancestors[nid]
         for e in incoming.get(nid, []):
             if e.source in path:
                 continue
@@ -207,7 +242,7 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
         return res
     outputs: dict[str, str] = {}
     for n in nodes:
-        ov = D.output_var(n)
+        ov = D.output_var(n) if n.id not in attached else None
         if ov:
             # Analyze adımları aynı analiz değişkenini okuyup günceller; bu tekrar beklenen durumdur
             chained = n.type in D.SRE_STATE_TYPES and n.config.get("input_var") == ov
@@ -216,7 +251,7 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
                                  node=n.id, field_="output_var", severity="warning"))
             outputs.setdefault(ov, n.id)
     for n in nodes:
-        out.extend(_node_config(n, d))
+        out.extend(_node_config(n, d, sub=n.id in attached))
         if cyc:
             continue
         avail = {"input", "now", "agent", "mode"} | var_names | {D.output_var(by_id[a]) for a in anc(n.id)
@@ -225,7 +260,7 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
         if n.type == "condition" and isinstance(n.config.get("field"), str):
             refs.append(("field", n.config["field"].strip().removeprefix("{{").removesuffix("}}").strip()))
         refs.extend(D.var_refs(n).items())
-        pre = D.SRE_PREREQ.get(n.type)
+        pre = D.SRE_PREREQ.get(n.type) if n.id not in attached else None
         iv = n.config.get("input_var")
         if pre and isinstance(iv, str) and iv and not any(
                 by_id[a].type in (pre, "sre_investigate") and D.output_var(by_id[a]) == iv for a in anc(n.id)
@@ -249,6 +284,7 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
     if modes and "scheduled" in modes and io.scheduled_output_format == "json" and io.output_schema is None:
         out.append(issue("scheduled_json_schema", "zamanlanmış çalışmada JSON çıktı için output şeması tanımlayın",
                          field_="settings.io.output_schema"))
+    nodes = [n for n in nodes if n.id not in attached]      # alt adımlar ayrı adım / çağrı saymaz
     mcp_n = sum(1 for n in nodes if n.type in D.MCP_NODE_TYPES)
     if mcp_n > d.settings.limits.max_tool_calls:
         out.append(issue("limit_tool_calls", f"{mcp_n} MCP kullanan node var; maksimum tool çağrısı "
@@ -265,7 +301,8 @@ def structural(raw: dict, *, name: str | None = None, modes: list[str] | None = 
 
 
 # Node'un türüne özgü yapılandırma alanlarını doğrular.
-def _node_config(n: D.Node, d: D.Definition) -> list[dict]:
+def _node_config(n: D.Node, d: D.Definition, sub: bool = False) -> list[dict]:
+    """`sub`: node bir Investigate'in alt adımıdır; kendi girdi / çıktı değişkeni kullanılmaz."""
     c, out = n.config, []
 
     # Zorunlu metin alanının dolu olduğunu kontrol eder.
@@ -325,11 +362,12 @@ def _node_config(n: D.Node, d: D.Definition) -> list[dict]:
     elif n.type == "result":
         need("template", "Sonuç şablonu zorunlu (ör. {{answer}})")
     elif n.type in D.SRE_TYPES:
-        ovar()
+        if not sub:
+            ovar()
         for k, v in c.items():
             if k in D.VAR_FIELDS and v not in (None, "") and not (isinstance(v, str) and D.IDENT.match(v)):
                 out.append(issue("config_invalid", "değişken adı geçersiz (küçük harf, rakam, _)", node=n.id, field_=k))
-        if n.type in D.SRE_STATE_TYPES:
+        if n.type in D.SRE_STATE_TYPES and not sub:
             need("input_var", "analiz değişkenini seçin (Plan node'unun çıktısı, ör. analysis)")
         if n.type in ("sre_plan", "sre_investigate"):
             m = c.get("minutes")

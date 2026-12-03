@@ -714,6 +714,13 @@ class Runner:
 
     # Investigate node'u: Analyze graph'ın tamamını tek adımda çalıştırır.
     async def n_sre_investigate(self, n, v):
+        # Alt adım alanları: bağlı node'un ayarları o adım için Investigate'in ayarlarının yerine geçer
+        by = {x.id: x for x in self.d.workflow.nodes}
+        slots = {e.slot: by[e.target] for e in self.d.workflow.edges if e.slot and e.source == n.id and e.target in by}
+        over = {k: sub.config[k] for name, sub in slots.items() for k in D.SLOT_CONFIG.get(name, ())
+                if sub.config.get(k) not in (None, "")}
+        if over:
+            n = n.model_copy(update={"config": {**n.config, **over}})
         fns = self._sre_fns(n, use_llm=n.config.get("use_llm", True) is not False)
         st = self._sre_initial(n, v)
         q = render(str(n.config.get("question") or "{{input}}"), v, data_blocks=False).strip()
@@ -723,7 +730,9 @@ class Runner:
         # Alt adımı çalıştırır ve ilerlemeyi yayınlar.
         async def step(name: str):
             nonlocal st
-            await self._emit("agent_thinking", {"step": n.id, "message": f"{n.label or 'Investigate'}: {name}"})
+            sub = slots.get(name)
+            await self._emit("agent_thinking", {"step": n.id, "message":
+                             f"{n.label or 'Investigate'}: {(sub.label or name) if sub is not None else name}"})
             st = await self._sre_run(n, st, name, fns)
             steps.append(name)
         for name in ("plan", "collect", "analyze"):
@@ -733,7 +742,7 @@ class Runner:
         for name in ("explain", "finalize"):
             await step(name)
         st.pop("results", None)
-        return self._sre_out(n, st, {"steps": steps})
+        return self._sre_out(n, st, {"steps": steps, "slots": {k: x.id for k, x in slots.items()}})
 
     # Route node'u: soruyu platform modeliyle (yoksa kural tabanlı) yapılandırılmış niyete çevirir.
     async def n_sre_route(self, n, v):
@@ -825,7 +834,8 @@ class Runner:
                "result": self.n_result, "sre_plan": self.n_sre_plan, "sre_investigate": self.n_sre_investigate,
                "sre_route": self.n_sre_route, "sre_recall": self.n_sre_recall, "sre_respond": self.n_sre_respond,
                **{t: self.n_sre_step for t in D.SRE_STATE_TYPES}}
-        nodes = {n.id: n for n in self.d.workflow.nodes}
+        subs = D.slot_map(self.d.workflow)          # Investigate alt adımları ayrı graph node'u değildir
+        nodes = {n.id: n for n in self.d.workflow.nodes if n.id not in subs}
         # Agent Trace: adım listesinde node'un hangi fonksiyonu çalıştırdığı gösterilir
         from airlab_agent.agent_trace import register_node_functions
         register_node_functions(f"agent-{self.spec.agent_key}", {n.id: fns[n.type] for n in nodes.values()})
@@ -834,7 +844,7 @@ class Runner:
         start = next(n for n in nodes.values() if n.type == "start")
         g.add_edge(START, start.id)
         for n in nodes.values():
-            outs = [e for e in self.d.workflow.edges if e.source == n.id]
+            outs = [e for e in self.d.workflow.edges if e.source == n.id and not e.slot]
             if n.type == "result":
                 g.add_edge(n.id, END)
             elif n.type == "condition":

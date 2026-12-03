@@ -204,6 +204,19 @@ export const SRE_OUTPUTS: Record<string, OutField[]> = {
 };
 
 // ---------------------------------------------------------------- bağlantı kuralları
+/** Investigate alt adım alanına bağlantı kurulamıyorsa nedenini döner. */
+export function slotProblem(def: Definition, source: string, target: string, slot: string): string | null {
+  const s = def.workflow.nodes.find((n) => n.id === source);
+  const t = def.workflow.nodes.find((n) => n.id === target);
+  if (!s || !t) return "Node bulunamadı.";
+  if (s.type !== "sre_investigate") return "Alt adım alanı yalnız Investigate node'unda bulunur.";
+  if (t.type !== `sre_${slot}`) return `Bu alana yalnız ${slot} adımının node'u bağlanabilir (paletteki Analyze graph grubundan).`;
+  if (def.workflow.edges.some((e) => !e.slot && (e.source === target || e.target === target)))
+    return "Bu node ana akışa bağlı. Alt adım olarak kullanmak için önce akış bağlantılarını silin.";
+  if (def.workflow.edges.some((e) => e.slot && e.target === target && e.source !== source)) return "Bu node başka bir Investigate'in alt adımı.";
+  return null;
+}
+
 export function connectionProblem(def: Definition, source: string, target: string, branch: string | null): string | null {
   const s = def.workflow.nodes.find((n) => n.id === source);
   const t = def.workflow.nodes.find((n) => n.id === target);
@@ -212,6 +225,8 @@ export function connectionProblem(def: Definition, source: string, target: strin
   if (t.type === "start") return "Başlangıç'a giriş bağlanamaz; akış her zaman Başlangıç'tan başlar.";
   if (s.type === "result") return "Sonuç son adımdır; ondan sonra bir şey bağlanamaz.";
   if (s.type === "condition" && !branch) return "Koşul'dan çıkarken yeşil (true) ya da kırmızı (false) noktadan sürükleyin.";
+  if (def.workflow.edges.some((e) => e.slot && (e.target === source || e.target === target)))
+    return "Bu node Investigate'in alt adımıdır; ana akışa bağlanamaz. Önce alt adım bağlantısını silin.";
   if (reaches(def.workflow.edges, target, source))
     return "Bu bağlantı döngü oluşturur (akış geri dönerdi). Workflow ileri doğru akmalı; tekrar gerekiyorsa ayrı bir node ekleyin.";
   return null;
@@ -225,7 +240,7 @@ function reaches(edges: WfEdge[], from: string, to: string): boolean {
     if (x === to) return true;
     if (seen.has(x)) continue;
     seen.add(x);
-    for (const e of edges) if (e.source === x) stack.push(e.target);
+    for (const e of edges) if (e.source === x && !e.slot) stack.push(e.target);
   }
   return false;
 }
@@ -295,9 +310,11 @@ export interface Hint {
 export function structureHints(def: Definition): Record<string, Hint[]> {
   const out: Record<string, Hint[]> = {};
   const add = (id: string, h: Hint) => (out[id] ??= []).push(h);
+  const subs = new Set(def.workflow.edges.filter((e) => e.slot).map((e) => e.target));
   for (const n of def.workflow.nodes) {
-    const ins = def.workflow.edges.filter((e) => e.target === n.id);
-    const outs = def.workflow.edges.filter((e) => e.source === n.id);
+    if (subs.has(n.id)) continue; // Investigate alt adımı: akış girişi / çıkışı yoktur
+    const ins = def.workflow.edges.filter((e) => e.target === n.id && !e.slot);
+    const outs = def.workflow.edges.filter((e) => e.source === n.id && !e.slot);
     if (n.type !== "start" && !ins.length) add(n.id, { kind: "no_input", message: "Girişi bağlı değil: önceki bir adımın çıkışını (sağdaki nokta) buraya sürükleyin." });
     if (n.type === "condition") {
       const missing = ["true", "false"].filter((b) => !outs.some((e) => e.branch === b));

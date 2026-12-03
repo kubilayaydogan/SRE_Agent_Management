@@ -8,7 +8,7 @@ import AgentBuilderPage from "@/pages/AgentBuilderPage";
 import InvestigatePage from "@/pages/InvestigatePage";
 import { AuthProvider } from "@/services/auth";
 import { tokenStore } from "@/services/api";
-import { availableVars, checklist, connectionProblem, structureHints, TEMPLATES } from "@/features/agentbuilder/guide";
+import { availableVars, checklist, connectionProblem, slotProblem, structureHints, TEMPLATES } from "@/features/agentbuilder/guide";
 import { SYSTEM_AGENT_ID, type AgentDetail, type AgentSummary, type Catalog, type Definition } from "@/features/agentbuilder/api";
 
 function json(data: unknown, status = 200) {
@@ -247,6 +247,40 @@ describe("Agent Builder rehberi", () => {
     const loop = { ...DEF, workflow: { ...DEF.workflow, nodes: [...DEF.workflow.nodes, { id: "llm_2", type: "llm", label: "x", config: {}, position: { x: 0, y: 0 } }], edges: [...DEF.workflow.edges, { id: "e3", source: "llm_1", target: "llm_2", branch: null }] } };
     expect(connectionProblem(loop, "llm_2", "llm_1", null)).toMatch(/döngü/);
     expect(connectionProblem(DEF, "start", "result", null)).toBeNull();
+  });
+
+  it("Investigate alt adım alanları: yalnız aynı türden, akışa bağlı olmayan node bağlanır; alt adım akış ipucu üretmez", async () => {
+    const N = (id: string, type: string) => ({ id, type, label: "", config: {}, position: { x: 0, y: 0 } });
+    const def = {
+      ...DEF,
+      workflow: {
+        nodes: [N("start", "start"), N("inv", "sre_investigate"), N("plan", "sre_plan"), N("col", "sre_collect"), N("result", "result")],
+        edges: [
+          { id: "e1", source: "start", target: "inv", branch: null },
+          { id: "e2", source: "inv", target: "result", branch: null },
+          { id: "s1", source: "inv", target: "plan", branch: null, slot: "plan" as const },
+        ],
+      },
+    };
+    expect(slotProblem(def, "inv", "col", "collect")).toBeNull();
+    expect(slotProblem(def, "inv", "col", "plan")).toMatch(/yalnız plan adımının/);
+    expect(slotProblem(def, "start", "col", "collect")).toMatch(/yalnız Investigate/);
+    expect(slotProblem(def, "inv", "result", "finalize")).toMatch(/yalnız finalize/);
+    expect(connectionProblem(def, "plan", "result", null)).toMatch(/alt adımıdır/);
+    expect(structureHints(def)).toEqual({ col: expect.any(Array) });       // plan alt adım: ipucu yok; col henüz bağlı değil
+    login();
+    mockFetch([
+      ["/api/auth/me", user("sre")],
+      ["/api/agents/catalog", CAT],
+      ["/api/agents/a-1", { ...DETAIL, draft: def }],
+    ]);
+    wrap(<AgentBuilderPage />, "/agent-builder/a-1", "/agent-builder/:id?");
+    const inv = await screen.findByTestId("node-inv");
+    expect(within(inv).getByTestId("slot-plan")).toHaveTextContent("plan");
+    expect(within(inv).getByTestId("slot-collect")).toHaveTextContent("varsayılan");
+    expect(within(await screen.findByTestId("node-plan")).getByText(/Investigate alt adımı: Plan/)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("node-plan"));
+    expect(await screen.findByRole("note", { name: "alt adım" })).toHaveTextContent(/Ana akışta ayrı çalışmaz/);
   });
 
   it("değişkenler yalnız bağlı önceki adımlardan; eksik bağlantılar ipucu üretir", () => {

@@ -28,8 +28,10 @@ import { useCallback, useMemo, useState, type DragEvent } from "react";
 import { toast } from "sonner";
 import { useTheme } from "@/lib/theme";
 import { cn, fmtDuration } from "@/lib/utils";
-import { NODE_TR, type Definition, type Issue, type ResolvedModel, type WfEdge, type WfNode } from "./api";
-import { connectionProblem, structureHints, type Hint } from "./guide";
+import { NODE_TR, SLOTS, SLOT_LABEL, type Definition, type Issue, type ResolvedModel, type SlotName, type WfEdge, type WfNode } from "./api";
+import { connectionProblem, slotProblem, structureHints, type Hint } from "./guide";
+
+const SLOT_TYPES = new Set<string>(SLOTS.map((s) => `sre_${s}`));
 
 export const NODE_ICON: Record<string, typeof Play> = {
   start: Play,
@@ -58,6 +60,10 @@ export interface NodeData extends Record<string, unknown> {
   model: ResolvedModel | null;
   run?: { status: string; duration_ms?: number | null } | null;
   readOnly: boolean;
+  /** Investigate: alan → bağlı alt adım node'unun adı. */
+  slots?: Partial<Record<SlotName, string>>;
+  /** Bu node bir Investigate'in alt adımıysa hangi alan. */
+  subOf?: SlotName | null;
 }
 
 type FlowNode = Node<NodeData, "agent">;
@@ -88,7 +94,8 @@ function summary(n: WfNode): string {
 }
 
 function AgentNode({ data, selected }: NodeProps<FlowNode>) {
-  const { node: n, issues, hints, model, run } = data;
+  const { node: n, issues, hints, model, run, slots, subOf } = data;
+  const isInv = n.type === "sre_investigate";
   const Icon = NODE_ICON[n.type] ?? Sparkles;
   const errors = issues.filter((i) => i.severity === "error");
   const warns = issues.filter((i) => i.severity === "warning");
@@ -97,14 +104,19 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
     <div
       data-testid={`node-${n.id}`}
       className={cn(
-        "w-56 rounded-md border bg-surface text-left shadow-sm",
+        isInv ? "w-[26rem]" : "w-56",
+        "rounded-md border bg-surface text-left shadow-sm",
+        subOf && "border-dashed",
         selected ? "border-accent ring-2 ring-accent/30" : "border-line-strong",
         errors.length ? "border-st-critical" : warns.length ? "border-st-warning" : "",
         n.type.startsWith("sre_") && "border-l-2 border-l-accent",
       )}
       title={issues.map((i) => `${i.severity === "error" ? "Hata" : "Uyarı"}: ${i.message}`).join("\n") || undefined}
     >
-      {n.type !== "start" && <Handle type="target" position={Position.Left} title="Giriş: önceki adımın çıkışını buraya bırakın" className="!size-3 !bg-ink-2" />}
+      {n.type !== "start" && !subOf && <Handle type="target" position={Position.Left} title="Giriş: önceki adımın çıkışını buraya bırakın" className="!size-3 !bg-ink-2" />}
+      {SLOT_TYPES.has(n.type) && (
+        <Handle id="slot" type="target" position={Position.Top} title="Alt adım girişi: Investigate node'undaki aynı adlı alandan buraya bağlayın" className="!size-3 !rounded-sm !bg-accent" />
+      )}
       <div className="flex items-center gap-1.5 border-b border-line px-2 py-1.5">
         <Icon className="size-3.5 shrink-0 text-accent-text" aria-hidden />
         <span className="truncate text-xs font-semibold text-ink">{n.label || NODE_TR[n.type] || n.type}</span>
@@ -113,6 +125,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
       <div className="space-y-0.5 px-2 py-1.5">
         <div className="font-mono text-2xs text-muted">{n.id}</div>
         {summary(n) && <div className="truncate font-mono text-2xs text-ink-2">{summary(n)}</div>}
+        {subOf && <div className="text-2xs text-accent-text">Investigate alt adımı: {SLOT_LABEL[subOf]}</div>}
         {model && (
           <div className="truncate text-2xs" title={`Çözülmüş model (${model.source === "node" ? "node ayarı" : "agent varsayılanı"})`}>
             <span className="text-muted">model: </span>
@@ -146,6 +159,22 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
           </div>
         )}
       </div>
+      {isInv && (
+        <div className="grid grid-cols-6 border-t border-line" role="group" aria-label="alt adım alanları">
+          {SLOTS.map((s, i) => (
+            <div
+              key={s}
+              data-testid={`slot-${s}`}
+              className={cn("relative border-l border-line px-1 pb-2.5 pt-1 text-center first:border-l-0", slots?.[s] ? "bg-surface-2" : "")}
+              title={slots?.[s] ? `${SLOT_LABEL[s]}: ${slots[s]} node'unun ayarlarıyla çalışır` : `${SLOT_LABEL[s]}: boş (varsayılan ayarlarla çalışır). Alttaki noktadan bir ${SLOT_LABEL[s]} node'una sürükleyin.`}
+            >
+              <div className="text-2xs font-medium text-ink">{SLOT_LABEL[s]}</div>
+              <div className={cn("truncate text-[10px]", slots?.[s] ? "text-accent-text" : "text-muted")}>{slots?.[s] ?? "varsayılan"}</div>
+              <Handle id={`slot:${s}`} type="source" position={Position.Bottom} style={{ left: `${((i + 0.5) / 6) * 100}%` }} className={cn("!size-3 !rounded-sm", slots?.[s] ? "!bg-accent" : "!bg-line-strong")} />
+            </div>
+          ))}
+        </div>
+      )}
       {isCond ? (
         <>
           <Handle id="true" type="source" position={Position.Right} style={{ top: "35%" }} title="Koşul doğruysa bu yoldan devam eder" className="!size-3 !bg-st-good" />
@@ -154,7 +183,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
           <span className="pointer-events-none absolute -right-9 top-[63%] text-2xs text-st-critical-ink">false</span>
         </>
       ) : (
-        n.type !== "result" && <Handle type="source" position={Position.Right} title="Çıkış: sürükleyip bir sonraki adımın girişine bırakın" className="!size-3 !bg-ink-2" />
+        n.type !== "result" && !subOf && <Handle type="source" position={Position.Right} title="Çıkış: sürükleyip bir sonraki adımın girişine bırakın" className="!size-3 !bg-ink-2" />
       )}
     </div>
   );
@@ -178,6 +207,17 @@ export interface CanvasProps {
 }
 
 function toFlowEdge(e: WfEdge): Edge {
+  if (e.slot)
+    return {
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      sourceHandle: `slot:${e.slot}`,
+      targetHandle: "slot",
+      label: SLOT_LABEL[e.slot],
+      style: { strokeDasharray: "4 3" },
+      className: "stroke-accent",
+    };
   return {
     id: e.id,
     source: e.source,
@@ -200,6 +240,20 @@ function Inner(p: CanvasProps) {
 
   const hints = useMemo(() => structureHints({ workflow: { nodes: p.nodes, edges: p.edges } } as Definition), [p.nodes, p.edges]);
   const [help, setHelp] = useState(() => localStorage.getItem("ab.canvasHelp") !== "0");
+  const slotInfo = useMemo(() => {
+    const label = (id: string) => {
+      const n = p.nodes.find((x) => x.id === id);
+      return n ? n.label || n.id : id;
+    };
+    const slots: Record<string, Partial<Record<SlotName, string>>> = {};
+    const subOf: Record<string, SlotName> = {};
+    for (const e of p.edges)
+      if (e.slot) {
+        (slots[e.source] ??= {})[e.slot] = label(e.target);
+        subOf[e.target] = e.slot;
+      }
+    return { slots, subOf };
+  }, [p.nodes, p.edges]);
   const flowNodes: FlowNode[] = useMemo(
     () =>
       p.nodes.map((n) => ({
@@ -208,9 +262,9 @@ function Inner(p: CanvasProps) {
         position: n.position ?? { x: 0, y: 0 },
         selected: p.selected === n.id,
         deletable: !p.readOnly && n.type !== "start",
-        data: { node: n, issues: byNode[n.id] ?? [], hints: p.readOnly ? [] : (hints[n.id] ?? []), model: p.models[n.id] ?? null, run: p.runState?.[n.id] ?? null, readOnly: p.readOnly },
+        data: { node: n, issues: byNode[n.id] ?? [], hints: p.readOnly ? [] : (hints[n.id] ?? []), model: p.models[n.id] ?? null, run: p.runState?.[n.id] ?? null, readOnly: p.readOnly, slots: slotInfo.slots[n.id], subOf: slotInfo.subOf[n.id] ?? null },
       })),
-    [p.nodes, p.selected, p.readOnly, byNode, p.models, p.runState, hints],
+    [p.nodes, p.selected, p.readOnly, byNode, p.models, p.runState, hints, slotInfo],
   );
   const flowEdges = useMemo(() => p.edges.map(toFlowEdge), [p.edges]);
 
@@ -245,21 +299,38 @@ function Inner(p: CanvasProps) {
   const onConnect = useCallback(
     (c: Connection) => {
       if (p.readOnly || !c.source || !c.target) return;
+      // Investigate alt adım alanı: akış bağlantısı değildir; alana aynı türden tek node bağlanır
+      if (c.sourceHandle?.startsWith("slot:") || c.targetHandle === "slot") {
+        const slot = c.sourceHandle?.startsWith("slot:") ? (c.sourceHandle.slice(5) as SlotName) : null;
+        const def = { workflow: { nodes: p.nodes, edges: p.edges } } as Definition;
+        const problem = !slot
+          ? "Alt adım girişine yalnız Investigate node'unun altındaki alanlardan bağlanılır."
+          : c.targetHandle !== "slot" && !SLOT_TYPES.has(p.nodes.find((n) => n.id === c.target)?.type ?? "")
+            ? "Alt adım alanına yalnız Plan, Collect, Analyze, Extra Evidence, Explain ya da Finalize node'u bağlanır."
+            : slotProblem(def, c.source, c.target, slot);
+        if (problem || !slot) {
+          toast.warning("Bu bağlantı yapılamaz", { description: problem ?? "" });
+          return;
+        }
+        const keep = p.edges.filter((e) => !(e.slot && ((e.source === c.source && e.slot === slot) || e.target === c.target)));
+        p.onChange(p.nodes, [...keep, { id: `s_${c.source}_${slot}`.slice(0, 80), source: c.source, target: c.target, branch: null, slot }]);
+        return;
+      }
       const branch = c.sourceHandle === "true" || c.sourceHandle === "false" ? c.sourceHandle : null;
       // Neden bağlanamadığını açıkla (sessizce reddetme); aynı çıkıştaki eski bağlantı yeni hedefle değişir
-      const rest0 = p.edges.filter((e) => !(e.source === c.source && (e.branch ?? null) === branch));
+      const rest0 = p.edges.filter((e) => !(e.source === c.source && !e.slot && (e.branch ?? null) === branch));
       const problem = connectionProblem({ workflow: { nodes: p.nodes, edges: rest0 } } as Definition, c.source, c.target, branch);
       if (problem) {
         toast.warning("Bu bağlantı yapılamaz", { description: problem });
         return;
       }
-      const replaced = p.edges.find((e) => e.source === c.source && (e.branch ?? null) === branch);
+      const replaced = p.edges.find((e) => e.source === c.source && !e.slot && (e.branch ?? null) === branch);
       if (replaced && replaced.target !== c.target)
         toast.info("Bağlantı değiştirildi", { description: "Bir çıkıştan tek bağlantı çıkar; önceki bağlantı yenisiyle değişti." });
       const id = `e_${c.source}_${branch ? `${branch}_` : ""}${c.target}`.slice(0, 80);
       if (p.edges.some((e) => e.id === id)) return;
       // aynı çıkıştan ikinci bağlantı: eskisi yenisiyle değişir (her node tek çıkış; koşul dal başına tek)
-      const rest = p.edges.filter((e) => !(e.source === c.source && (e.branch ?? null) === branch));
+      const rest = p.edges.filter((e) => !(e.source === c.source && !e.slot && (e.branch ?? null) === branch));
       p.onChange(p.nodes, [...rest, { id, source: c.source, target: c.target, branch }]);
     },
     [p],
@@ -313,6 +384,9 @@ function Inner(p: CanvasProps) {
                 </li>
                 <li>Akış soldan sağa gider: Başlangıç → (veri topla) → (karar ver) → LLM → Sonuç.</li>
                 <li>Bir node'a tıklayınca ne işe yaradığını ve sonrasına ne bağlanacağını sağ panelde görürsünüz.</li>
+                <li>
+                  <b>Investigate</b> node'unun altındaki alanlardan Plan, Collect, Analyze, Extra, Explain ve Finalize node'larına bağlayın; bağlı adım o node'un ayarlarıyla çalışır.
+                </li>
                 <li>Silmek için seçip Delete; turuncu yazı eksik bağlantıyı, kırmızı çerçeve hatayı gösterir.</li>
               </ol>
             </div>

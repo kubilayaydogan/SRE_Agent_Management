@@ -716,7 +716,7 @@ function DraftEditor({ a, cat }: { a: AgentDetail; cat: Catalog }) {
     let i = 1;
     while (used.has(`${type}_${i}`)) i++;
     const nid = `${type}_${i}`;
-    const old = def.workflow.edges.find((e) => e.source === src && (e.branch ?? null) === branch);
+    const old = def.workflow.edges.find((e) => e.source === src && !e.slot && (e.branch ?? null) === branch);
     const dy = branch === "true" ? -90 : branch === "false" ? 110 : 0;
     const node: WfNode = { id: nid, type, label: NODE_TR[type] ?? type, config: wireFrom(s0, type, DEFAULT_CONFIG[type]?.(nid) ?? {}), position: { x: s0.position.x + 280, y: s0.position.y + dy } };
     // araya girerken sağdaki node'ları kaydır (üst üste binmesin)
