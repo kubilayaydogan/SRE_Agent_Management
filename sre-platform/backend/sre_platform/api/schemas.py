@@ -167,6 +167,7 @@ class ChatIn(In):
     agent_id: uuid.UUID | None = None            # boş: konuşmanın agent'ı / platform soru-cevap varsayılanı
     application_id: str | None = None
     time_range: TimeRangeIn | None = None
+    baseline: TimeRangeIn | None = None          # elle verilen karşılaştırma dönemi (analiz yapılan sorularda)
 
 
 class InvestigateIn(In):

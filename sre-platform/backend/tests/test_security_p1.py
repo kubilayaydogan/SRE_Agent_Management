@@ -517,6 +517,18 @@ def test_chat_route_output_is_strict():
         ChatRoute.model_validate({"intent": "analyze", "run_tool": "send-email"})
     r = ChatRoute.model_validate({"intent": "history", "since_days": 10**6, "search_terms": "x" * 5000})
     assert r.since_days == 365 and len(r.search_terms) == 200
+    # soruda verilen baseline: geçerli aralık alınır; ters, bozuk ya da eksik aralık yok sayılır (varsayılana düşer)
+    from datetime import datetime, timezone
+
+    from sre_platform.agent.chat import question_baseline
+    ok = ChatRoute.model_validate({"intent": "analyze", "baseline_start_utc": "2026-12-02T11:00:00Z",
+                                   "baseline_end_utc": "2026-12-02T11:15:00Z"}).model_dump()
+    assert question_baseline(ok) == (datetime(2026, 12, 2, 11, 0, tzinfo=timezone.utc),
+                                     datetime(2026, 12, 2, 11, 15, tzinfo=timezone.utc))
+    assert question_baseline({**ok, "baseline_end_utc": "2026-12-02T10:00:00Z"}) is None
+    assert question_baseline({**ok, "baseline_start_utc": "dün"}) is None
+    assert question_baseline({**ok, "baseline_end_utc": None}) is None
+    assert question_baseline({"intent": "analyze"}) is None
 
 
 def test_error_responses_do_not_leak_internals(api_settings, tmp_path):

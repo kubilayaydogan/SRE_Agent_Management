@@ -329,7 +329,7 @@ export default function InvestigatePage() {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [msgs.data?.items.length, run.state.text.length, pendingUser, run.state.tools.length]);
 
-  async function send(text: string, time: TimeChoice | null) {
+  async function send(text: string, time: TimeChoice | null, baseline: TimeChoice | null = null) {
     const g = gen.current;
     setPendingUser(text);
     try {
@@ -339,6 +339,7 @@ export default function InvestigatePage() {
         agent_id: conversationId ? null : pick || null,
         application_id: app || null,
         time_range: time,
+        baseline,
       });
       if (g !== gen.current) {
         // yanıt gelmeden başka danışmaya geçildi; run kendi danışmasında sürer, liste yenilensin

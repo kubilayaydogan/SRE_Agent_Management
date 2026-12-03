@@ -113,7 +113,7 @@ def bound_llm_output(m):
         m.since_days = max(1, min(int(m.since_days), 365))
     if getattr(m, "focus_apps", None):
         m.focus_apps = [str(a)[:64] for a in m.focus_apps[:10]]
-    for f in ("start_utc", "end_utc"):
+    for f in ("start_utc", "end_utc", "baseline_start_utc", "baseline_end_utc"):
         if getattr(m, f, None):
             setattr(m, f, str(getattr(m, f))[:40])
     if getattr(m, "search_terms", None):

@@ -65,9 +65,28 @@ class TurnContext:
     minutes: int | None = None
     start: datetime | None = None
     end: datetime | None = None
+    baseline: tuple[datetime, datetime] | None = None   # kullanıcının elle verdiği baseline (mutlak aralık)
+    baseline_minutes: int | None = None                 # ya da incelenen aralığın hemen öncesindeki N dakika
     cancel: threading.Event = field(default_factory=threading.Event)
     result: dict = field(default_factory=dict)
     rc: Any = None                                 # tur başında kurulan değişmez Settings yapılandırması (RunConfig)
+
+
+# Route'ta soruda açıkça verilen baseline aralığını döner; yoksa ya da geçersizse None.
+def question_baseline(route: dict) -> tuple[datetime, datetime] | None:
+    """Model çıktısı güvenilmeyen veridir: ayrıştırılamayan, ters ya da gelecekteki aralık yok sayılır
+    (varsayılan baseline kullanılır)."""
+    a, b = route.get("baseline_start_utc"), route.get("baseline_end_utc")
+    if not (a and b):
+        return None
+    try:
+        s, e = (datetime.fromisoformat(str(x).replace("Z", "+00:00")) for x in (a, b))
+    except ValueError:
+        return None
+    s, e = (x.replace(tzinfo=timezone.utc) if x.tzinfo is None else x.astimezone(timezone.utc) for x in (s, e))
+    if e <= s or e > datetime.now(timezone.utc) + timedelta(minutes=5) or e - s > timedelta(days=7):
+        return None
+    return s, e
 
 
 # Yanıtın sonunda gösterilecek takip sorusu önerilerini üretir.
@@ -303,12 +322,23 @@ class ChatOrchestrator:
                 notes.append(f"Odak: {', '.join(r['focus_apps'])} (tüm uygulamalar yine analiz edildi; "
                              f"kaynak/etkilenen ayrımı için gerekli).")
             app = r["focus_apps"][0] if len(r.get("focus_apps") or []) == 1 else None
+            # Baseline önceliği: arayüzde seçilen → soruda açıkça verilen → varsayılan (incelenen aralığın hemen öncesi)
+            baseline = ctx.baseline or ((start - timedelta(minutes=ctx.baseline_minutes), start)
+                                        if ctx.baseline_minutes else None)
+            if baseline:
+                notes.append("Baseline arayüzde seçilen aralıktır.")
+            else:
+                baseline = question_baseline(r)
+                if baseline:
+                    notes.append("Baseline soruda verilen aralıktır.")
+            if baseline and baseline[1] > start:
+                notes.append("Verilen baseline incelenen aralıkla çakışıyor; karşılaştırma yanıltıcı olabilir.")
             async with rt.sem:
                 async with transaction(rt.sm) as s:
                     inv = await investigations.create(
                         s, run_id=new_run_id("chat"), trigger=Trigger.CHAT, title=state["question"][:300],
                         description=state["question"], window_start=start, window_end=end, user_id=ctx.user_id,
-                        conversation_id=ctx.conversation_id, application_id=app)
+                        conversation_id=ctx.conversation_id, application_id=app, baseline=baseline)
                     inv_id = inv.id
                 ctx.result["investigation_id"] = str(inv_id)
                 explicit = bool(r.get("minutes") or r.get("start_utc"))

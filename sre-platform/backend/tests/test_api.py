@@ -130,8 +130,10 @@ def test_chat_stream_and_records(api_settings, tmp_path):
     async def fn(c, app):
         h = await login(c)
         sre = await mkuser(c, h, "nobetci", "sre")
+        # baseline elle verilir: investigation'a yazılır ve analiz o dönemle karşılaştırır
+        BL = {"start": WS[0].start.isoformat(), "end": WS[0].end.isoformat()}
         r = await c.post("/api/agent/chat", headers=sre, json={"message": "Checkin neden yavaşladı?",
-                                                               "time_range": TR})
+                                                               "time_range": TR, "baseline": BL})
         assert r.status_code == 202, r.text
         run_ = r.json()
         st = await c.get(run_["stream_url"], headers=sre)
@@ -148,6 +150,9 @@ def test_chat_stream_and_records(api_settings, tmp_path):
         assert [m["role"] for m in msgs["items"]] == ["user", "assistant"]
         assert msgs["items"][1]["metadata"]["intent"] == "analyze"
         inv_id = msgs["items"][1]["investigation_id"]
+        got = (await c.get(f"/api/investigations/{inv_id}", headers=sre)).json()
+        assert got["baseline_start"][:19] == WS[0].start.isoformat()[:19], got["baseline_start"]
+        assert got["baseline_end"][:19] == WS[0].end.isoformat()[:19]
         conv = (await c.get(f"/api/conversations/{cid}", headers=sre)).json()
         assert conv["resumable"] is False and conv["active_run_id"] is None
         # yeniden adlandırma ve arşivleme: güncellenen kayıt (updated_at dahil) yanıtta döner

@@ -162,7 +162,7 @@ async def chat(body: ChatIn, request: Request, u: User = Depends(perm(P.AGENT_RU
     _check_limits(request, u, conv.id)
     await s.commit()                                           # konuşma, çalıştırma başlamadan görünür olsun
     rt = request.app.state.rt
-    tr = body.time_range
+    tr, bl = body.time_range, body.baseline
     conv_id, thread_id, uid = conv.id, conv.thread_id, u.id
 
     if agent.kind == "custom":
@@ -176,7 +176,9 @@ async def chat(body: ChatIn, request: Request, u: User = Depends(perm(P.AGENT_RU
             ctx = TurnContext(user_id=uid, conversation_id=conv_id, thread_id=thread_id, emit=run.emit,
                               application_id=body.application_id, cancel=run.cancel,
                               minutes=tr.minutes if tr else None, start=tr.start if tr else None,
-                              end=tr.end if tr else None)
+                              end=tr.end if tr else None,
+                              baseline=(bl.start, bl.end) if bl and bl.start else None,
+                              baseline_minutes=bl.minutes if bl else None)
             started, status_, err = agents.now(), "completed", None
             try:
                 await ChatOrchestrator(rt).turn(ctx, body.message)

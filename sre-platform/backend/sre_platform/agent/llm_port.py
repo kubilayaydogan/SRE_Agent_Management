@@ -47,6 +47,11 @@ class ChatRoute(BaseModel):
     minutes: int | None = Field(None, description="Analiz için son N dakika. Mutlak zaman verildiyse boş.")
     start_utc: str | None = Field(None, description="Mutlak başlangıç ISO-8601 UTC")
     end_utc: str | None = Field(None, description="Mutlak bitiş ISO-8601 UTC")
+    baseline_start_utc: str | None = Field(None, description=(
+        "Kullanıcı karşılaştırma dönemini (baseline) AÇIKÇA bir tarih/saat aralığı olarak verdiyse başlangıcı, "
+        "ISO-8601 UTC (ör. 'dün 14:00–14:15 ile karşılaştır', 'baseline 10:00-10:30 olsun'). Vermediyse boş bırak; "
+        "tahmin etme."))
+    baseline_end_utc: str | None = Field(None, description="Açıkça verilen baseline aralığının bitişi, ISO-8601 UTC")
     focus_apps: list[str] = Field(default_factory=list, description="Soruda adı geçen uygulamalar (servis adlarıyla)")
     history_scope: list[Literal["investigations", "incidents", "rca", "runbooks", "known_issues", "conversations"]] = \
         Field(default_factory=list, description="Geçmiş sorularında aranacak kayıt türleri")

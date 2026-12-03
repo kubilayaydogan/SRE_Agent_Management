@@ -28,7 +28,8 @@ function toIso(local: string): string | undefined {
 }
 
 export function Composer({ onSend, onCancel, busy, disabled, disabledReason, app, onApp, agentSlot, footnote }: {
-  onSend: (text: string, time: TimeChoice | null) => void;
+  /** baseline: elle verilen karşılaştırma dönemi (mutlak aralık); null → varsayılan (incelenen aralığın hemen öncesi). */
+  onSend: (text: string, time: TimeChoice | null, baseline: TimeChoice | null) => void;
   onCancel: () => void;
   busy: boolean;
   disabled?: boolean;
@@ -45,14 +46,21 @@ export function Composer({ onSend, onCancel, busy, disabled, disabledReason, app
   const [to, setTo] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
 
+  const [blOn, setBlOn] = useState(false);
+  const [blFrom, setBlFrom] = useState("");
+  const [blTo, setBlTo] = useState("");
+
   const customInvalid = preset === "custom" && (!from || !to || new Date(to) <= new Date(from));
+  const blInvalid = blOn && (!blFrom || !blTo || new Date(blTo) <= new Date(blFrom));
+  // Baseline incelenen aralıktan önce bitmeli; aralık sorudan çıkarılıyorsa burada denetlenemez
+  const blOverlap = blOn && !blInvalid && preset === "custom" && !customInvalid && new Date(blTo) > new Date(from);
 
   function send() {
     const t = text.trim();
-    if (!t || busy || disabled || customInvalid) return;
+    if (!t || busy || disabled || customInvalid || blInvalid) return;
     const time: TimeChoice | null =
       preset === "custom" ? { start: toIso(from), end: toIso(to) } : preset ? { minutes: Number(preset) } : null;
-    onSend(t, time);
+    onSend(t, time, blOn ? { start: toIso(blFrom), end: toIso(blTo) } : null);
     setText("");
     ref.current?.focus();
   }
@@ -85,6 +93,24 @@ export function Composer({ onSend, onCancel, busy, disabled, disabledReason, app
             </>
           )}
         </div>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <Select aria-label="baseline" value={blOn ? "custom" : ""} onChange={(e) => setBlOn(e.target.value === "custom")} className="h-7 w-40 text-xs">
+            <option value="">Baseline: sorudan</option>
+            <option value="custom">Baseline: elle…</option>
+          </Select>
+          {blOn ? (
+            <>
+              <Input aria-label="baseline başlangıç" type="datetime-local" value={blFrom} onChange={(e) => setBlFrom(e.target.value)} className="h-7 w-48 text-xs" />
+              <span className="text-xs text-muted">→</span>
+              <Input aria-label="baseline bitiş" type="datetime-local" value={blTo} onChange={(e) => setBlTo(e.target.value)} className="h-7 w-48 text-xs" />
+              {blInvalid && <span className="text-xs text-st-warning-ink">geçerli bir baseline aralığı seçin</span>}
+              {blOverlap && <span className="text-xs text-st-warning-ink">baseline incelenen aralıkla çakışıyor</span>}
+              {!blInvalid && !blOverlap && <span className="text-xs text-muted">analiz yapılan sorularda bu dönemle karşılaştırılır</span>}
+            </>
+          ) : (
+            <span className="text-xs text-muted">soruda verilmediyse incelenen aralığın hemen öncesi</span>
+          )}
+        </div>
         <div className="flex items-end gap-2 rounded-lg border border-line-strong bg-surface p-1.5 focus-within:border-accent">
           <textarea
             ref={ref}
@@ -104,7 +130,7 @@ export function Composer({ onSend, onCancel, busy, disabled, disabledReason, app
               <Square /> Durdur
             </Button>
           ) : (
-            <Button variant="primary" size="md" onClick={send} disabled={!text.trim() || disabled || customInvalid} aria-label="gönder">
+            <Button variant="primary" size="md" onClick={send} disabled={!text.trim() || disabled || customInvalid || blInvalid} aria-label="gönder">
               <SendHorizontal />
             </Button>
           )}
