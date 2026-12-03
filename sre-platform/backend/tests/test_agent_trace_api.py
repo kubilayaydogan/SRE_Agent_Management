@@ -99,6 +99,10 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     assert {x["run_id"] for x in r["only_legacy"]["items"]} == {"legacy-run-1"}
     # Kabul: collect → analyze; Before / Node Update / After / Diff ve gerçek state alanı
     col, ana = nodes["collect"], nodes["analyze"]
+    # explain: hazırlanan rapor ve modele gönderilen payload; diğer node'larda yok
+    xr = nodes["explain"]["explain_report"]
+    assert xr["report"]["risk"] and xr["llm_payload"]["risk"] == xr["report"]["risk"] and "evidence" not in xr["llm_payload"]
+    assert col["explain_report"] is None
     assert col["before"]["captured"] and col["update"]["captured"] and col["after"]["captured"]
     assert "results" not in (col["before"]["value"] or {}) or not col["before"]["value"]["results"]
     assert set(col["update"]["value"]["results"]) == set(col["after"]["value"]["results"])

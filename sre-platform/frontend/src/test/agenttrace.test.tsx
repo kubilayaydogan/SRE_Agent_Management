@@ -81,6 +81,7 @@ const ana: NodeExec = {
   ...col, node: "analyze", node_exec_id: "t-ana", step: 3,
   before: { ...col.after, event_id: "e6" },
   reads: { keys: ["results"], bulk: false },
+  explain_report: { report: { id: "rep-1", risk: { overall: { score: 72 } }, evidence: [] }, llm_payload: { risk: { overall: { score: 72 } }, status: "complete" }, sent_to_llm: true, event_id: "e99" },
   update: { captured: true, truncated: false, value: { attribution: { mechanism: "row_lock" } }, error: null, event_id: "e7" },
   after: { captured: true, truncated: false, value: { results, attribution: { mechanism: "row_lock" } }, combined: false, step_node_exec_ids: ["t-ana"], event_id: "e8" },
   diff: { available: true, reason: null, changes: [{ path: "attribution.mechanism", change: "added", old: null, new: "row_lock" }] },
@@ -117,6 +118,7 @@ describe("AgentTracePage", () => {
     expect(screen.getAllByText(/^results:/)).toHaveLength(1); // yalnız After'da (collect'in ürettiği alan)
     expect(screen.getByText(/^results:/)).toHaveAttribute("data-bold", "true");
     expect(screen.getByText(/Okunan alan kaydı yok/)).toBeInTheDocument();      // eski run: okuma kaydı yok
+    expect(screen.queryByRole("tab", { name: "Rapor ve payload" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: "Node Update" }));
     expect(await screen.findByText(/^results:/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Diff/ }));
@@ -134,6 +136,11 @@ describe("AgentTracePage", () => {
     expect(outResults).not.toHaveAttribute("data-bold");
     expect(screen.getByText(/^attribution:/)).toHaveAttribute("data-bold", "true");
     expect(screen.getByText(/node'un adıyla okuduğu alanlar \(1\)/)).toBeInTheDocument();
+    // Rapor ve payload sekmesi: yalnız kaydı olan node'da (collect'te yoktu)
+    await userEvent.click(screen.getByRole("tab", { name: "Rapor ve payload" }));
+    expect(await screen.findByText("Hazırlanan rapor (taslak)")).toBeInTheDocument();
+    expect(screen.getByText("LLM payload (modele gönderilen veri)")).toBeInTheDocument();
+    expect(screen.getAllByText(/^risk:/)).toHaveLength(2);
     await userEvent.click(screen.getByRole("tab", { name: "Node Update" }));
     expect(await screen.findByText(/^attribution:/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Diff/ }));

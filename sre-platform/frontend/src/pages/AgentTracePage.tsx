@@ -39,10 +39,11 @@ export const EVENT_TR: Record<TraceEventType, string> = {
   validation_error: "Validation Error",
   fallback: "Fallback",
   fn_call: "Fonksiyon çağrısı",
+  explain_report: "Rapor taslağı ve LLM payload",
 };
 type Cat = "all" | "node" | "fn" | "llm" | "pydantic" | "errors";
 const CATS: Record<Exclude<Cat, "all" | "errors">, TraceEventType[]> = {
-  node: ["node_start", "node_end", "state_out", "transition", "routing", "run_start", "run_end", "fallback"],
+  node: ["node_start", "node_end", "state_out", "transition", "routing", "run_start", "run_end", "fallback", "explain_report"],
   fn: ["fn_call"],
   llm: ["llm_request", "llm_provider_request", "llm_response"],
   pydantic: ["parser_input", "parser_output", "validation_error"],
@@ -1373,6 +1374,8 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
     { value: "ba", label: "Before / After" },
     { value: "update", label: "Node Update" },
     { value: "diff", label: `Diff${n.diff.available ? ` (${n.diff.changes.length})` : ""}` },
+    // yalnız explain node'unda: hazırlanan rapor ve modele gönderilen payload
+    ...(n.explain_report || n.node === "explain" ? [{ value: "report", label: "Rapor ve payload" }] : []),
   ];
   return (
     <div>
@@ -1487,6 +1490,26 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
             </Notice>
           )}
           <SnapshotView title="Node Update (node'un döndürdüğü değer)" s={n.update} order={{ node: n.node, lead: true }} />
+        </TabPanel>
+        <TabPanel value="report">
+          {n.explain_report ? (
+            <>
+              <div className="mb-2 text-xs text-muted">
+                Node önce state'teki bulgulardan taslak raporu kurar, sonra bu rapordan seçtiği alanları modele gönderir.{" "}
+                {n.explain_report.sent_to_llm === false ? (
+                  <span className="text-st-warning-ink">Bu çalıştırmada model çağrılmadı; payload hazırlandı ama gönderilmedi.</span>
+                ) : (
+                  "Model skoru ve Root Cause hipotezini değiştiremez; yalnız bu veriyi anlatır."
+                )}
+              </div>
+              <div className="grid gap-3 xl:grid-cols-2">
+                <JsonView title="Hazırlanan rapor (taslak)" value={n.explain_report.report} open={1} describe={describeStateKey} />
+                <JsonView title="LLM payload (modele gönderilen veri)" value={n.explain_report.llm_payload} open={1} describe={describeStateKey} />
+              </div>
+            </>
+          ) : (
+            <div className="text-xs text-muted">Rapor ve payload kaydı yok: bu run, kayıt eklenmeden önce çalıştı.</div>
+          )}
         </TabPanel>
         <TabPanel value="diff">
           {n.diff.available ? <DiffTable changes={n.diff.changes} /> : <div className="text-xs text-muted">Diff hesaplanamadı: {n.diff.reason}</div>}

@@ -58,6 +58,15 @@ def test_analysis_graph_nodes_state_transitions_llm(tmp_path):
     assert "results" in c_end["payload"]["node_update"] and "plan" not in c_end["payload"]["node_update"]
     assert "attribution" not in after_collect and "attribution" in states[a_end["step"]]["payload"]["values"]
     assert states[c_end["step"]]["payload"]["node_exec_ids"] == [c_end["node_exec_id"]]
+    # explain: hazırlanan taslak rapor ve modele gönderilen payload ayrı bir olay olarak yazılır
+    er = by(evs, "explain_report")
+    assert len(er) == 1 and er[0]["node"] == "explain" and er[0]["node_exec_id"] == ends["explain"]["node_exec_id"]
+    erp = er[0]["payload"]
+    assert erp["sent_to_llm"] is True and erp["report"]["id"] == "rep-1" and "evidence" in erp["report"]
+    assert set(erp["llm_payload"]) == {"windows", "risk", "data_coverage", "causality", "impacted", "mechanisms",
+                                       "alternatives", "data_gaps", "true_zero_signals", "human_review",
+                                       "extra_evidence", "notes", "features_summary", "status"}
+    assert SECRET_KEY not in json.dumps(erp)
     # node'un okuduğu state alanları: analyze, collect'in yazdığı results'ı okur
     reads = a_end["payload"]["state_reads"]
     assert "results" in reads["keys"] and reads["keys"] == sorted(reads["keys"])

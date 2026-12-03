@@ -16,7 +16,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .agent_trace import register_node_functions
+from .agent_trace import mark, register_node_functions
 from .tracing import child_config
 from . import report as rpt
 from .attribution import DB_WORKLOAD, LOCK_IDS, alternatives, detect
@@ -305,7 +305,13 @@ def make_nodes(settings, gateway_factory, llm=None, persist_files: bool = True,
     def explain(state: AgentState) -> dict:
         draft = rpt.build({**state, "generated_at": state["generated_at"]})
         model = getattr(llm, "rca_model_name", None) if llm is not None else None
-        if llm is None or not state.get("use_llm", True) or over_time(state):
+        payload = {k: draft[k] for k in ("windows", "risk", "data_coverage", "causality", "impacted", "mechanisms",
+                                         "alternatives", "data_gaps", "true_zero_signals", "human_review",
+                                         "extra_evidence", "notes", "features_summary", "status")}
+        skip = llm is None or not state.get("use_llm", True) or over_time(state)
+        # Agent Trace: hazırlanan taslak rapor ve modele gönderilecek payload (LLM çağrılmasa da kaydedilir)
+        mark("explain_report", {"report": draft, "llm_payload": payload, "sent_to_llm": not skip})
+        if skip:
             off = llm is None or not state.get("use_llm", True)
             why = "LLM devre dışı" if off else "süre bütçesi doldu"
             return {"explanation": rpt.deterministic_explanation(draft), "explanation_source": f"deterministik ({why})",
@@ -325,9 +331,6 @@ def make_nodes(settings, gateway_factory, llm=None, persist_files: bool = True,
             return {"llm_called": True, "model": model, "outcome": outcome,
                     "duration_ms": int((time.monotonic() - t0) * 1000), "input_tokens": tin, "output_tokens": tout,
                     "structured_output": False, "source": "llm" if outcome == "ok" else "deterministic"}
-        payload = {k: draft[k] for k in ("windows", "risk", "data_coverage", "causality", "impacted", "mechanisms",
-                                         "alternatives", "data_gaps", "true_zero_signals", "human_review",
-                                         "extra_evidence", "notes", "features_summary", "status")}
         try:
             text = llm.explain(payload, state.get("question"))
             text = _guard_explanation(text, draft)

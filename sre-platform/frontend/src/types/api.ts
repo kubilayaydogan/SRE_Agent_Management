@@ -732,7 +732,7 @@ export type TraceCapture = "complete" | "truncated" | "partial" | "failed" | "no
 export type TraceEventType =
   | "run_start" | "run_end" | "node_start" | "node_end" | "state_out" | "transition" | "routing" | "stream"
   | "llm_request" | "llm_provider_request" | "llm_response" | "parser_input" | "parser_output" | "validation_error"
-  | "fallback" | "fn_call";
+  | "fallback" | "fn_call" | "explain_report";
 
 export interface TraceRunRow {
   trace_id: string | null;
@@ -881,6 +881,8 @@ export interface NodeExec {
   status: string;
   duration_ms: number | null;
   before: Snapshot;
+  /** Explain node'unun hazırladığı taslak rapor ve modele gönderilen payload. Kayıt yoksa null. */
+  explain_report?: { report: unknown; llm_payload: unknown; sent_to_llm: boolean | null; event_id: string } | null;
   /** Node'un adıyla okuduğu üst düzey state alanları. Özellikten önceki run'larda null. */
   reads?: { keys: string[]; bulk: boolean } | null;
   update: Snapshot & { error?: { error_type: string; message: string } | null };
