@@ -46,7 +46,7 @@ class ChatState(TypedDict, total=False):
     focus: dict | None                                     # working memory: konuşma odağı (bkz. working_memory)
     digests: Annotated[list[dict], wm.append_digests]       # working memory: tur özetleri (eski turlar)
     question: str
-    route: dict
+    route: dict | None                                     # turun kararı; her yeni turun başında None
     investigation: dict | None
     memory: dict | None
     answer: str
@@ -566,7 +566,10 @@ class ChatOrchestrator:
                                             "answer_source": "guardrail", "suggestions": []})
         try:
             with self._mem_bind(ctx, tsess, rid):
-                state = await self._invoke(ctx, graph, {"question": question,
+                # Yeni tur: önceki turun kararı ve sonuçları state'ten silinir (route node'u eski intent'i görmez;
+                # konuşma sürekliliği focus, digests ve last_investigation_id ile taşınır).
+                state = await self._invoke(ctx, graph, {"question": question, "route": None, "investigation": None,
+                                                        "memory": None,
                                                         "messages": [{"role": "user", "content": question}]},
                                            self._config(ctx, run_id=rid), tsess)
         except BaseException as e:

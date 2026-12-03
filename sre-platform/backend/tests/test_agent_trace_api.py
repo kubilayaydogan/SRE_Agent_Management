@@ -254,9 +254,16 @@ def test_conversation_turns_are_one_session(api_settings, tmp_path):
         d2 = (await c.get(f"/api/agent-traces/chat-{mids[1]}", headers=owner)).json()
         d_other_conv = (await c.get(f"/api/agent-traces/chat-{omid}", headers=owner)).json()
         l_other = (await c.get("/api/agent-traces", headers=other)).json()
+        rx = next(e["node_exec_id"] for e in d2["events"] if e["event_type"] == "node_start" and e["node"] == "route")
+        route2 = (await c.get(f"/api/agent-traces/chat-{mids[1]}/node-execs/{rx}", headers=owner)).json()
         return locals()
     r = with_client(api_settings, tmp_path, fn, llm=FakePort(route_fail=True))
     first, second, lone = (f"chat-{r['mids'][0]}", f"chat-{r['mids'][1]}", f"chat-{r['omid']}")
+    # ikinci turun route node'u önceki turun kararını görmez; odağı ve son investigation'ı görür
+    si = r["route2"]["before"]["value"]
+    assert si["route"] is None and si["investigation"] is None and si["memory"] is None
+    assert si["question"] == "Hangi sorgu kilitliyor?" and si["last_investigation_id"] and si["focus"]
+    assert r["route2"]["update"]["value"]["route"]["intent"]
     rows = {x["run_id"]: x for x in r["grouped"]["items"]}
     assert r["grouped"]["grouped"] is True and r["grouped"]["total"] == 2
     assert first in rows and second not in rows and lone in rows
