@@ -14,6 +14,8 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Presentation,
+  Route,
   Plug,
   Network,
   Brain,
@@ -29,6 +31,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { DemoTour, useDemoTour } from "@/components/DemoTour";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { Select } from "@/components/ui/primitives";
 import { useNewVersion } from "@/lib/version";
@@ -49,7 +52,13 @@ interface NavItem {
 }
 
 const NAV: { group: string | null; items: NavItem[] }[] = [
-  { group: null, items: [{ to: "/", label: "Overview", icon: LayoutDashboard, end: true }] },
+  {
+    group: null,
+    items: [
+      { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
+      { to: "/how-it-works", label: "Nasıl çalışır", icon: Route },
+    ],
+  },
   {
     group: "Operasyon",
     items: [
@@ -250,6 +259,7 @@ export function AppLayout() {
     });
   };
   const mini = collapsed && !open;
+  const tour = useDemoTour();
 
   return (
     <div className="flex h-full">
@@ -313,6 +323,15 @@ export function AppLayout() {
         </nav>
         <div className="hidden border-t border-line p-2 lg:block">
           <button
+            onClick={tour.toggle}
+            className={cn("mb-1 flex h-7 w-full items-center gap-2 rounded-md text-xs text-muted hover:bg-surface-2 hover:text-ink", mini ? "justify-center" : "px-2")}
+            aria-pressed={tour.open}
+            title="Sunum turu: ekranları sırayla gezdiren adım listesi"
+          >
+            <Presentation className="size-4" />
+            {!mini && "Sunum turu"}
+          </button>
+          <button
             onClick={toggle}
             className={cn("flex h-7 w-full items-center gap-2 rounded-md text-xs text-muted hover:bg-surface-2 hover:text-ink", mini ? "justify-center" : "px-2")}
             aria-label={collapsed ? "menüyü genişlet" : "menüyü daralt"}
@@ -368,6 +387,7 @@ export function AppLayout() {
             <Outlet />
           </ErrorBoundary>
         </main>
+        {tour.open && <DemoTour tour={tour} />}
       </div>
     </div>
   );

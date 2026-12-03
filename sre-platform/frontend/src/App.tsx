@@ -26,6 +26,7 @@ const Guardrails = lazy(() => import("@/pages/GuardrailsPage"));
 const ContextWindows = lazy(() => import("@/pages/ContextWindowsPage"));
 const AgentBuilder = lazy(() => import("@/pages/AgentBuilderPage"));
 const Settings = lazy(() => import("@/pages/SettingsPage"));
+const HowItWorks = lazy(() => import("@/pages/HowItWorksPage"));
 const Account = lazy(() => import("@/pages/AccountPage"));
 
 function Loading() {
@@ -76,6 +77,7 @@ const router = createBrowserRouter([
       { path: "context-windows", element: s(<ContextWindows />) },
       { path: "agent-builder/:id?", element: s(<AgentBuilder />) },
       { path: "settings/:section?", element: s(<Settings />) },
+      { path: "how-it-works", element: s(<HowItWorks />) },
       { path: "account", element: s(<Account />) },
       { path: "*", element: <EmptyState title="Sayfa bulunamadı" description="Adres hatalı olabilir." /> },
     ],

@@ -308,3 +308,29 @@ export function useDryRun() {
       api.post<DryRunResult>(`${base}/dry-run`, body),
   });
 }
+
+/** Bir run'ın (iç run'larıyla birlikte) ayak izi: AI Danışma'da yanıtın altındaki özet şeridi. */
+export interface Footprint {
+  run_id: string;
+  run_kind: string | null;
+  status: string | null;
+  duration_ms: number | null;
+  inner_runs: { run_id: string; run_kind: string | null }[];
+  model_calls: number;
+  tool_calls: number;
+  tool_errors: number;
+  middleware: { executions: number; interventions: number };
+  guardrails: { evaluations: number; violations: number; by_decision: Record<string, number> };
+  llm: { records: number; input_tokens: number; output_tokens: number };
+  memory: { retrievals: number; returned: number };
+  context_windows: number;
+}
+
+export const useFootprint = (runId: string | null | undefined) =>
+  useQuery({
+    queryKey: ["mw-footprint", runId],
+    queryFn: () => api.get<Footprint>(`${base}/runs/${encodeURIComponent(runId!)}/footprint`),
+    enabled: !!runId,
+    retry: false,
+    staleTime: Infinity,
+  });

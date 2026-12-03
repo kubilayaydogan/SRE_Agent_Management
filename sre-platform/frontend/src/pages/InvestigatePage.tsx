@@ -11,6 +11,7 @@ import { Composer, type TimeChoice } from "@/features/chat/Composer";
 import { ConversationSidebar } from "@/features/chat/ConversationSidebar";
 import { FocusBar } from "@/features/chat/FocusBar";
 import { InvestigationCard } from "@/features/chat/InvestigationCard";
+import { RunFootprint } from "@/features/chat/RunFootprint";
 import { SYSTEM_AGENT_ID, useAgents } from "@/features/agentbuilder/api";
 import { errorToast, useConversation, useLlmModel, useMessages } from "@/hooks/queries";
 import { sourceLabel } from "@/lib/runconfig";
@@ -211,6 +212,9 @@ function SavedMessage({ m, onPick, busy, last, canOpen }: { m: Message; onPick: 
       <AnswerStatus md={md} onPick={onPick} busy={busy} canOpen={canOpen} />
       <Markdown boldIds>{m.content || "_(boş yanıt)_"}</Markdown>
       {md.investigation && <InvestigationCard inv={md.investigation} />}
+      {canOpen && md.run_id && (
+        <RunFootprint runId={md.run_id} toolsTo={md.investigation?.investigation_id ? `/investigations/${md.investigation.investigation_id}?tab=tools` : undefined} />
+      )}
       {last && <Suggestions items={md.suggestions ?? []} onPick={onPick} disabled={busy} />}
     </Turn>
   );

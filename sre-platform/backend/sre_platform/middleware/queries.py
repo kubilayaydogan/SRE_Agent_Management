@@ -15,6 +15,7 @@ from airlab_agent.agent_trace import state_diff
 from airlab_agent.redact import redact
 
 from ..db.models import GuardrailEvaluation as G
+from ..db.models import LlmContextCall, LlmUsage, MemoryRetrieval
 from ..db.models import MiddlewareExecution as E
 from . import service
 
@@ -253,6 +254,47 @@ async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
             "config_versions": (root.extra or {}).get("config_versions") if root else None,
             "lost_records": (root.extra or {}).get("lost_records") if root else None,
             "ordering": "sequence + parent_execution_id (zaman damgası değil)"}
+
+
+# Bir run'ın (iç run'larıyla birlikte) ayak izi: kaç model / tool çağrısı, middleware, guardrail, hafıza, token.
+async def footprint(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
+    """AI Danışma'da yanıtın altındaki "bu yanıt nasıl üretildi" özeti. Yalnız kayıtlı değerler sayılır; kaydı
+    olmayan alan 0 / None döner. Sohbet turunda analiz iç run'dır: sayılar turun tamamını kapsar."""
+    root = (await s.execute(select(E).where(E.run_id == run_id, E.entry_type == "agent", visible(viewer))
+                            .order_by(E.started_at))).scalars().first()
+    if root is None:
+        raise service.MiddlewareError(404, "bu run için middleware kaydı yok")
+    inner = [r for r in (await s.execute(select(E.run_id, E.run_kind).where(
+        E.entry_type == "agent", E.parent_execution_id == root.id, visible(viewer)).order_by(E.started_at))).all()
+        if r.run_id and r.run_id != run_id]
+    ids = [run_id, *[r.run_id for r in inner]]
+    hit = or_(E.decision.in_(("block", "modify", "short_circuit")), E.result == "error")
+    calls = {k: (n, err) for k, n, err in (await s.execute(
+        select(E.target_kind, func.count(), func.count().filter(E.result == "error"))
+        .where(E.run_id.in_(ids), E.entry_type == "call").group_by(E.target_kind))).all()}
+    mw_n, mw_hit = (await s.execute(select(func.count(), func.count().filter(hit)).where(
+        E.run_id.in_(ids), E.entry_type == "middleware"))).one()
+    gr = {d: int(n or 0) for d, n in (await s.execute(
+        select(G.decision, func.sum(G.count)).where(G.run_id.in_(ids)).group_by(G.decision))).all()}
+    # LLM kullanımı: sohbet turunda kayıt kimliği "chat-" öneki olmadan yazılır
+    usage_ids = ids + [i[5:] for i in ids if i.startswith("chat-")]
+    u_n, u_in, u_out = (await s.execute(select(
+        func.count(), func.coalesce(func.sum(LlmUsage.input_tokens), 0),
+        func.coalesce(func.sum(LlmUsage.output_tokens), 0)).where(LlmUsage.run_id.in_(usage_ids)))).one()
+    m_n, m_ret = (await s.execute(select(func.count(), func.coalesce(func.sum(MemoryRetrieval.returned_count), 0))
+                                  .where(MemoryRetrieval.run_id.in_(ids)))).one()
+    ctx_n = (await s.execute(select(func.count()).select_from(LlmContextCall)
+                             .where(LlmContextCall.run_id.in_(ids)))).scalar_one()
+    ms = (root.ended_at - root.started_at).total_seconds() * 1000 if root.ended_at else None
+    return {"run_id": run_id, "run_kind": root.run_kind, "status": root.outcome, "duration_ms": _f(ms),
+            "inner_runs": [{"run_id": r.run_id, "run_kind": r.run_kind} for r in inner],
+            "model_calls": calls.get("model", (0, 0))[0], "tool_calls": calls.get("tool", (0, 0))[0],
+            "tool_errors": calls.get("tool", (0, 0))[1],
+            "middleware": {"executions": mw_n, "interventions": mw_hit},
+            "guardrails": {"evaluations": sum(gr.values()),
+                           "violations": sum(n for d, n in gr.items() if d != "passed"), "by_decision": gr},
+            "llm": {"records": u_n, "input_tokens": int(u_in), "output_tokens": int(u_out)},
+            "memory": {"retrievals": m_n, "returned": int(m_ret)}, "context_windows": ctx_n}
 
 
 # Bir run'ın kayıtlarını ağaç olarak kurar; iç run'ların ağaçlarını başlangıç zamanına göre içine yerleştirir.

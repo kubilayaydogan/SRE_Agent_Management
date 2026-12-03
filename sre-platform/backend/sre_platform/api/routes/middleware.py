@@ -181,6 +181,12 @@ async def runs(range: Range = "24h", kind: str | None = Query(None, max_length=1
     return await q.runs(s, _viewer(u), range, limit, offset, kind)
 
 
+# Bir çalıştırmanın ayak izini (çağrı, middleware, guardrail, hafıza, token sayıları) döner.
+@router.get("/runs/{run_id}/footprint")
+async def footprint(run_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:
+    return await q.footprint(s, run_id[:160], _viewer(u))
+
+
 # Bir çalıştırmanın middleware zaman çizelgesini döner.
 @router.get("/runs/{run_id}/timeline")
 async def timeline(run_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)), s: AsyncSession = Depends(db)) -> dict:

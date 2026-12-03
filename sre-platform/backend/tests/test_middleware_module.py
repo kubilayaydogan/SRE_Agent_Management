@@ -87,6 +87,8 @@ def test_flow_records_timeline_links_and_visibility(api_settings, tmp_path, lg_r
         chat_tl = (await c.get(f"/api/middleware/runs/{chat_run}/timeline", headers=owner)).json()
         inner_tl = (await c.get(f"/api/middleware/runs/{chat_tl['nested_runs'][0]['run_id']}/timeline",
                                 headers=owner)).json()
+        fp = (await c.get(f"/api/middleware/runs/{chat_run}/footprint", headers=owner)).json()
+        fp_other = (await c.get(f"/api/middleware/runs/{chat_run}/footprint", headers=other)).status_code
         async with transaction(rt.sm) as s:
             snap = (await s.execute(text("select config_snapshot from sre.investigations where id = :i"),
                                     {"i": inv_id})).scalar_one()
@@ -148,6 +150,13 @@ def test_flow_records_timeline_links_and_visibility(api_settings, tmp_path, lg_r
     assert [k["started_at"] for k in kids] == sorted(k["started_at"] for k in kids)
     assert chat_tl["count"] > sum(1 for _, n in _walk(chat_tl["tree"]) if n["run_id"] == r["chat_run"])
     assert chat_tl["parent_run"] is None and r["inner_tl"]["parent_run"]["run_id"] == r["chat_run"]
+    # ayak izi: turun tamamı (iç analiz run'ı dahil) sayılır; başkasının turu görünmez
+    fp = r["fp"]
+    assert fp["inner_runs"][0]["run_id"] == chat_tl["nested_runs"][0]["run_id"] and r["fp_other"] == 404
+    assert fp["tool_calls"] == sum(1 for _, n in _walk(chat_tl["tree"])
+                                   if n["entry_type"] == "call" and n["target_kind"] == "tool") > 0
+    assert fp["middleware"]["executions"] > 0 and fp["guardrails"]["evaluations"] >= fp["guardrails"]["violations"]
+    assert fp["memory"]["retrievals"] >= 1 and fp["duration_ms"] is not None
     assert r["vis"] == {"owner": 200, "other": 404, "admin": 200, "other_list": 0, "other_analysis": 200}
     assert TOKEN not in r["blob"] and PLAIN not in r["blob"]
 
