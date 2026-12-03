@@ -15,6 +15,7 @@ import { Badge, Button, Card, CardBody, CardHeader, CopyId, Disclosure, Input, L
 import { EmptyState, ErrorState, Notice, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import { errorToast } from "@/hooks/queries";
 import { DiffTable } from "@/pages/AgentTracePage";
+import { RetrievalFlow } from "@/features/memory/RetrievalFlow";
 import { SectionForm } from "@/features/settings/SectionForm";
 import {
   exportUrl,
@@ -1330,6 +1331,7 @@ function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
                   <th>Zaman</th>
                   <th>Kaynak</th>
                   <th>Strategy</th>
+                  <th>Soru</th>
                   <th>Run</th>
                   <th className="text-right">Top K</th>
                   <th className="text-right">Dönen kayıt</th>
@@ -1345,6 +1347,7 @@ function RetrievalTab({ agent, range }: { agent: string; range: MemRange }) {
                     <td className="text-xs whitespace-nowrap">{fmtTime(r.ts)}</td>
                     <td className="text-xs">{r.origin}</td>
                     <td className="text-xs">{r.strategy}</td>
+                    <td className="max-w-64 truncate text-xs" title={r.question ?? undefined}>{r.question ?? "—"}</td>
                     <td className="font-mono text-2xs">{short(r.run_id, 16)}</td>
                     <td className="text-right text-xs tabular-nums">{r.top_k ?? "—"}</td>
                     <td className="text-right text-xs tabular-nums">{r.returned_count}</td>
@@ -1575,8 +1578,13 @@ function RetrievalDialog({ id, onClose }: { id: string; onClose: () => void }) {
               Agent Trace <ExternalLink className="size-3" />
             </Link>
           )}
+          <section aria-label="Adım adım çalışma sırası" className="space-y-1">
+            <h3 className="text-sm font-medium text-ink">Adım adım çalışma sırası</h3>
+            <p className="text-xs text-muted">Bu run'da her adımın gerçekte ne yaptığı. Atlanan adımlar soluk gösterilir.</p>
+            <RetrievalFlow d={d} />
+          </section>
           <Card>
-            <CardHeader title="Pipeline" description="Query → Namespace Filter → Metadata Filter → Search → Ranking → Validation → Context Injection" />
+            <CardHeader title="Pipeline (ham kayıt)" description="Query → Namespace Filter → Metadata Filter → Search → Ranking → Validation → Context Injection" />
             <CardBody className="space-y-2">
               {(d.stages ?? []).map((s, i) => (
                 <Disclosure key={i} title={`${i + 1}. ${s.stage}`} meta={s.duration_ms != null ? ms(s.duration_ms) : undefined} defaultOpen={i === 0}>

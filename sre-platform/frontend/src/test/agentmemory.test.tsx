@@ -135,7 +135,7 @@ describe("AgentMemoryPage", () => {
     await u.click(await screen.findByText("fts_fingerprint"));
     expect(await screen.findByText(/not_applicable — embedding kullanılmıyor/)).toBeInTheDocument();
     expect(screen.getByText("2. namespace_filter")).toBeInTheDocument();
-    expect(screen.getByText(/untrusted ve doğrulanmamış/)).toBeInTheDocument();
+    expect(screen.getAllByText(/untrusted ve doğrulanmamış/).length).toBeGreaterThan(0);
   });
 
   it("Retrieval: Agent Trace bağlantısı kaydı doğrudan açar, listeyi run'a daraltır ve zaman aralığı uygulamaz", async () => {
@@ -165,19 +165,55 @@ describe("AgentMemoryPage", () => {
     // tıklamadan: pipeline kaydı açık
     expect(await screen.findByText("2. namespace_filter")).toBeInTheDocument();
     // yapılandırılmış sorgu: soru ve dolu filtreler görünür, boş olanlar görünmez
-    expect(screen.getByText("Son 5 dakikada neler oldu")).toBeInTheDocument();
-    expect(screen.getByText("pool_saturation")).toBeInTheDocument();
+    expect(screen.getAllByText("Son 5 dakikada neler oldu").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("pool_saturation").length).toBeGreaterThan(0);
     expect(screen.queryByText(/since_days/)).not.toBeInTheDocument();
     // Search aşaması: gönderilen SQL komutu, süresi ve satır sayısı
     await userEvent.setup().click(screen.getByText("3. search"));
     const sqlBox = await screen.findByRole("region", { name: "Gönderilen SQL komutları" });
     expect(within(sqlBox).getByText(/FROM sre\.agent_episodes WHERE/)).toBeInTheDocument();
     expect(within(sqlBox).getByText("4 satır")).toBeInTheDocument();
+    // adım adım akış: kayıttaki değerler adım sırasıyla; kaydı olmayan adım "kayıt yok", injection gerçek durumuyla
+    const flow = screen.getByRole("list", { name: "adım adım akış" });
+    expect(within(flow).getByText("recall node'u başlar")).toBeInTheDocument();
+    expect(within(flow).getByText("checkin-service")).toBeInTheDocument();
+    expect(within(flow).getByText("1 kayıt")).toBeInTheDocument();
+    expect(within(flow).getByText("Ranking: sıralama").parentElement).toHaveTextContent("kayıt yok");
+    expect(within(flow).getByText(/Context injection/).parentElement).toHaveTextContent("çalıştı");
     const urls = f.mock.calls.map((c) => String(c[0]));
     const listUrl = urls.find((x) => x.includes("/api/memory/retrievals?"))!;
     expect(listUrl).toContain("run_id=chat-1");
     expect(listUrl).not.toContain("range=");
     // kayıt penceresi açıkken arka plan erişilebilirlik ağacından gizlenir
     expect(screen.getByRole("button", { name: "Run filtresini kaldır", hidden: true })).toHaveTextContent("chat-1");
+  });
+
+  it("Retrieval akışı: retrieval kapalıysa arama ve sonraki adımlar 'atlandı' görünür; guardrail ihlali gösterilir", async () => {
+    const base = {
+      retrieval_id: "r2", ts: "2026-11-25T10:00:00Z", agent_id: "sre-agent", origin: "agent", run_id: "chat-2", thread_id: "t1", trace_id: null, node: "recall",
+      strategy: "fts_fingerprint", namespaces: [], memory_types: [], top_k: 5, returned_count: 0, empty: true, duration_ms: 2, status: "ok", error: null,
+      injection_status: null, injected_tokens: null, filters: {}, query: { question: "geçen hafta ne oldu" }, selected: [], excluded: [], injection: null,
+      query_embedding: { status: "not_applicable", note: "-" }, events: [],
+    };
+    const { RetrievalFlow } = await import("@/features/memory/RetrievalFlow");
+    const off = { ...base, guardrail: null, stages: [
+      { stage: "query", status: "ok", output: {} },
+      { stage: "namespace_filter", status: "ok", input: { requested: ["investigations", "runbooks"] }, output: { scope: [], removed: ["investigations", "runbooks"], reason: "Settings: memory türü / retrieval kapalı" } },
+      { stage: "metadata_filter", status: "ok", output: { rules: ["episode similarity ≥ 0.35"] } },
+      { stage: "search", status: "skipped", output: { reason: "retrieval kapalı" } },
+    ] } as RetrievalDetail;
+    const v = wrap(<RetrievalFlow d={off} />);
+    expect(screen.getByText(/Search: kaynaklar/).parentElement).toHaveTextContent("atlandı");
+    expect(screen.getByText(/Guardrails: memory_read/).parentElement).toHaveTextContent("atlandı");
+    expect(screen.getByText("İncelemeler, Runbook'lar", { selector: "span.text-st-critical" })).toBeInTheDocument();
+    v.unmount();
+    const hit = { ...base, selected: [{ ref: "ep:1", title: "pool", source: "episodes", similarity: 0.62 }],
+      guardrail: { evaluations: 3, by_decision: { passed: 2, blocked: 1 }, policies: ["memory_poisoning"], violations: [{ policy_key: "memory_poisoning", decision: "blocked", reason: "talimat içeriyor", count: 1 }] },
+      stages: [{ stage: "search", status: "ok", duration_ms: 8, output: { counts: { episodes: 1 }, sql: [] } },
+        { stage: "ranking", status: "ok", output: { method: { episodes: "similarity" }, similarity: [{ ref: "ep:1", similarity: 0.62 }], reranking: "implement edilmedi" } }] } as RetrievalDetail;
+    wrap(<RetrievalFlow d={hit} />);
+    expect(screen.getByText(/Guardrails: memory_read/).parentElement).toHaveTextContent("hata");
+    expect(screen.getByText(/talimat içeriyor/)).toBeInTheDocument();
+    expect(screen.getByLabelText("episode benzerlik skorları")).toHaveTextContent("0,62");
   });
 });

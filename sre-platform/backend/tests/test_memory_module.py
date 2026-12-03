@@ -242,6 +242,10 @@ def test_chat_history_retrieval_events_and_untrusted_exclusion(api_settings, tmp
     assert rets, "history turu retrieval kaydı üretmeli"
     rr = rets[0]
     assert rr.thread_id == str(r["tid"]) and rr.strategy == "fts_fingerprint"
+    # adım adım akış: retrieval kaydı run'ın memory_read guardrail özetini de taşır
+    gr = r["det"]["guardrail"]
+    assert set(gr) == {"evaluations", "by_decision", "policies", "violations"}
+    assert gr["evaluations"] == sum(gr["by_decision"].values())
     assert [st["stage"] for st in rr.stages][:3] == ["query", "namespace_filter", "metadata_filter"]
     # Search aşaması: gerçekten gönderilen SQL komutları (şablon); parametre değeri ve soru metni kayıtta yok
     sql = next(st for st in rr.stages if st["stage"] == "search")["output"]["sql"]

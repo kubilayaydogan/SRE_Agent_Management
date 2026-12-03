@@ -272,6 +272,8 @@ export interface WorkingMemory {
 
 export interface RetrievalRow {
   retrieval_id: string;
+  /** Aramayı başlatan soru (ilk 200 karakter); kayıtta yoksa null. */
+  question?: string | null;
   ts: string;
   agent_id: string;
   origin: string;
@@ -302,6 +304,8 @@ export interface RetrievalDetail extends RetrievalRow {
   injection: Record<string, unknown> | null;
   query_embedding: { status: string; note: string };
   events: MemoryEventRow[];
+  /** Run'ın Guardrails memory_read aşaması; run kimliği yoksa null. */
+  guardrail?: { evaluations: number; by_decision: Record<string, number>; policies: string[]; violations: { policy_key: string; decision: string; reason: string | null; count: number }[] } | null;
 }
 
 export interface MemoryEventRow {

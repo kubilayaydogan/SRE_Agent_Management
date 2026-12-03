@@ -652,7 +652,8 @@ async def get_event(s: AsyncSession, eid: str, *, user, admin: bool) -> dict | N
 # Retrieval kaydını API sözlüğüne çevirir.
 def retrieval_out(r: MemoryRetrieval, full: bool = False) -> dict:
     inj = r.injection or {}
-    d = {"retrieval_id": str(r.id), "ts": _iso(r.ts), "agent_id": r.agent_id, "origin": r.origin,
+    q = r.query.get("question") if isinstance(r.query, dict) else r.query
+    d = {"question": str(q)[:200] if q else None, "retrieval_id": str(r.id), "ts": _iso(r.ts), "agent_id": r.agent_id, "origin": r.origin,
          "run_id": r.run_id, "thread_id": r.thread_id, "trace_id": r.trace_id, "node": r.node,
          "strategy": r.strategy, "namespaces": r.namespaces, "memory_types": r.memory_types, "top_k": r.top_k,
          "returned_count": r.returned_count, "empty": r.empty, "duration_ms": r.duration_ms, "status": r.status,
@@ -699,7 +700,25 @@ async def get_retrieval(s: AsyncSession, rid: str, *, user, admin: bool) -> dict
     evs = (await s.execute(select(MemoryEvent).where(MemoryEvent.retrieval_id == r.id)
                            .order_by(MemoryEvent.ts))).scalars()
     out["events"] = [event_out(e) for e in evs]
+    out["guardrail"] = await _memory_read(s, r.run_id)
     return out
+
+
+# Run'ın Guardrails memory_read aşaması: toplam değerlendirme ve geçmeyen kayıtlar. Run kimliği yoksa None.
+async def _memory_read(s: AsyncSession, run_id: str | None) -> dict | None:
+    if not run_id:
+        return None
+    from ..db.models import GuardrailEvaluation as G
+    rows = (await s.execute(select(G.policy_key, G.decision, G.reason, func.sum(G.count))
+                            .where(G.run_id == run_id, G.stage == "memory_read")
+                            .group_by(G.policy_key, G.decision, G.reason).order_by(G.policy_key))).all()
+    by: dict[str, int] = {}
+    for _, d, _, n in rows:
+        by[d] = by.get(d, 0) + int(n or 0)
+    return {"evaluations": sum(by.values()), "by_decision": by,
+            "policies": sorted({k for k, *_ in rows}),
+            "violations": [{"policy_key": k, "decision": d, "reason": why, "count": int(n or 0)}
+                           for k, d, why, n in rows if d != "passed"]}
 
 
 # Kullanıcının admin olup olmadığını döner.
