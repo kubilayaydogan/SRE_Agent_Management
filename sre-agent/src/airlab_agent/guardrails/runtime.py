@@ -5,8 +5,8 @@ taşır. asyncio görevleri ve `asyncio.to_thread` context'i kopyalar; MCP gatew
 context'iyle başlar (middleware ile aynı model). Koşu bağlamı yoksa süreç genelindeki son snapshot (yoksa yerleşik
 katalog) kullanılır ve kayıt üretilmez; mandatory policy'ler yine uygulanır.
 
-Kayıt: geçen (passed) değerlendirmeler koşu başına (policy, stage) toplanır (sayı, süre, histogram) ve koşu sonunda tek
-satır yazılır; geçmeyenler tek tek, güvenli snapshot'larla yazılır. Sink hatası koşuyu etkilemez (sayılır).
+Kayıt: geçen (passed) değerlendirmeler koşu başına (policy, stage, node) toplanır (sayı, süre, histogram) ve koşu
+sonunda tek satır yazılır; geçmeyenler tek tek, güvenli snapshot'larla yazılır. Sink hatası koşuyu etkilemez (sayılır).
 """
 from __future__ import annotations
 
@@ -28,6 +28,9 @@ from .model import (EvalContext, Evaluation, GuardrailBlocked, GuardrailTerminat
                     now)
 
 BUCKETS = (0.1, 0.5, 1, 5, 10, 50, 100)            # ms; son kova: ≥100
+# Çalışmakta olan graph node'u. Node içindeki değerlendirmelerin (model, MCP, memory, son metin) kaydına yazılır;
+# policy seçimini etkilemez (yalnız kayıt alanı).
+NODE: ContextVar[str | None] = ContextVar("airlab_guardrail_node", default=None)
 
 
 # Süreyi (ms) histogram kovasının indeksine çevirir.
@@ -104,10 +107,12 @@ class GuardRun:
     def record(self, ev: Evaluation, ctx: EvalContext, before: Any, after: Any) -> None:
         if self.sink is None:
             return
+        if ctx.node is None and NODE.get() is not None:      # node içi değerlendirme: kayda node adı eklenir
+            ctx = replace(ctx, node=NODE.get())
         if ev.decision == "passed" and ev.error is None:
             if not self.engine.config.get("record_passed", True):
                 return
-            k = (ev.policy.key, ev.stage)
+            k = (ev.policy.key, ev.stage, ctx.node)
             with self._lock:
                 a = self.passes.get(k)
                 if a is None:
@@ -130,7 +135,7 @@ class GuardRun:
         if ev.approval_id:
             self._emit(approval_event(ev, ctx, self.engine.config))
 
-    # Toplanan geçen değerlendirmeleri policy ve aşama başına tek satır olarak yazar.
+    # Toplanan geçen değerlendirmeleri policy, aşama ve node başına tek satır olarak yazar.
     def flush_passes(self) -> None:
         with self._lock:
             items, self.passes = list(self.passes.values()), {}
@@ -296,19 +301,52 @@ def guard_node(name: str, fn: Callable) -> Callable:
         # Async node'u guardrail kontrolleri arasında çalıştırır.
         @functools.wraps(fn)
         async def anode(state, *a, **kw):
-            node_start(name)
-            out = await fn(state, *a, **kw)
-            node_end(name)
-            return out
+            tok = NODE.set(name)
+            try:
+                node_start(name)
+                out = await fn(state, *a, **kw)
+                node_end(name)
+                return out
+            finally:
+                NODE.reset(tok)
         return anode
 
     # Sync node'u guardrail kontrolleri arasında çalıştırır.
     @functools.wraps(fn)
     def node(state, *a, **kw):
-        node_start(name)
-        out = fn(state, *a, **kw)
-        node_end(name)
-        return out
+        tok = NODE.set(name)
+        try:
+            node_start(name)
+            out = fn(state, *a, **kw)
+            node_end(name)
+            return out
+        finally:
+            NODE.reset(tok)
+    return node
+
+
+# Node'u sarmadan yalnız adını bağlama yazar (node_start / node_end değerlendirmesi yapılmaz). Sohbet graph'ı gibi
+# guard_node kullanmayan graph'larda node içi değerlendirmelerin kaydına node adını ekler.
+def name_node(name: str, fn: Callable) -> Callable:
+    if inspect.iscoroutinefunction(fn):
+        # Async node'u adı bağlamdayken çalıştırır.
+        @functools.wraps(fn)
+        async def anode(state, *a, **kw):
+            tok = NODE.set(name)
+            try:
+                return await fn(state, *a, **kw)
+            finally:
+                NODE.reset(tok)
+        return anode
+
+    # Sync node'u adı bağlamdayken çalıştırır.
+    @functools.wraps(fn)
+    def node(state, *a, **kw):
+        tok = NODE.set(name)
+        try:
+            return fn(state, *a, **kw)
+        finally:
+            NODE.reset(tok)
     return node
 
 

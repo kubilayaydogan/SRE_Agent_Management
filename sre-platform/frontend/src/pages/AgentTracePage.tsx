@@ -8,6 +8,7 @@ import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-r
 import { useQueryClient } from "@tanstack/react-query";
 import { JsonView, pathPrefixes } from "@/components/JsonView";
 import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
+import { NodeGuardrails } from "@/features/agenttrace/NodeGuardrails";
 import { describeStateKey, stateValueHint } from "@/features/agenttrace/stateGlossary";
 import { orderState } from "@/features/agenttrace/stateOrder";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
@@ -1376,6 +1377,8 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
     { value: "diff", label: `Diff${n.diff.available ? ` (${n.diff.changes.length})` : ""}` },
     // yalnız explain node'unda: hazırlanan rapor ve modele gönderilen payload
     ...(n.explain_report || n.node === "explain" ? [{ value: "report", label: "Rapor ve payload" }] : []),
+    // guardrail'in bu node'da yaptıkları; alanı dönmeyen eski backend'de sekme çıkmaz
+    ...(n.guardrails !== undefined ? [{ value: "guardrails", label: `Guardrails${n.guardrails ? ` (${n.guardrails.checks})` : ""}` }] : []),
   ];
   return (
     <div>
@@ -1490,6 +1493,9 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
             </Notice>
           )}
           <SnapshotView title="Node Update (node'un döndürdüğü değer)" s={n.update} order={{ node: n.node, lead: true }} />
+        </TabPanel>
+        <TabPanel value="guardrails">
+          <NodeGuardrails g={n.guardrails} node={n.node} />
         </TabPanel>
         <TabPanel value="report">
           {n.explain_report ? (

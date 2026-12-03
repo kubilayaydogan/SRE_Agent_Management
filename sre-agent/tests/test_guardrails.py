@@ -449,3 +449,33 @@ def test_llm_response_evaluation_carries_envelope_id(monkeypatch):
     ex = mw._CallExec(call, "before_model", "wrap_model_call", "after_model")
     assert rt.llm_response_text(call, "yanıt") == "yanıt"
     assert seen["stage"] == "llm_response" and seen["llm_call_id"] == ex.env_id == call.state["_envelope_id"]
+
+
+def test_node_name_recorded_for_checks_inside_node():
+    """guard_node: node içindeki değerlendirmeler node adını taşır; geçenler node başına ayrı satırda toplanır."""
+    got: list = []
+    e = Engine(catalog.builtin_engine_policies(), config={})
+    run, tok = gr.start(e, ctx(), sink=got.append, kill=lambda: {})
+    try:
+        seen = []
+
+        def body(state):
+            seen.append(gr.NODE.get())
+            gr.check("llm_request", {"messages": [("human", "checkin-service latency neden arttı?")], "est_tokens": 10})
+            return {}
+        gr.guard_node("plan", body)({})
+        gr.guard_node("explain", body)({})
+        assert gr.NODE.get() is None and seen == ["plan", "explain"]
+        gr.check("llm_request", {"messages": [("human", "merhaba")], "est_tokens": 2})      # node dışı
+    finally:
+        gr.finish(run, tok)
+    evs = [g for g in got if g.get("_type") == "evaluation"]
+    by_node = {}
+    for g in evs:
+        by_node.setdefault(g["node"], set()).add(g["stage"])
+    assert {"node_start", "llm_request"} <= by_node["plan"] and {"node_start", "llm_request"} <= by_node["explain"]
+    assert "llm_request" in by_node[None] and "node_start" not in by_node[None]
+    # aynı policy iki node'da geçti → iki ayrı satır, her biri kendi sayısıyla
+    llm = [g for g in evs if g["stage"] == "llm_request" and g["decision"] == "passed"]
+    keys = [(g["policy_key"], g["node"]) for g in llm]
+    assert len(keys) == len(set(keys)) and all(g["count"] == 1 for g in llm)

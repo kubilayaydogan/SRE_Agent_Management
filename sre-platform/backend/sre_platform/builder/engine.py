@@ -364,6 +364,7 @@ class Runner:
             await self._emit("agent_thinking", {"step": n.id, "message": f"{n.label or n.type} çalışıyor"})
             await self._emit("agent_node", {**rec})
             try:
+                gr.NODE.set(n.id)                   # node içi guardrail değerlendirmelerinin kaydına node adı
                 gr.node_start(n.id)
                 upd, extra = await fn(n, dict(state.get("vars") or {}))
                 gr.node_end(n.id)

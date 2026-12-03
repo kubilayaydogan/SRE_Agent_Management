@@ -492,10 +492,9 @@ class ChatOrchestrator:
                                               "respond": respond}, {"after_route": after_route})
         g = StateGraph(ChatState)
         from airlab_agent.agent_trace import track_reads      # Agent Trace: node'un okuduğu state alanları
-        g.add_node("route", track_reads(route))
-        g.add_node("investigate", track_reads(investigate))
-        g.add_node("recall", track_reads(recall))
-        g.add_node("respond", track_reads(respond))
+        from airlab_agent.guardrails.runtime import name_node  # Guardrails: node içi değerlendirmeye node adı
+        for nm, f in (("route", route), ("investigate", investigate), ("recall", recall), ("respond", respond)):
+            g.add_node(nm, name_node(nm, track_reads(f)))
         g.add_edge(START, "route")
         g.add_conditional_edges("route", after_route, ["investigate", "recall", "respond"])
         g.add_edge("investigate", "recall")

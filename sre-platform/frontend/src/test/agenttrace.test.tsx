@@ -81,6 +81,14 @@ const ana: NodeExec = {
   ...col, node: "analyze", node_exec_id: "t-ana", step: 3,
   before: { ...col.after, event_id: "e6" },
   reads: { keys: ["results"], bulk: false },
+  guardrails: {
+    checks: 5, passed: 4, changed: 1, stopped: 0, other: 0,
+    items: [
+      { id: "g1", run_id: "rep-1", stage: "node_start", phase: "before", policy_key: "loop-guard", policy_name: "Node çalıştırma sınırı", category: "runtime", decision: "passed", enforced: true, severity: "high", reason: null, error: null, count: 1, duration_ms: 0.2, tool: null, model: null },
+      { id: "g2", run_id: "rep-1", stage: "llm_request", phase: "during", policy_key: "pii-mask", policy_name: "Hassas veri maskeleme", category: "privacy", decision: "passed", enforced: true, severity: "high", reason: null, error: null, count: 3, duration_ms: 0.4, tool: null, model: "claude-opus-5-5" },
+      { id: "g3", run_id: "rep-1", stage: "llm_response", phase: "during", policy_key: "risk-consistency", policy_name: "Risk tutarlılığı", category: "output", decision: "sanitized", enforced: true, severity: "medium", reason: "yanıttaki risk değeri hesaplananla tutarsız", error: null, count: 1, duration_ms: 2, tool: null, model: "claude-opus-5-5", matched: [{ type: "band" }], thresholds: {}, changed_fields: ["$.text"], snapshot: { before: { text: "risk kritik" }, after: { text: "…" } } },
+    ],
+  },
   explain_report: { report: { id: "rep-1", risk: { overall: { score: 72 } }, evidence: [] }, llm_payload: { risk: { overall: { score: 72 } }, status: "complete" }, sent_to_llm: true, event_id: "e99" },
   update: { captured: true, truncated: false, value: { attribution: { mechanism: "row_lock" } }, error: null, event_id: "e7" },
   after: { captured: true, truncated: false, value: { results, attribution: { mechanism: "row_lock" } }, combined: false, step_node_exec_ids: ["t-ana"], event_id: "e8" },
@@ -136,6 +144,17 @@ describe("AgentTracePage", () => {
     expect(outResults).not.toHaveAttribute("data-bold");
     expect(screen.getByText(/^attribution:/)).toHaveAttribute("data-bold", "true");
     expect(screen.getByText(/node'un adıyla okuduğu alanlar \(1\)/)).toBeInTheDocument();
+    // Guardrails sekmesi: node başlamadan önce / çalışırken / bittikten sonra
+    await userEvent.click(screen.getByRole("tab", { name: "Guardrails (5)" }));
+    expect(await screen.findByText(/5 kontrol çalıştı: 4 geçti, 1 içeriği değiştirdi\./)).toBeInTheDocument();
+    const during = within(screen.getByRole("region", { name: "Node çalışırken" }));
+    expect(during.getByText("Risk tutarlılığı")).toBeInTheDocument();
+    expect(during.getByText("düzeltildi")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Node başlamadan önce" })).getByText("Node çalıştırma sınırı")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Node bittikten sonra" })).getByText(/kontrol yok/)).toBeInTheDocument();
+    await userEvent.click(during.getByRole("button", { name: "ayrıntı" }));
+    expect(await screen.findByText("Önce (maskeli)")).toBeInTheDocument();
+    expect(screen.getByText(/Değişen alanlar: \$\.text/)).toBeInTheDocument();
     // Rapor ve payload sekmesi: yalnız kaydı olan node'da (collect'te yoktu)
     await userEvent.click(screen.getByRole("tab", { name: "Rapor ve payload" }));
     expect(await screen.findByText("Hazırlanan rapor (taslak)")).toBeInTheDocument();

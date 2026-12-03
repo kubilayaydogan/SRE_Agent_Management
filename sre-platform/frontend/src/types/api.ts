@@ -881,6 +881,8 @@ export interface NodeExec {
   status: string;
   duration_ms: number | null;
   before: Snapshot;
+  /** Guardrail'in bu node'da yaptıkları. Okunamadıysa null. */
+  guardrails?: NodeGuardrails | null;
   /** Explain node'unun hazırladığı taslak rapor ve modele gönderilen payload. Kayıt yoksa null. */
   explain_report?: { report: unknown; llm_payload: unknown; sent_to_llm: boolean | null; event_id: string } | null;
   /** Node'un adıyla okuduğu üst düzey state alanları. Özellikten önceki run'larda null. */
@@ -898,4 +900,37 @@ export interface TraceCall {
   events: TraceEventFull[];
   /** Aynı çağrının Context Windows kaydı (HTTP denemeleri, kapasite, bileşenler); yoksa null. */
   context_window?: import("@/features/contextwindows/api").CwCallDetail | null;
+}
+
+/** Bir node'daki tek guardrail değerlendirmesi (geçenler policy + aşama başına toplanmış satırdır). */
+export interface NodeGuardrailRow {
+  id: string;
+  run_id: string | null;
+  stage: string;
+  phase: "before" | "during" | "after";
+  policy_key: string;
+  policy_name: string;
+  category: string;
+  decision: string;
+  enforced: boolean;
+  severity: string | null;
+  reason: string | null;
+  error: string | null;
+  count: number;
+  duration_ms: number | null;
+  tool: string | null;
+  model: string | null;
+  matched?: unknown[];
+  thresholds?: Record<string, unknown>;
+  changed_fields?: string[];
+  snapshot?: { before?: unknown; after?: unknown } | null;
+}
+
+export interface NodeGuardrails {
+  items: NodeGuardrailRow[];
+  checks: number;
+  passed: number;
+  changed: number;
+  stopped: number;
+  other: number;
 }

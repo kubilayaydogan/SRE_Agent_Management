@@ -58,6 +58,9 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     async def fn(c, app):
         h = await login(c)
         inv_id, run_id, *_ = await _run(app)
+        from sre_platform.guardrails import runtime as g_rt
+        if g_rt.writer() is not None:                           # guardrail kayıtları arka planda yazılır
+            await g_rt.writer().flush()
         async with transaction(app.state.rt.sm) as s:           # kayıt öncesinden kalma (trace'siz) investigation
             cur = await investigations.get(s, inv_id)
             await investigations.create(s, run_id="legacy-run-1", trigger=Trigger.MANUAL, title="eski",
@@ -103,6 +106,14 @@ def test_analysis_trace_nodes_state_diff_stream_masking(api_settings, tmp_path):
     xr = nodes["explain"]["explain_report"]
     assert xr["report"]["risk"] and xr["llm_payload"]["risk"] == xr["report"]["risk"] and "evidence" not in xr["llm_payload"]
     assert col["explain_report"] is None
+    # guardrail'in node'daki işleri: her node'da başlangıç kontrolü; node içi kontroller de node adını taşır
+    for name, nd in nodes.items():
+        g = nd["guardrails"]
+        assert g is not None and g["checks"] >= g["passed"] >= 1, name
+        assert {i["phase"] for i in g["items"]} <= {"before", "during", "after"}
+        assert any(i["phase"] == "before" and i["stage"] == "node_start" for i in g["items"]), name
+        assert all(i["policy_name"] for i in g["items"])
+    assert any(i["phase"] == "during" for nd in nodes.values() for i in nd["guardrails"]["items"])
     assert col["before"]["captured"] and col["update"]["captured"] and col["after"]["captured"]
     assert "results" not in (col["before"]["value"] or {}) or not col["before"]["value"]["results"]
     assert set(col["update"]["value"]["results"]) == set(col["after"]["value"]["results"])

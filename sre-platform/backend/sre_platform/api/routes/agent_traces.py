@@ -381,6 +381,39 @@ async def _events(s, run_id, *conds) -> list[AgentTraceEvent]:
                                  .order_by(AgentTraceEvent.sequence))).scalars())
 
 
+# Node'un guardrail değerlendirmelerini üç bölüme ayırır: node başlamadan önce, çalışırken, bittikten sonra.
+async def _node_guardrails(s: AsyncSession, run_id: str, node: str | None) -> dict | None:
+    """Kayıtlar `guardrail_evaluations` tablosundan run + node adıyla okunur; geçenler (policy, aşama) başına tek
+    satırdır (`count`). Aynı node bir run'da birden çok kez çalıştıysa kayıtlar tüm çalıştırmalarını kapsar.
+    Okuma hatası node detayını bozmaz (None döner)."""
+    if not node:
+        return None
+    from ...db.models import GuardrailPolicy
+    from ...guardrails.queries import _row
+    try:
+        async with s.begin_nested():
+            ge = GuardrailEvaluation
+            rows = list((await s.execute(select(ge).where(ge.run_id == run_id, ge.node == node)
+                                         .order_by(ge.ts).limit(300))).scalars())
+            names = dict((await s.execute(select(GuardrailPolicy.key, GuardrailPolicy.name).where(
+                GuardrailPolicy.key.in_({r.policy_key for r in rows})))).all()) if rows else {}
+    except Exception:  # noqa: BLE001 — yardımcı bilgi
+        return None
+    items = []
+    for r in rows:
+        d = _row(r, full=r.decision != "passed")
+        d["policy_name"] = names.get(r.policy_key) or r.policy_key
+        d["phase"] = "before" if r.stage == "node_start" else "after" if r.stage == "node_end" else "during"
+        items.append(d)
+    checks = sum(i["count"] or 1 for i in items)
+    passed = sum(i["count"] or 1 for i in items if i["decision"] == "passed")
+    return {"items": items, "checks": checks, "passed": passed,
+            "changed": sum(1 for i in items if i["decision"] in ("redacted", "sanitized")),
+            "stopped": sum(1 for i in items if i["decision"] in ("blocked", "approval_required", "terminated")),
+            "other": sum(1 for i in items if i["decision"] not in ("passed", "redacted", "sanitized", "blocked",
+                                                                   "approval_required", "terminated"))}
+
+
 # Bir node çalıştırmasının State In, Node Update, State Out ve diff bilgisini döner.
 @router.get("/agent-traces/{key}/node-execs/{exec_id}")
 async def node_exec(key: str, exec_id: str, u: User = Depends(perm(P.OBSERVABILITY_READ)),
@@ -409,6 +442,8 @@ async def node_exec(key: str, exec_id: str, u: User = Depends(perm(P.OBSERVABILI
         "status": end.status if end else "running", "duration_ms": end.duration_ms if end else None,
         "before": {"captured": before is not None, "truncated": start.truncated, "value": before,
                    "event_id": str(start.id)},
+        # Guardrail'in bu node'da yaptıkları (başlamadan önce / çalışırken / bittikten sonra)
+        "guardrails": await _node_guardrails(s, run.run_id, start.node),
         # Explain node'unun hazırladığı taslak rapor ve modele gönderilen payload; kayıt yoksa None
         "explain_report": next(({"report": (e.payload or {}).get("report"),
                                  "llm_payload": (e.payload or {}).get("llm_payload"),
