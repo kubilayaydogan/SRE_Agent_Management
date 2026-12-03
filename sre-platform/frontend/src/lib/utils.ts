@@ -41,6 +41,21 @@ export function setDisplayPrefs(p: { timezone?: string; date_format?: DateFormat
   if (p.date_format) display.fmt = p.date_format;
 }
 
+const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+
+/** ISO zaman damgasını "Gün-Ay-Yıl Saat:Dakika" olarak yazar (görüntüleme saat diliminde). Zaman damgası değilse null. */
+export function fmtIsoDmy(v: string): string | null {
+  if (!ISO_TS.test(v)) return null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return null;
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("tr-TR", { timeZone: display.tz, day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(d)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.day}-${p.month}-${p.year} ${p.hour}:${p.minute}`;
+}
+
 export function fmtTime(iso: string | null | undefined, withDate = true): string {
   if (!iso) return NA;
   const d = new Date(iso);

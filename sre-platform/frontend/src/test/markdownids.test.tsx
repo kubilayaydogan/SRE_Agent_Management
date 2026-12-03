@@ -56,3 +56,14 @@ describe("Markdown uygulama adları (RCA)", () => {
     expect(plain.container.textContent).toBe("flightops-service 72 wait ile reservation-service'i bekledi.");
   });
 });
+
+describe("JsonView zaman damgaları", () => {
+  it("ağaçta Gün-Ay-Yıl Saat:Dakika (TSİ) yazar; zaman olmayan metne dokunmaz", async () => {
+    const { JsonView } = await import("@/components/JsonView");
+    const { container } = render(<JsonView value={{ start: "2026-12-03T12:10:00Z", end: "2026-12-03T21:30:00.123456+00:00", note: "2026-12-03 tarihli", n: 5 }} />);
+    expect(container.textContent).toContain('start: "03-12-2026 15:10"');
+    expect(container.textContent).toContain('end: "04-12-2026 00:30"');
+    expect(container.textContent).toContain('note: "2026-12-03 tarihli"');
+    expect(container.querySelector('[title="2026-12-03T12:10:00Z"]')).not.toBeNull();
+  });
+});

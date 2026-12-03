@@ -4,11 +4,12 @@ import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy } from "lucide-react
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button, Input, Segmented } from "@/components/ui/primitives";
-import { cn } from "@/lib/utils";
+import { cn, fmtIsoDmy } from "@/lib/utils";
 
 type Mode = "tree" | "raw";
 
-const scalarText = (v: unknown) => (typeof v === "string" ? JSON.stringify(v) : String(v));
+/** Ağaçta yazılan değer. Zaman damgaları okunur biçimde ("03-12-2026 15:27") gösterilir; Ham JSON özgün değeri korur. */
+const scalarText = (v: unknown) => (typeof v === "string" ? JSON.stringify(fmtIsoDmy(v) ?? v) : String(v));
 
 /** Metinde aranan ifadenin kaç kez geçtiği (büyük/küçük harf ayrımı yok; q küçük harfli gelir). */
 function occurrences(text: string, q: string): number {
@@ -50,7 +51,7 @@ function Hi({ text, q }: { text: string; q: string }) {
 function Scalar({ v, q }: { v: unknown; q: string }) {
   const cls = v === null ? "text-muted" : typeof v === "string" ? "text-st-good-ink" : typeof v === "number" ? "text-accent-text" : "text-st-warning-ink";
   return (
-    <span className={cn("break-all", cls)}>
+    <span className={cn("break-all", cls)} title={typeof v === "string" && fmtIsoDmy(v) ? v : undefined}>
       <Hi text={scalarText(v)} q={q} />
     </span>
   );
