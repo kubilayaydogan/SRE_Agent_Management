@@ -3,6 +3,7 @@
 import {
   Background,
   BackgroundVariant,
+  ConnectionMode,
   Controls,
   Handle,
   MarkerType,
@@ -29,7 +30,7 @@ import { toast } from "sonner";
 import { useTheme } from "@/lib/theme";
 import { cn, fmtDuration } from "@/lib/utils";
 import { NODE_TR, SLOTS, SLOT_LABEL, type Definition, type Issue, type ResolvedModel, type SlotName, type WfEdge, type WfNode } from "./api";
-import { connectionProblem, slotProblem, structureHints, type Hint } from "./guide";
+import { connectionProblem, resolveConnection, slotProblem, structureHints, type Hint } from "./guide";
 
 const SLOT_TYPES = new Set<string>(SLOTS.map((s) => `sre_${s}`));
 
@@ -112,7 +113,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
       )}
       title={issues.map((i) => `${i.severity === "error" ? "Hata" : "Uyarı"}: ${i.message}`).join("\n") || undefined}
     >
-      {n.type !== "start" && !subOf && <Handle type="target" position={Position.Left} style={isInv ? { top: 34 } : undefined} title="Giriş: önceki adımın çıkışını buraya bırakın" className="!size-3 !bg-ink-2" />}
+      {n.type !== "start" && !subOf && <Handle id="in" type="target" position={Position.Left} style={isInv ? { top: 34 } : undefined} title="Giriş: önceki adımın çıkışını buraya bırakın" className="!size-3 !bg-ink-2" />}
       {SLOT_TYPES.has(n.type) && (
         <Handle id="slot" type="target" position={Position.Left} style={{ top: 14 }} title="Alt adım girişi: Investigate node'undaki aynı adlı alandan buraya bağlayın" className="!size-3 !rounded-sm !bg-accent" />
       )}
@@ -170,7 +171,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
             >
               <span className="w-12 shrink-0 font-medium text-ink">{SLOT_LABEL[s]}</span>
               <span className={cn("min-w-0 flex-1 truncate", slots?.[s] ? "text-accent-text" : "text-muted")}>{slots?.[s] ?? "varsayılan"}</span>
-              <Handle id={`slot:${s}`} type="source" position={Position.Right} className={cn("!size-2.5 !rounded-sm", slots?.[s] ? "!bg-accent" : "!bg-line-strong")} />
+              <Handle id={`slot:${s}`} type="source" position={Position.Right} className={cn("!size-3 !rounded-sm", slots?.[s] ? "!bg-accent" : "!bg-ink-2")} />
             </div>
           ))}
           <div className="h-1" />
@@ -184,7 +185,7 @@ function AgentNode({ data, selected }: NodeProps<FlowNode>) {
           <span className="pointer-events-none absolute -right-9 top-[63%] text-2xs text-st-critical-ink">false</span>
         </>
       ) : (
-        n.type !== "result" && !subOf && <Handle type="source" position={Position.Right} style={isInv ? { top: 34 } : undefined} title="Çıkış: sürükleyip bir sonraki adımın girişine bırakın" className="!size-3 !bg-ink-2" />
+        n.type !== "result" && !subOf && <Handle id="out" type="source" position={Position.Right} style={isInv ? { top: 34 } : undefined} title="Çıkış: sürükleyip bir sonraki adımın girişine bırakın" className="!size-3 !bg-ink-2" />
       )}
     </div>
   );
@@ -222,7 +223,8 @@ function toFlowEdge(e: WfEdge): Edge {
     id: e.id,
     source: e.source,
     target: e.target,
-    sourceHandle: e.branch ?? undefined,
+    sourceHandle: e.branch ?? "out",
+    targetHandle: "in",
     label: e.branch ?? undefined,
     markerEnd: { type: MarkerType.ArrowClosed },
     className: e.branch === "false" ? "stroke-st-critical" : undefined,
@@ -297,26 +299,32 @@ function Inner(p: CanvasProps) {
   );
 
   const onConnect = useCallback(
-    (c: Connection) => {
-      if (p.readOnly || !c.source || !c.target) return;
-      // Investigate alt adım alanı: akış bağlantısı değildir; alana aynı türden tek node bağlanır
-      if (c.sourceHandle?.startsWith("slot:") || c.targetHandle === "slot") {
-        const slot = c.sourceHandle?.startsWith("slot:") ? (c.sourceHandle.slice(5) as SlotName) : null;
-        const def = { workflow: { nodes: p.nodes, edges: p.edges } } as Definition;
-        const problem = !slot
-          ? "Alt adım girişine yalnız Investigate node'unun altındaki alanlardan bağlanılır."
-          : c.targetHandle !== "slot" && !SLOT_TYPES.has(p.nodes.find((n) => n.id === c.target)?.type ?? "")
-            ? "Alt adım alanına yalnız Plan, Collect, Analyze, Extra Evidence, Explain ya da Finalize node'u bağlanır."
-            : slotProblem(def, c.source, c.target, slot);
-        if (problem || !slot) {
-          toast.warning("Bu bağlantı yapılamaz", { description: problem ?? "" });
-          return;
-        }
-        const keep = p.edges.filter((e) => !(e.slot && ((e.source === c.source && e.slot === slot) || e.target === c.target)));
-        p.onChange(p.nodes, [...keep, { id: `s_${c.source}_${slot}`.slice(0, 80), source: c.source, target: c.target, branch: null, slot }]);
+    (raw: Connection) => {
+      if (p.readOnly || !raw.source || !raw.target) return;
+      // Bağlantı hangi uçtan başlatılırsa başlatılsın aynı yorumlanır (ör. Plan node'undan Investigate alanına ya da tersi)
+      const r = resolveConnection(raw);
+      if (r.kind === "error") {
+        toast.warning("Bu bağlantı yapılamaz", { description: r.message });
         return;
       }
-      const branch = c.sourceHandle === "true" || c.sourceHandle === "false" ? c.sourceHandle : null;
+      // Investigate alt adım alanı: akış bağlantısı değildir; alana aynı türden tek node bağlanır
+      if (r.kind === "slot") {
+        const slot = r.slot as SlotName;
+        const def = { workflow: { nodes: p.nodes, edges: p.edges } } as Definition;
+        const problem = !SLOT_TYPES.has(p.nodes.find((n) => n.id === r.target)?.type ?? "")
+          ? "Alt adım alanına yalnız Plan, Collect, Analyze, Extra Evidence, Explain ya da Finalize node'u bağlanır."
+          : slotProblem(def, r.source, r.target, slot);
+        if (problem) {
+          toast.warning("Bu bağlantı yapılamaz", { description: problem });
+          return;
+        }
+        const keep = p.edges.filter((e) => !(e.slot && ((e.source === r.source && e.slot === slot) || e.target === r.target)));
+        p.onChange(p.nodes, [...keep, { id: `s_${r.source}_${slot}`.slice(0, 80), source: r.source, target: r.target, branch: null, slot }]);
+        toast.success(`${SLOT_LABEL[slot]} alt adımı bağlandı`, { description: "Investigate bu adımı bağlı node'un ayarlarıyla çalıştırır." });
+        return;
+      }
+      const c = { source: r.source, target: r.target };
+      const branch = r.branch;
       // Neden bağlanamadığını açıkla (sessizce reddetme); aynı çıkıştaki eski bağlantı yeni hedefle değişir
       const rest0 = p.edges.filter((e) => !(e.source === c.source && !e.slot && (e.branch ?? null) === branch));
       const problem = connectionProblem({ workflow: { nodes: p.nodes, edges: rest0 } } as Definition, c.source, c.target, branch);
@@ -356,6 +364,8 @@ function Inner(p: CanvasProps) {
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
+        connectionMode={ConnectionMode.Loose}
+        connectionRadius={36}
         onPaneClick={() => p.onSelect(null)}
         nodesDraggable={!p.readOnly}
         nodesConnectable={!p.readOnly}

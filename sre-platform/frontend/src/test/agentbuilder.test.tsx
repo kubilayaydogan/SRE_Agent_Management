@@ -8,7 +8,7 @@ import AgentBuilderPage from "@/pages/AgentBuilderPage";
 import InvestigatePage from "@/pages/InvestigatePage";
 import { AuthProvider } from "@/services/auth";
 import { tokenStore } from "@/services/api";
-import { availableVars, checklist, connectionProblem, slotProblem, structureHints, TEMPLATES } from "@/features/agentbuilder/guide";
+import { availableVars, checklist, connectionProblem, resolveConnection, slotProblem, structureHints, TEMPLATES } from "@/features/agentbuilder/guide";
 import { SYSTEM_AGENT_ID, type AgentDetail, type AgentSummary, type Catalog, type Definition } from "@/features/agentbuilder/api";
 
 function json(data: unknown, status = 200) {
@@ -262,6 +262,15 @@ describe("Agent Builder rehberi", () => {
         ],
       },
     };
+    // bağlantı yönünden bağımsız: Plan node'undan alana, alandan Plan node'una ya da node'un herhangi bir ucuna
+    const want = { kind: "slot", source: "inv", target: "plan", slot: "plan" };
+    expect(resolveConnection({ source: "inv", sourceHandle: "slot:plan", target: "plan", targetHandle: "slot" })).toEqual(want);
+    expect(resolveConnection({ source: "plan", sourceHandle: "out", target: "inv", targetHandle: "slot:plan" })).toEqual(want);
+    expect(resolveConnection({ source: "plan", sourceHandle: "in", target: "inv", targetHandle: "slot:plan" })).toEqual(want);
+    expect(resolveConnection({ source: "plan", sourceHandle: "slot", target: "inv", targetHandle: "slot:plan" })).toEqual(want);
+    expect(resolveConnection({ source: "b", sourceHandle: "in", target: "a", targetHandle: "true" })).toEqual({ kind: "flow", source: "a", target: "b", branch: "true" });
+    expect(resolveConnection({ source: "a", sourceHandle: "out", target: "b", targetHandle: "out" }).kind).toBe("error");
+    expect(resolveConnection({ source: "a", sourceHandle: "out", target: "plan", targetHandle: "slot" }).kind).toBe("error");
     expect(slotProblem(def, "inv", "col", "collect")).toBeNull();
     expect(slotProblem(def, "inv", "col", "plan")).toMatch(/yalnız plan adımının/);
     expect(slotProblem(def, "start", "col", "collect")).toMatch(/yalnız Investigate/);

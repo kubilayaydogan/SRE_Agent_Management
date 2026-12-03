@@ -204,6 +204,31 @@ export const SRE_OUTPUTS: Record<string, OutField[]> = {
 };
 
 // ---------------------------------------------------------------- bağlantı kuralları
+export type Resolved =
+  | { kind: "slot"; source: string; target: string; slot: string }
+  | { kind: "flow"; source: string; target: string; branch: "true" | "false" | null }
+  | { kind: "error"; message: string };
+
+/**
+ * Canvas'ta çizilen bağlantıyı yönünden bağımsız yorumlar: kullanıcı hangi uçtan başlarsa başlasın aynı sonuç çıkar.
+ * Uçlar: "out" / "true" / "false" (çıkış), "in" (giriş), "slot:<alan>" (Investigate alanı), "slot" (alt adım girişi).
+ */
+export function resolveConnection(c: { source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }): Resolved {
+  const a = { node: c.source, h: c.sourceHandle ?? "out" };
+  const b = { node: c.target, h: c.targetHandle ?? "in" };
+  const isSlot = (h: string) => h.startsWith("slot:");
+  if (isSlot(a.h) || isSlot(b.h)) {
+    if (isSlot(a.h) && isSlot(b.h)) return { kind: "error", message: "İki alt adım alanı birbirine bağlanamaz; alanı bir Plan, Collect, Analyze, Extra Evidence, Explain ya da Finalize node'una bağlayın." };
+    const [inv, sub] = isSlot(a.h) ? [a, b] : [b, a];
+    return { kind: "slot", source: inv.node, target: sub.node, slot: inv.h.slice(5) };
+  }
+  if (a.h === "slot" || b.h === "slot") return { kind: "error", message: "Mavi kare alt adım girişidir: Investigate node'undaki “Alt adımlar” satırının sağındaki noktadan bağlayın." };
+  const out = (h: string) => h === "out" || h === "true" || h === "false";
+  if (out(a.h) === out(b.h)) return { kind: "error", message: "Bir node'un çıkışını (sağdaki nokta) diğerinin girişine (soldaki nokta) bağlayın." };
+  const [s, t] = out(a.h) ? [a, b] : [b, a];
+  return { kind: "flow", source: s.node, target: t.node, branch: s.h === "true" || s.h === "false" ? s.h : null };
+}
+
 /** Investigate alt adım alanına bağlantı kurulamıyorsa nedenini döner. */
 export function slotProblem(def: Definition, source: string, target: string, slot: string): string | null {
   const s = def.workflow.nodes.find((n) => n.id === source);
