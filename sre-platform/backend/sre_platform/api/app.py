@@ -267,8 +267,9 @@ def create_app(settings: PlatformSettings | None = None, *, runtime_factory=None
     from .routes import agent, agents, auth, catalog, agent_traces, context_windows, mcp_calls, memory, middleware, records
     from .routes import guardrails as guardrail_routes
     from .routes import settings as settings_routes
+    from .routes import evaluations as evaluation_routes
     for r in (auth.router, catalog.router, catalog.system, agent.router, records.router, mcp_calls.router, agent_traces.router,
               memory.router, middleware.router, context_windows.router, agents.router, guardrail_routes.router,
-              settings_routes.router):
+              settings_routes.router, evaluation_routes.router):
         app.include_router(r, prefix="/api")
     return app

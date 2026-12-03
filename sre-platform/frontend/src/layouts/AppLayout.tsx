@@ -82,6 +82,7 @@ const NAV: { group: string | null; items: NavItem[] }[] = [
     // Bir run'ın nasıl çalıştığını gösteren kayıt sayfaları (salt okunur)
     group: "Gözlem",
     items: [
+      { to: "/evaluation", label: "Agent Evaluation", icon: Gauge, role: "sre" },
       { to: "/agent-trace", label: "Agent Trace", icon: Network, role: "sre" },
       { to: "/llm", label: "LLM Monitoring", icon: Gauge, role: "sre" },
       { to: "/mcp-calls", label: "MCP Çağrıları", icon: Plug, role: "sre" },
