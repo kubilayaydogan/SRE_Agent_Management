@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Float, and_, cast, func, or_, select, true
+from sqlalchemy import Float, and_, cast, func, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from airlab_agent import middleware as mw
 from airlab_agent.agent_trace import state_diff
 from airlab_agent.redact import redact
 
+from ..db.models import GuardrailEvaluation as G
 from ..db.models import MiddlewareExecution as E
 from . import service
 
@@ -239,7 +240,9 @@ async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
     rows = list((await s.execute(select(E).where(E.run_id == run_id, visible(viewer)).order_by(E.sequence))).scalars())
     if not rows:
         raise service.MiddlewareError(404, "bu run için middleware kaydı yok")
-    nodes = {str(r.id): {**view(r), "children": []} for r in rows}
+    nodes = {str(r.id): {**_tview(r), "children": []} for r in rows}
+    for cid, items in (await _guardrails(s, rows)).items():
+        nodes[cid]["guardrails"] = items
     roots = []
     for r in rows:
         n = nodes[str(r.id)]
@@ -266,6 +269,39 @@ async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
             "config_versions": (root.extra or {}).get("config_versions") if root else None,
             "lost_records": (root.extra or {}).get("lost_records") if root else None,
             "ordering": "sequence + parent_execution_id (zaman damgası değil)"}
+
+
+# Timeline düğümü: kayıt + `extra` içindeki süre ayrımı (wrap giriş / çıkış, çağrı toplamı).
+def _tview(r: E) -> dict:
+    x = r.extra or {}
+    call = r.entry_type == "call"
+    return {**view(r), "pre_ms": _f(x.get("pre_ms")), "post_ms": _f(x.get("post_ms")),
+            "total_ms": _f(x.get("total_ms")) if call else None, "stream": bool(x.get("stream")) if call else None,
+            "attempts": len(x["attempts"]) if call and isinstance(x.get("attempts"), list) else None,
+            "guardrails": []}
+
+
+# Çağrı zarflarına bağlı guardrail değerlendirmelerini döner (zarf kimliği → liste).
+async def _guardrails(s: AsyncSession, rows: list[E]) -> dict[str, list[dict]]:
+    """Yalnız `passed` olmayan değerlendirmeler: geçenler run başına (policy, stage) tek satırda toplandığı için tek
+    bir çağrıya bağlanamaz. Middleware'e bağlı (`bound_to = middleware:*`) kayıtlar zaten middleware satırıdır."""
+    calls = [r for r in rows if r.entry_type == "call"]
+    llm = {str(r.id): str(r.id) for r in calls if r.target_kind == "model"}
+    mcp = {r.tool_call_id: str(r.id) for r in calls if r.target_kind == "tool" and r.tool_call_id}
+    conds = ([G.llm_call_id.in_(list(llm))] if llm else []) + ([G.mcp_call_id.in_(list(mcp))] if mcp else [])
+    if not conds:
+        return {}
+    out: dict[str, list[dict]] = {}
+    for g in (await s.execute(select(G).where(
+            or_(*conds), G.decision != "passed",
+            or_(G.bound_to.is_(None), not_(G.bound_to.like("middleware:%")))).order_by(G.ts))).scalars():
+        cid = llm.get(g.llm_call_id or "") or mcp.get(g.mcp_call_id or "")
+        if cid:
+            out.setdefault(cid, []).append({
+                "evaluation_id": str(g.id), "stage": g.stage, "policy_key": g.policy_key, "decision": g.decision,
+                "enforced": g.enforced, "severity": g.severity, "reason": g.reason, "code": g.code,
+                "duration_ms": _f(g.duration_ms)})
+    return out
 
 
 # Zaman aralığı örtüşen (eşzamanlı çalışan) tool çağrılarını gruplar.

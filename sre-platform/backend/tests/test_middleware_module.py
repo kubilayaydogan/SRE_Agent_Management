@@ -125,6 +125,12 @@ def test_flow_records_timeline_links_and_visibility(api_settings, tmp_path, lg_r
     assert tl["ordering"].startswith("sequence") and walked[0][1]["entry_type"] == "agent"
     seqs = [n["sequence"] for _, n in walked if n["parent_execution_id"] == walked[0][1]["execution_id"]]
     assert seqs == sorted(seqs) and max(d for d, _ in walked) >= 6
+    # timeline: wrap giriş / çıkış süresi, çağrı toplamı, deneme sayısı ve guardrail bağlantı alanı
+    wraps = [n for _, n in walked if n["hook"] == "wrap_tool_call" and n["outcome"] == "continued"]
+    assert wraps and all(n["pre_ms"] is not None and n["post_ms"] is not None for n in wraps)
+    tcalls = [n for _, n in walked if n["entry_type"] == "call"]
+    assert tcalls and all(n["total_ms"] is not None and isinstance(n["guardrails"], list) for n in tcalls)
+    assert any((n["attempts"] or 0) > 1 for n in tcalls)                              # db_conn: timeout → ok
     assert r["one"]["links"]["mcp_call"].startswith("/mcp-calls?call=") and r["one"]["cache"] == "not_supported"
     assert r["one"]["before"] is None and r["one"]["payload_captured"] is False        # varsayılan: yalnız metadata
     assert {i["run_id"] for i in r["runs"]["items"]} >= {r["run_id"], r["chat_run"]}

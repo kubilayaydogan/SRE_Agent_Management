@@ -12,7 +12,7 @@ import { MetricStrip, StatTile } from "@/components/StatTile";
 import { TimeSeriesChart } from "@/components/charts/TimeSeriesChart";
 import { TableWrap } from "@/components/table";
 import { Dialog, TabPanel, Tabs } from "@/components/ui/overlay";
-import { Badge, Button, Card, CardBody, CardHeader, Input, Mono, Select, Textarea } from "@/components/ui/primitives";
+import { Badge, Button, Card, CardBody, CardHeader, Input, Mono, Segmented, Select, Textarea } from "@/components/ui/primitives";
 import { EmptyState, ErrorState, Notice, Page, PageHeader, Pagination, TableSkeleton } from "@/components/ui/states";
 import { SectionForm } from "@/features/settings/SectionForm";
 import {
@@ -819,7 +819,21 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
   const tl = useMwTimeline(cur);
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState<boolean | null>(null); // null: varsayılan (sorunsuz çağrılar kapalı)
+  const [view, setView] = useState<"flow" | "tree">("flow");
+  const [f, setF] = useState<TlFilter>({ only: "all", kind: "", mw: "" });
   const parallel = useMemo(() => new Set((tl.data?.parallel_groups ?? []).flat()), [tl.data]);
+  const nodes = useMemo(() => flat(tl.data?.tree ?? []), [tl.data]);
+  // Waterfall ölçeği: run'daki en erken başlangıç ile en geç bitiş
+  const span = useMemo<Span>(() => {
+    const t0 = Math.min(...nodes.map((n) => Date.parse(n.started_at)));
+    const t1 = Math.max(...nodes.map((n) => Date.parse(n.ended_at ?? n.started_at)));
+    return nodes.length ? { t0, t1 } : { t0: 0, t1: 1 };
+  }, [nodes]);
+  const mwNames = useMemo(() => [...new Set(nodes.map((n) => n.middleware).filter((x): x is string => !!x))].sort(), [nodes]);
+  const tree = useMemo(() => filterTree(tl.data?.tree ?? [], f), [tl.data, f]);
+  const filtered = f.only !== "all" || !!f.kind || !!f.mw;
+  const callCount = nodes.filter((n) => n.entry_type === "call").length;
+  const shown = flat(tree).filter((n) => n.entry_type !== "agent").length;
   if (runs.error) return <ErrorState error={runs.error} onRetry={() => runs.refetch()} />;
   return (
     <div className="grid gap-4 xl:grid-cols-[22rem_1fr]">
@@ -885,7 +899,46 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
                   </button>
                 </span>
               </div>
-              <p className="text-xs text-muted">Her çağrının middleware adımları kapalı gelir; block, modify ya da hata içeren çağrılar açık gelir.</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Segmented
+                  label="Görünüm"
+                  value={view}
+                  onChange={setView}
+                  options={[
+                    { value: "flow", label: "Akış", title: "Açılan çağrı gerçek sırasıyla: giriş → guardrails → çağrı → guardrails → çıkış" },
+                    { value: "tree", label: "Ağaç", title: "Kayıtlar parent / child ağacı olarak; iç içe wrapper'lar girintiyle" },
+                  ]}
+                />
+                <Segmented
+                  label="Kayıt filtresi"
+                  value={f.only}
+                  onChange={(only) => setF({ ...f, only })}
+                  options={[
+                    { value: "all", label: "Tümü" },
+                    { value: "hits", label: "Yalnız müdahaleler", title: "block, modify, short_circuit kararı ya da hata içerenler" },
+                  ]}
+                />
+                <Select aria-label="Çağrı türü" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })} className="w-32">
+                  <option value="">model + tool</option>
+                  <option value="model">yalnız model</option>
+                  <option value="tool">yalnız tool</option>
+                </Select>
+                <Select aria-label="Middleware" value={f.mw} onChange={(e) => setF({ ...f, mw: e.target.value })} className="w-48">
+                  <option value="">tüm middleware'ler</option>
+                  {mwNames.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </Select>
+                {filtered && (
+                  <button type="button" className="text-xs text-accent-text hover:underline" onClick={() => setF({ only: "all", kind: "", mw: "" })}>
+                    Filtreyi temizle
+                  </button>
+                )}
+              </div>
+              <p className="text-xs text-muted">
+                Her çağrının middleware adımları kapalı gelir; block, modify ya da hata içeren çağrılar açık gelir. Sağdaki çubuk kaydın run süresi içindeki yerini gösterir;
+                çağrı çubuğunda <span className="text-st-warning-ink">sarı</span> kısım middleware'lerin payıdır. {callCount} model / tool çağrısı.
+              </p>
               {tl.data.nested_runs.length > 0 && (
                 <Notice tone="info">
                   İç run'lar:{" "}
@@ -896,11 +949,15 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
                   ))}
                 </Notice>
               )}
-              <ol key={`${cur}|${String(all)}`} className="space-y-0.5" aria-label="Yürütme sırası">
-                {tl.data.tree.map((n) => (
-                  <TreeNode key={n.execution_id} n={n} depth={0} parallel={parallel} onOpen={setOpen} all={all} />
-                ))}
-              </ol>
+              {filtered && shown === 0 ? (
+                <EmptyState title="Filtreye uyan kayıt yok" description="Bu run'da seçtiğiniz ölçüte uyan çağrı ya da middleware kaydı bulunmuyor. Filtreyi temizleyin." />
+              ) : (
+                <ol key={`${cur}|${String(all)}`} className="space-y-0.5" aria-label="Yürütme sırası">
+                  {tree.map((n) => (
+                    <TreeNode key={n.execution_id} n={n} depth={0} ctx={{ parallel, onOpen: setOpen, all, view, span, runId: cur }} />
+                  ))}
+                </ol>
+              )}
             </div>
           )}
         </CardBody>
@@ -1109,52 +1166,290 @@ function HitsTab({ range, run, onRun, onTimeline }: { range: MwRange; run: strin
 /** Dikkat gerektiren kayıt: block / modify / short_circuit kararı ya da hata (alt kayıtlar dahil). */
 const needsAttention = (n: TimelineNode): boolean =>
   n.result === "error" || n.decision === "block" || n.decision === "modify" || n.decision === "short_circuit" || n.children.some(needsAttention);
-const countMw = (n: TimelineNode): number => n.children.reduce((a, c) => a + (c.entry_type === "middleware" ? 1 : 0) + countMw(c), 0);
 
-function TreeNode({ n, depth, parallel, onOpen, all }: { n: TimelineNode; depth: number; parallel: Set<string>; onOpen: (id: string) => void; all: boolean | null }) {
+interface Span {
+  t0: number;
+  t1: number;
+}
+interface TlFilter {
+  only: "all" | "hits";
+  kind: string;
+  mw: string;
+}
+interface TlCtx {
+  parallel: Set<string>;
+  onOpen: (id: string) => void;
+  all: boolean | null;
+  view: "flow" | "tree";
+  span: Span;
+  runId: string;
+}
+
+const flat = (ns: TimelineNode[]): TimelineNode[] => ns.flatMap((n) => [n, ...flat(n.children)]);
+/** Bir çağrının altındaki tüm middleware kayıtları, yürütme sırasıyla. */
+const mwOf = (n: TimelineNode) => flat(n.children).filter((x) => x.entry_type === "middleware").sort((x, y) => x.sequence - y.sequence);
+const intervened = (n: Execution) => n.result === "error" || n.decision === "block" || n.decision === "modify" || n.decision === "short_circuit";
+/** Kararın gerekçesi: hata kodu, açıklama, policy ve değişen alanlar. */
+const whyOf = (n: Execution) =>
+  [n.error_code, n.reason, n.policy && `policy: ${n.policy}`, n.changed_fields.length ? `değişen: ${n.changed_fields.join(", ")}` : null].filter(Boolean).join(" · ");
+const dur = (v: number | null | undefined) => (v == null ? "—" : ms(v));
+
+function filterTree(ns: TimelineNode[], f: TlFilter): TimelineNode[] {
+  return ns.flatMap((n) => {
+    if (n.entry_type === "agent") return [{ ...n, children: filterTree(n.children, f) }];
+    if (n.entry_type === "call") {
+      const ok = (!f.kind || n.target_kind === f.kind) && (f.only === "all" || needsAttention(n)) && (!f.mw || mwOf(n).some((m) => m.middleware === f.mw));
+      return ok ? [n] : [];
+    }
+    // çağrı dışındaki (agent seviyesindeki) middleware kaydı
+    return !f.kind && (f.only === "all" || intervened(n)) && (!f.mw || n.middleware === f.mw) ? [n] : [];
+  });
+}
+
+const DOT: Record<string, string> = { allow: "bg-st-good", block: "bg-st-critical", modify: "bg-st-warning", short_circuit: "bg-st-warning", not_applicable: "bg-line-strong" };
+const DOT_LABEL: Record<string, string> = { allow: "geçti", block: "engelledi", modify: "değiştirdi", short_circuit: "kısa devre", not_applicable: "uygulanmadı" };
+
+/** Kapalı çağrıda middleware zincirinin özeti: her middleware bir nokta (renk + başlık kararı söyler). */
+function MwDots({ mws }: { mws: TimelineNode[] }) {
+  const counts = new Map<string, number>();
+  for (const m of mws) {
+    const k = m.result === "error" ? "hata" : DOT_LABEL[m.decision ?? "not_applicable"];
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return (
+    <span role="img" aria-label={[...counts].map(([k, v]) => `${v} ${k}`).join(", ")} className="flex shrink-0 items-center gap-0.5">
+      {mws.map((m) => (
+        <span key={m.execution_id} title={`${m.middleware}: ${m.result === "error" ? "hata" : (m.decision ?? "—")}`}
+          className={cn("size-1.5 rounded-full", m.result === "error" ? "bg-st-critical" : DOT[m.decision ?? "not_applicable"])} />
+      ))}
+    </span>
+  );
+}
+
+/** Waterfall çubuğu: kaydın run süresi içindeki yeri. Çağrıda sarı kısım middleware'lerin payıdır. */
+function SpanBar({ n, span }: { n: TimelineNode; span: Span }) {
+  const s = Date.parse(n.started_at);
+  const e = n.ended_at ? Date.parse(n.ended_at) : s;
+  const total = Math.max(1, span.t1 - span.t0);
+  const left = Math.min(99, Math.max(0, ((s - span.t0) / total) * 100));
+  const width = Math.min(100 - left, Math.max(0, ((e - s) / total) * 100));
+  const share = mwShare(n);
+  return (
+    <span aria-hidden className="relative hidden h-2.5 w-36 shrink-0 overflow-hidden rounded-sm bg-surface-2 lg:block">
+      <span
+        className={cn("absolute inset-y-0 min-w-[2px] overflow-hidden rounded-sm", n.entry_type === "call" ? "bg-accent/70" : n.entry_type === "agent" ? "bg-line-strong" : intervened(n) ? "bg-st-warning" : "bg-st-good/60")}
+        style={{ left: `${left}%`, width: `${width}%` }}
+      >
+        {share != null && <span className="absolute inset-y-0 left-0 min-w-[2px] bg-st-warning" style={{ width: `${share * 100}%` }} />}
+      </span>
+    </span>
+  );
+}
+
+/** Çağrı süresinde middleware'lerin payı (0–1); ölçüm yoksa null. */
+function mwShare(n: TimelineNode): number | null {
+  if (n.entry_type !== "call" || n.overhead_ms == null || n.wrapped_ms == null) return null;
+  const sum = n.overhead_ms + n.wrapped_ms;
+  return sum > 0 ? n.overhead_ms / sum : null;
+}
+const pct = (v: number) => `%${fmtNum(v * 100, v < 0.1 ? 1 : 0)}`;
+
+function Tag({ children, title }: { children: ReactNode; title?: string }) {
+  return <span title={title} className="shrink-0 rounded border border-line px-1 text-2xs text-muted">{children}</span>;
+}
+
+/** Satırın süre metni: çağrıda asıl çağrı + middleware payı, wrap middleware'de giriş / çıkış ayrımı. */
+function DurText({ n }: { n: TimelineNode }) {
+  const share = mwShare(n);
+  if (n.entry_type === "call")
+    return (
+      <span className="w-40 shrink-0 text-right text-muted tabular-nums" title="asıl çağrı süresi · middleware toplamı (payı)">
+        {dur(n.wrapped_ms)} · mw {dur(n.overhead_ms)}{share != null ? ` (${pct(share)})` : ""}
+      </span>
+    );
+  if (n.pre_ms != null || n.post_ms != null)
+    return (
+      <span className="w-40 shrink-0 text-right text-muted tabular-nums" title="giriş (çağrıdan önce) / çıkış (çağrıdan sonra) süresi">
+        ↓ {dur(n.pre_ms)} ↑ {dur(n.post_ms)}
+      </span>
+    );
+  return <span className="w-40 shrink-0 text-right text-muted tabular-nums" title="middleware süresi">{n.overhead_ms != null ? ms(n.overhead_ms) : ""}</span>;
+}
+
+function TreeNode({ n, depth, ctx }: { n: TimelineNode; depth: number; ctx: TlCtx }) {
   // Model / tool çağrısının altındaki middleware zinciri daraltılabilir
   const collapsible = n.entry_type === "call" && n.children.length > 0;
   const attention = collapsible && needsAttention(n);
   const [own, setOwn] = useState<boolean | null>(null);
-  const isOpen = !collapsible || (own ?? all ?? attention);
+  const isOpen = !collapsible || (own ?? ctx.all ?? attention);
+  const mws = collapsible ? mwOf(n) : [];
   const label =
     n.entry_type === "agent"
       ? `agent ${n.run_kind ?? ""} — ${n.outcome ?? ""}`
       : n.entry_type === "call"
         ? `${n.target_kind} çağrısı: ${n.target ?? "—"}${n.task ? ` · ${n.task}` : ""}`
         : `${n.hook} › ${n.middleware}`;
+  // Gerekçe: middleware satırında her zaman; çağrı satırında yalnız kapalıyken ya da kararı guardrails verdiyse
+  const why = n.entry_type === "middleware" || (n.entry_type === "call" && (!isOpen || n.policy === "guardrails")) ? whyOf(n) : "";
   return (
     <li>
-      <div className="flex items-center" style={{ paddingLeft: `${depth * 16 + 4}px` }}>
+      <div className="flex items-start" style={{ paddingLeft: `${depth * 16 + 4}px` }}>
         {collapsible ? (
           <button type="button" onClick={() => setOwn(!isOpen)} aria-expanded={isOpen} aria-label={`${n.target ?? "çağrı"}: middleware adımlarını ${isOpen ? "kapat" : "aç"}`}
-            className="shrink-0 rounded p-0.5 text-muted hover:bg-surface-2 hover:text-ink">
+            className="mt-0.5 shrink-0 rounded p-0.5 text-muted hover:bg-surface-2 hover:text-ink">
             {isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
           </button>
         ) : (
           <span className="w-[18px] shrink-0" />
         )}
-      <button type="button" onClick={() => onOpen(n.execution_id)}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-surface-2">
-        <span className="w-8 shrink-0 text-right text-muted tabular-nums">#{n.sequence}</span>
-        {parallel.has(n.execution_id) && <span title="Paralel çalışan tool çağrısı" aria-label="paralel">∥</span>}
-        <span className={cn("min-w-0 flex-1 truncate", n.entry_type !== "middleware" && "font-medium text-ink")}>{label}</span>
-        {collapsible && !isOpen && <span className="shrink-0 text-muted">{countMw(n)} middleware · hepsi geçti</span>}
-        {n.decision && <DecisionTag d={n.decision} />}
-        {n.result === "error" && <ResultTag r="error" />}
-        <span className="w-24 shrink-0 text-right text-muted tabular-nums" title="overhead / wrapped">
-          {n.overhead_ms != null ? ms(n.overhead_ms) : ""}{n.wrapped_ms != null ? ` · ${ms(n.wrapped_ms)}` : ""}
-        </span>
-      </button>
+        <button type="button" onClick={() => ctx.onOpen(n.execution_id)}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-surface-2">
+          <span className="w-8 shrink-0 text-right text-muted tabular-nums">#{n.sequence}</span>
+          {ctx.parallel.has(n.execution_id) && <span title="Paralel çalışan tool çağrısı" aria-label="paralel">∥</span>}
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className={cn("truncate", n.entry_type !== "middleware" && "font-medium text-ink")}>{label}</span>
+              {n.stream && <Tag title="Yanıt parça parça (streaming) alındı">stream</Tag>}
+              {n.entry_type === "call" && (n.attempts ?? 0) > 1 && <Tag title="Çağrı yeniden denendi">{n.attempts} deneme</Tag>}
+              {n.entry_type === "middleware" && (n.attempt_no ?? 0) > 1 && <Tag title="Bu kayıt çağrının kaçıncı denemesinde yazıldı">{n.attempt_no}. deneme</Tag>}
+            </span>
+            {why && <span className="block truncate text-muted" title={why}>{why}</span>}
+          </span>
+          {collapsible && !isOpen && (
+            <>
+              <MwDots mws={mws} />
+              <span className="shrink-0 text-muted">{mws.length} middleware</span>
+            </>
+          )}
+          {n.decision && <DecisionTag d={n.decision} />}
+          {n.result === "error" && <ResultTag r="error" />}
+          <DurText n={n} />
+          <SpanBar n={n} span={ctx.span} />
+        </button>
       </div>
-      {n.children.length > 0 && isOpen && (
+      {n.children.length > 0 && isOpen && (collapsible && ctx.view === "flow" ? (
+        <CallFlow call={n} depth={depth + 1} ctx={ctx} />
+      ) : (
         <ol>
           {n.children.map((c) => (
-            <TreeNode key={c.execution_id} n={c} depth={depth + 1} parallel={parallel} onOpen={onOpen} all={all} />
+            <TreeNode key={c.execution_id} n={c} depth={depth + 1} ctx={ctx} />
           ))}
         </ol>
+      ))}
+    </li>
+  );
+}
+
+/** Akış adımı: solda aşama etiketi, ortada içerik, sağda süre. `onClick` varsa kayıt detayını açar. */
+function FlowStep({ depth, phase, onClick, dim, right, children }: { depth: number; phase: string; onClick?: () => void; dim?: boolean; right?: ReactNode; children: ReactNode }) {
+  const body = (
+    <>
+      <span className="w-20 shrink-0 text-2xs tracking-wide text-muted uppercase">{phase}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
+      {right != null && <span className="shrink-0 text-right text-muted tabular-nums">{right}</span>}
+    </>
+  );
+  const cls = cn("flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs", dim && "opacity-60");
+  return (
+    <li className="flex" style={{ paddingLeft: `${depth * 16 + 22}px` }}>
+      {onClick ? (
+        <button type="button" onClick={onClick} className={cn(cls, "hover:bg-surface-2")}>{body}</button>
+      ) : (
+        <div className={cls}>{body}</div>
       )}
     </li>
+  );
+}
+
+const GR_TONE: Record<string, string> = { blocked: "text-st-critical-ink", redacted: "text-st-warning-ink", sanitized: "text-st-warning-ink", warned: "text-st-warning-ink" };
+
+/** Bir çağrının gerçek sırası: before → wrap girişleri (dıştan içe) → guardrails → çağrı → guardrails → wrap çıkışları
+ *  (içten dışa) → after. Yalnız kaydı olan adımlar çizilir; çalışmayan adım "çalışmadı" olarak yazılır. */
+function CallFlow({ call, depth, ctx }: { call: TimelineNode; depth: number; ctx: TlCtx }) {
+  const mws = mwOf(call);
+  const before = mws.filter((m) => m.hook?.startsWith("before"));
+  const wraps = mws.filter((m) => m.hook?.startsWith("wrap")).sort((x, y) => x.depth - y.depth);
+  const after = mws.filter((m) => m.hook?.startsWith("after"));
+  // Zinciri durduran middleware: sonraki adımlar (guardrails, çağrı) hiç çalışmaz
+  const stopper = mws.find((m) => m.outcome === "blocked" || m.outcome === "short_circuit") ?? null;
+  const model = call.target_kind === "model";
+  const gr = call.guardrails ?? [];
+  const reqG = gr.filter((g) => g.stage.endsWith("request"));
+  const resG = gr.filter((g) => !g.stage.endsWith("request"));
+  const grStop = !stopper && ((call.policy === "guardrails" && call.decision === "block") || reqG.some((g) => g.decision === "blocked" && g.enforced));
+  const sent = !stopper && !grStop;
+  const resRan = sent && call.result !== "error" && !(model && call.stream);
+  const grLink = (
+    <Link className="shrink-0 underline" to={`/guardrails?tab=logs&run_id=${encodeURIComponent(ctx.runId)}`} title="Bu run'ın guardrail değerlendirmeleri">
+      kayıtlar
+    </Link>
+  );
+  const grStep = (stage: string, items: typeof gr, key: string) => (
+    <FlowStep key={key} depth={depth} phase="guardrails">
+      <span className="shrink-0 text-ink-2">Guardrails · {stage}</span>
+      {items.length ? (
+        <span className="min-w-0 truncate" title={items.map((g) => `${g.policy_key}: ${g.decision}${g.reason ? ` — ${g.reason}` : ""}`).join("\n")}>
+          {items.map((g) => (
+            <span key={g.evaluation_id} className={cn("mr-2", GR_TONE[g.decision] ?? "text-ink-2")}>
+              {g.policy_key}: {g.decision}{g.enforced ? "" : " (monitor)"}{g.reason ? ` — ${g.reason}` : ""}
+            </span>
+          ))}
+        </span>
+      ) : (
+        <span className="min-w-0 truncate text-muted">bu çağrıya bağlı ihlal kaydı yok</span>
+      )}
+      {grLink}
+    </FlowStep>
+  );
+  const mwStep = (m: TimelineNode, phase: string, exit = false) => {
+    const why = exit ? "" : whyOf(m);
+    return (
+      <FlowStep key={`${m.execution_id}${exit ? "-out" : ""}`} depth={depth} phase={phase} onClick={() => ctx.onOpen(m.execution_id)}
+        right={exit ? dur(m.post_ms) : dur(m.pre_ms ?? m.overhead_ms)}>
+        {!exit && <span className="w-8 shrink-0 text-right text-muted tabular-nums">#{m.sequence}</span>}
+        {exit && <span className="w-8 shrink-0" />}
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate">{exit ? m.middleware : `${m.hook} › ${m.middleware}`}</span>
+            {!exit && (m.attempt_no ?? 0) > 1 && <Tag title="Bu kayıt çağrının kaçıncı denemesinde yazıldı">{m.attempt_no}. deneme</Tag>}
+          </span>
+          {why && <span className="block truncate text-muted" title={why}>{why}</span>}
+        </span>
+        {!exit && m.decision && <DecisionTag d={m.decision} />}
+        {!exit && m.result === "error" && <ResultTag r="error" />}
+      </FlowStep>
+    );
+  };
+  return (
+    <ol aria-label={`${call.target ?? "çağrı"} akışı`} className="border-l border-line" style={{ marginLeft: `${depth * 16 + 2}px` }}>
+      {before.map((m) => mwStep(m, "before"))}
+      {wraps.map((m) => mwStep(m, "↓ giriş"))}
+      {stopper ? (
+        <FlowStep depth={depth} phase="çağrı" dim>
+          <span className="truncate">Guardrails ve {model ? "model" : "tool"} çağrısı çalışmadı: zinciri {stopper.middleware} durdurdu</span>
+        </FlowStep>
+      ) : (
+        <>
+          {grStep(model ? "llm_request" : "mcp_request", reqG, "gr-req")}
+          <FlowStep depth={depth} phase="çağrı" dim={!sent} right={sent ? dur(call.wrapped_ms) : undefined}>
+            <span className={cn("truncate", sent && "font-medium text-ink")}>
+              {sent ? `${model ? "Model" : "Tool"} çağrısı: ${call.target ?? "—"}` : `${model ? "Model" : "Tool"} çağrısı gönderilmedi: guardrails engelledi`}
+            </span>
+            {sent && (call.attempts ?? 0) > 1 && <Tag title="Çağrı yeniden denendi">{call.attempts} deneme</Tag>}
+            {sent && call.result === "error" && <ResultTag r="error" />}
+          </FlowStep>
+          {resRan ? (
+            grStep(model ? "llm_response" : "mcp_response", resG, "gr-res")
+          ) : sent && model && call.stream ? (
+            <FlowStep depth={depth} phase="guardrails" dim>
+              <span className="truncate">Streaming yanıtı çağrı sırasında denetlenmez; tur sonunda final_output aşamasından geçer</span>
+            </FlowStep>
+          ) : null}
+        </>
+      )}
+      {[...wraps].reverse().filter((m) => m !== stopper).map((m) => mwStep(m, "↑ çıkış", true))}
+      {after.map((m) => mwStep(m, "after"))}
+    </ol>
   );
 }
 

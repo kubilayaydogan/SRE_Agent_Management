@@ -174,6 +174,54 @@ describe("AgentMiddlewarePage", () => {
     expect(screen.getByText("desteklenmiyor (cache yok)")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /MCP Çağrısı/ })).toHaveAttribute("href", "/mcp-calls?call=tc-1");
   });
+  it("Run Timeline akışı: giriş → guardrails → çağrı → guardrails → çıkış; gerekçe, deneme sayısı ve filtre", async () => {
+    login();
+    const root = { ...EXEC, execution_id: "r", entry_type: "agent" as const, sequence: 0, depth: 0, middleware: null, hook: null, decision: null, outcome: "completed", reason: null, error_code: null, policy: null, started_at: "2026-11-26T10:00:00Z", ended_at: "2026-11-26T10:00:04Z" };
+    const mw = (id: string, seq: number, depth: number, name: string, over: Partial<Execution> = {}) => ({
+      ...EXEC, execution_id: id, sequence: seq, depth, middleware: name, hook: "wrap_model_call", target_kind: "model", target: "claude-x", task: "explain", tool_call_id: null,
+      decision: "allow" as const, outcome: "continued", reason: null, error_code: null, policy: null, pre_ms: 0.2, post_ms: 0.1, ...over,
+    });
+    const inner = { ...mw("m2", 3, 2, "redaction", { decision: "modify", changed_fields: ["messages"], reason: "1 secret maskelendi" }), children: [] };
+    const outer = { ...mw("m1", 2, 1, "timing"), children: [inner] };
+    const call = {
+      ...EXEC, execution_id: "c1", entry_type: "call" as const, sequence: 1, depth: 0, middleware: null, hook: null, target_kind: "model", target: "claude-x", task: "explain", tool_call_id: null,
+      decision: "allow" as const, outcome: "completed", reason: null, error_code: null, policy: null, overhead_ms: 3, wrapped_ms: 1197, total_ms: 1200, stream: false, attempts: 2,
+      started_at: "2026-11-26T10:00:01Z", ended_at: "2026-11-26T10:00:02.200Z",
+      guardrails: [{ evaluation_id: "g1", stage: "llm_response", policy_key: "output_sensitive", decision: "redacted", enforced: true, severity: "high", reason: "yanıtta token", code: null, duration_ms: 0.4 }],
+      children: [outer],
+    };
+    const tl: Timeline = { run_id: "run-a", status: "completed", count: 4, nested_runs: [], parallel_groups: [], config_versions: {}, lost_records: 0, ordering: "sequence", root, tree: [{ ...root, children: [call] }] };
+    mockFetch([
+      ["/api/auth/me", SRE],
+      ["/api/middleware/overview", OVERVIEW],
+      ["/api/middleware/runs/run-a/timeline", tl],
+      ["/api/middleware/runs", { total: 1, items: [{ ...root, executions: 2, blocked: 0, errors: 0, lost_records: 0 }] }],
+    ]);
+    wrap(<AgentMiddlewarePage />, "/?tab=timeline&run=run-a");
+    // modify kararı içeren çağrı açık gelir ve varsayılan görünüm akıştır
+    const flow = await screen.findByRole("list", { name: "claude-x akışı" });
+    const steps = within(flow).getAllByRole("listitem").map((li) => li.textContent ?? "");
+    expect(steps.map((t) => t.match(/^(↓ giriş|↑ çıkış|guardrails|çağrı)/)?.[0])).toEqual(["↓ giriş", "↓ giriş", "guardrails", "çağrı", "guardrails", "↑ çıkış", "↑ çıkış"]);
+    expect(steps[0]).toContain("wrap_model_call › timing");                               // giriş: dıştan içe
+    expect(steps[1]).toContain("1 secret maskelendi · değişen: messages");                // gerekçe satırda
+    expect(steps[2]).toContain("Guardrails · llm_request");
+    expect(steps[2]).toContain("bu çağrıya bağlı ihlal kaydı yok");
+    expect(steps[3]).toContain("Model çağrısı: claude-x");
+    expect(steps[3]).toContain("2 deneme");
+    expect(steps[4]).toContain("output_sensitive: redacted — yanıtta token");
+    expect(steps[5]).toMatch(/^↑ çıkışredaction/);                                        // çıkış: içten dışa
+    expect(steps[6]).toMatch(/^↑ çıkıştiming/);
+    const list = screen.getByRole("list", { name: "Yürütme sırası" });
+    expect(within(list).getByText(/mw .*\(%0,3\)/)).toBeInTheDocument();                  // middleware payı
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("radio", { name: "Ağaç" }));
+    expect(screen.queryByRole("list", { name: "claude-x akışı" })).not.toBeInTheDocument();
+    expect(within(list).getAllByText(/↓ .* ↑ /)).toHaveLength(2);                           // ağaçta giriş / çıkış süresi ayrı
+    await u.selectOptions(screen.getByRole("combobox", { name: "Çağrı türü" }), "tool");
+    expect(await screen.findByText("Filtreye uyan kayıt yok")).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: "Filtreyi temizle" }));
+    expect(screen.getByRole("list", { name: "Yürütme sırası" })).toBeInTheDocument();
+  });
   it("Takılan Middleware'ler: çalıştırmanın takıldığı ve geçtiği middleware'leri gösterir; satır kayıt detayını açar", async () => {
     login();
     const call = { ...EXEC, execution_id: "c1", entry_type: "call" as const, sequence: 1, depth: 1, middleware: null, hook: null, decision: null };

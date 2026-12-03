@@ -145,8 +145,29 @@ export interface Overview {
   by_hook: { hook: string; executions: number; overhead_p95_ms: number | null }[];
 }
 
+/** Çağrıya bağlı guardrail değerlendirmesi (yalnız `passed` olmayanlar tek bir çağrıya bağlanabilir). */
+export interface GuardrailRef {
+  evaluation_id: string;
+  stage: string;
+  policy_key: string;
+  decision: string;
+  enforced: boolean;
+  severity: string | null;
+  reason: string | null;
+  code: string | null;
+  duration_ms: number | null;
+}
+
 export interface TimelineNode extends Execution {
   children: TimelineNode[];
+  /** wrap middleware: çağrıdan önceki / sonraki süre */
+  pre_ms?: number | null;
+  post_ms?: number | null;
+  /** çağrı zarfı: baştan sona süre, streaming, deneme sayısı */
+  total_ms?: number | null;
+  stream?: boolean | null;
+  attempts?: number | null;
+  guardrails?: GuardrailRef[];
 }
 
 export interface Timeline {

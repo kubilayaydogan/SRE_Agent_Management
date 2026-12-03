@@ -423,3 +423,23 @@ def test_stream_guard_holds_natural_language_password():
         out += sg.feed(tok)
     out += sg.flush()
     assert "OrnekParola42" not in out and "Kayıtlı" in out
+
+
+# Yanıt guardrail'i, çağrı zarfının kimliğini taşır: Run Timeline değerlendirmeyi doğru çağrıya bağlar.
+def test_llm_response_evaluation_carries_envelope_id(monkeypatch):
+    from types import SimpleNamespace
+
+    from airlab_agent import middleware as mw
+    from airlab_agent.guardrails import runtime as rt
+
+    seen = {}
+
+    def fake(stage, payload, **kw):
+        seen.update(stage=stage, **kw)
+        return SimpleNamespace(payload=payload)
+
+    monkeypatch.setattr(rt, "check", fake)
+    call = mw.Call(kind="model", target="claude-x", request={"messages": []})
+    ex = mw._CallExec(call, "before_model", "wrap_model_call", "after_model")
+    assert rt.llm_response_text(call, "yanıt") == "yanıt"
+    assert seen["stage"] == "llm_response" and seen["llm_call_id"] == ex.env_id == call.state["_envelope_id"]

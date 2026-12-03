@@ -342,8 +342,9 @@ def _system_of(call) -> str:
 
 # Model yanıtını değerlendirir ve gerekirse düzeltilmiş metni döner.
 def llm_response_text(call, text: str, *, structured: bool = False) -> str:
+    env = (getattr(call, "state", None) or {}).get("_envelope_id")
     out = check("llm_response", {"text": text, "system": _system_of(call), "structured": structured},
-                model=call.target)
+                model=call.target, llm_call_id=env, parent_span_id=env)
     return out.payload.get("text", text) if isinstance(out.payload, dict) else text
 
 

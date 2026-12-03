@@ -557,6 +557,7 @@ class _CallExec:
         self.call = call
         self.hooks = (before, wrap, after)
         self.env_id, self.env_seq = str(uuid.uuid4()), self.run.next_seq()
+        call.state["_envelope_id"] = self.env_id        # yanıt guardrail'i aynı çağrıya bağlanır
         self.t0, self.p0 = _now(), time.perf_counter()
         self.stack: list[tuple] = []
         self.blocked: Decision | None = None
