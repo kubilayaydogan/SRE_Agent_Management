@@ -236,10 +236,30 @@ async def runs(s: AsyncSession, viewer: Viewer, rng: str | None = "24h", limit: 
 # Bir çalıştırmanın yürütmelerini gerçek sırasıyla parent/child ağacı olarak döner.
 async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
     """Gerçek yürütme sırası: `sequence` (run içi monoton sayaç) + parent/child ağacı. Zaman damgasına göre sıralanmaz.
-    Paralel tool çağrıları aynı parent (run kökü) altında kardeş zarflardır; iç içe wrapper'lar depth ile görünür."""
-    rows = list((await s.execute(select(E).where(E.run_id == run_id, visible(viewer)).order_by(E.sequence))).scalars())
+    Paralel tool çağrıları aynı parent (run kökü) altında kardeş zarflardır; iç içe wrapper'lar depth ile görünür.
+    İç run'lar (ör. sohbet turunun başlattığı analiz) kendi ağaçlarıyla, başladıkları anda üst run'ın ağacına eklenir:
+    sıra numarası run'a özgü olduğundan iki run'ın kayıtları arasındaki sıra başlangıç zamanından gelir."""
+    rows, roots, root, nested = await _run_tree(s, run_id, viewer, 0)
     if not rows:
         raise service.MiddlewareError(404, "bu run için middleware kaydı yok")
+    parent = None
+    if root is not None and root.parent_execution_id:
+        p = (await s.execute(select(E).where(E.id == root.parent_execution_id, visible(viewer)))).scalar_one_or_none()
+        parent = {"run_id": p.run_id, "run_kind": p.run_kind} if p is not None and p.run_id else None
+    parallel = _parallel_groups(rows)
+    return {"run_id": run_id, "root": view(root) if root else None,
+            "status": root.outcome if root else "running_or_unknown", "tree": roots, "count": len(rows),
+            "nested_runs": nested, "parent_run": parent, "parallel_groups": parallel,
+            "config_versions": (root.extra or {}).get("config_versions") if root else None,
+            "lost_records": (root.extra or {}).get("lost_records") if root else None,
+            "ordering": "sequence + parent_execution_id (zaman damgası değil)"}
+
+
+# Bir run'ın kayıtlarını ağaç olarak kurar; iç run'ların ağaçlarını başlangıç zamanına göre içine yerleştirir.
+async def _run_tree(s: AsyncSession, run_id: str, viewer: Viewer, level: int) -> tuple[list[E], list[dict], E | None, list[dict]]:
+    rows = list((await s.execute(select(E).where(E.run_id == run_id, visible(viewer)).order_by(E.sequence))).scalars())
+    if not rows:
+        return [], [], None, []
     nodes = {str(r.id): {**_tview(r), "children": []} for r in rows}
     for cid, items in (await _guardrails(s, rows)).items():
         nodes[cid]["guardrails"] = items
@@ -259,16 +279,21 @@ async def timeline(s: AsyncSession, run_id: str, viewer: Viewer) -> dict:
             sort(x["children"])
     sort(roots)
     root = next((r for r in rows if r.entry_type == "agent"), None)
-    nested = [view(r) for r in (await s.execute(select(E).where(E.entry_type == "agent", visible(viewer),
-                                                                E.parent_execution_id == root.id))).scalars()] \
+    inner = list((await s.execute(select(E).where(E.entry_type == "agent", visible(viewer),
+                                                  E.parent_execution_id == root.id).order_by(E.started_at))).scalars()) \
         if root is not None else []
-    parallel = _parallel_groups(rows)
-    return {"run_id": run_id, "root": view(root) if root else None,
-            "status": root.outcome if root else "running_or_unknown", "tree": roots, "count": len(rows),
-            "nested_runs": nested, "parallel_groups": parallel,
-            "config_versions": (root.extra or {}).get("config_versions") if root else None,
-            "lost_records": (root.extra or {}).get("lost_records") if root else None,
-            "ordering": "sequence + parent_execution_id (zaman damgası değil)"}
+    if level < 3:
+        for r in inner:
+            if not r.run_id or r.run_id == run_id:
+                continue
+            sub_rows, sub_roots, _, _ = await _run_tree(s, r.run_id, viewer, level + 1)
+            kids = nodes[str(root.id)]["children"]
+            for sub in sub_roots:
+                sub["nested"] = True
+                at = sum(1 for k in kids if k["started_at"] <= sub["started_at"])
+                kids.insert(at, sub)
+            rows = rows + sub_rows
+    return rows, roots, root, [view(r) for r in inner]
 
 
 # Timeline düğümü: kayıt + `extra` içindeki süre ayrımı (wrap giriş / çıkış, çağrı toplamı).

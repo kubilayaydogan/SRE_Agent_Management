@@ -939,9 +939,17 @@ function TimelineTab({ range, run, onRun }: { range: MwRange; run: string | null
                 Her çağrının middleware adımları kapalı gelir; block, modify ya da hata içeren çağrılar açık gelir. Sağdaki çubuk kaydın run süresi içindeki yerini gösterir;
                 çağrı çubuğunda <span className="text-st-warning-ink">sarı</span> kısım middleware'lerin payıdır. {callCount} model / tool çağrısı.
               </p>
+              {tl.data.parent_run && (
+                <Notice tone="info">
+                  Bu run bir {runKind(tl.data.parent_run.run_kind).toLocaleLowerCase("tr")} run'ının içinde çalıştı; o turun model çağrıları üst run'dadır.{" "}
+                  <button type="button" className="underline" onClick={() => onRun(tl.data!.parent_run!.run_id)}>
+                    Turun tamamını aç
+                  </button>
+                </Notice>
+              )}
               {tl.data.nested_runs.length > 0 && (
                 <Notice tone="info">
-                  İç run'lar:{" "}
+                  İç run'ların kayıtları başladıkları yerde bu ağaçta gösterilir. Tek başına aç:{" "}
                   {tl.data.nested_runs.map((n) => (
                     <button key={n.execution_id} type="button" className="mr-2 underline" onClick={() => onRun(n.run_id)}>
                       {n.run_kind} {short(n.run_id, 20)}
@@ -1285,7 +1293,7 @@ function TreeNode({ n, depth, ctx }: { n: TimelineNode; depth: number; ctx: TlCt
   const mws = collapsible ? mwOf(n) : [];
   const label =
     n.entry_type === "agent"
-      ? `agent ${n.run_kind ?? ""} — ${n.outcome ?? ""}`
+      ? `agent ${n.run_kind ?? ""} — ${n.outcome ?? ""}${n.nested ? ` · ${short(n.run_id, 30)}` : ""}`
       : n.entry_type === "call"
         ? `${n.target_kind} çağrısı: ${n.target ?? "—"}${n.task ? ` · ${n.task}` : ""}`
         : `${n.hook} › ${n.middleware}`;
@@ -1309,6 +1317,7 @@ function TreeNode({ n, depth, ctx }: { n: TimelineNode; depth: number; ctx: TlCt
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5">
               <span className={cn("truncate", n.entry_type !== "middleware" && "font-medium text-ink")}>{label}</span>
+              {n.nested && <Tag title="Üst run'ın başlattığı iç run; sıra numaraları bu run'a özgüdür">iç run</Tag>}
               {n.stream && <Tag title="Yanıt parça parça (streaming) alındı">stream</Tag>}
               {n.entry_type === "call" && (n.attempts ?? 0) > 1 && <Tag title="Çağrı yeniden denendi">{n.attempts} deneme</Tag>}
               {n.entry_type === "middleware" && (n.attempt_no ?? 0) > 1 && <Tag title="Bu kayıt çağrının kaçıncı denemesinde yazıldı">{n.attempt_no}. deneme</Tag>}
@@ -1380,7 +1389,7 @@ function CallFlow({ call, depth, ctx }: { call: TimelineNode; depth: number; ctx
   const sent = !stopper && !grStop;
   const resRan = sent && call.result !== "error" && !(model && call.stream);
   const grLink = (
-    <Link className="shrink-0 underline" to={`/guardrails?tab=logs&run_id=${encodeURIComponent(ctx.runId)}`} title="Bu run'ın guardrail değerlendirmeleri">
+    <Link className="shrink-0 underline" to={`/guardrails?tab=logs&run_id=${encodeURIComponent(call.run_id ?? ctx.runId)}`} title="Bu run'ın guardrail değerlendirmeleri">
       kayıtlar
     </Link>
   );

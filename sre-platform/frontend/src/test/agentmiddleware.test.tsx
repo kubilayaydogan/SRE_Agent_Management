@@ -190,7 +190,8 @@ describe("AgentMiddlewarePage", () => {
       guardrails: [{ evaluation_id: "g1", stage: "llm_response", policy_key: "output_sensitive", decision: "redacted", enforced: true, severity: "high", reason: "yanıtta token", code: null, duration_ms: 0.4 }],
       children: [outer],
     };
-    const tl: Timeline = { run_id: "run-a", status: "completed", count: 4, nested_runs: [], parallel_groups: [], config_versions: {}, lost_records: 0, ordering: "sequence", root, tree: [{ ...root, children: [call] }] };
+    const sub = { ...root, execution_id: "r2", run_id: "chat-inner-1", parent_execution_id: "r", nested: true, children: [] };
+    const tl: Timeline = { run_id: "run-a", status: "completed", count: 5, nested_runs: [], parent_run: { run_id: "chat-up", run_kind: "chat_turn" }, parallel_groups: [], config_versions: {}, lost_records: 0, ordering: "sequence", root, tree: [{ ...root, children: [call, sub] }] };
     mockFetch([
       ["/api/auth/me", SRE],
       ["/api/middleware/overview", OVERVIEW],
@@ -212,6 +213,9 @@ describe("AgentMiddlewarePage", () => {
     expect(steps[5]).toMatch(/^↑ çıkışredaction/);                                        // çıkış: içten dışa
     expect(steps[6]).toMatch(/^↑ çıkıştiming/);
     const list = screen.getByRole("list", { name: "Yürütme sırası" });
+    expect(within(list).getByText("iç run")).toBeInTheDocument();                         // iç run aynı ağaçta
+    expect(within(list).getByText(/chat-inner-1/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turun tamamını aç" })).toBeInTheDocument();
     expect(within(list).getByText(/mw .*\(%0,3\)/)).toBeInTheDocument();                  // middleware payı
     const u = userEvent.setup();
     await u.click(screen.getByRole("radio", { name: "Ağaç" }));

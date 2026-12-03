@@ -168,6 +168,8 @@ export interface TimelineNode extends Execution {
   stream?: boolean | null;
   attempts?: number | null;
   guardrails?: GuardrailRef[];
+  /** üst run'ın ağacına yerleştirilmiş iç run'ın kökü */
+  nested?: boolean;
 }
 
 export interface Timeline {
@@ -177,6 +179,8 @@ export interface Timeline {
   tree: TimelineNode[];
   count: number;
   nested_runs: Execution[];
+  /** bu run bir başka run'ın (ör. sohbet turu) içinde çalıştıysa o run */
+  parent_run?: { run_id: string; run_kind: string | null } | null;
   parallel_groups: string[][];
   config_versions: Record<string, number> | null;
   lost_records: number | null;

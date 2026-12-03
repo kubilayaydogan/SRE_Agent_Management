@@ -85,6 +85,8 @@ def test_flow_records_timeline_links_and_visibility(api_settings, tmp_path, lg_r
                                           params={"run_id": chat_run})).json()["total"],
                "other_analysis": (await c.get(f"/api/middleware/runs/{run_id}/timeline", headers=other)).status_code}
         chat_tl = (await c.get(f"/api/middleware/runs/{chat_run}/timeline", headers=owner)).json()
+        inner_tl = (await c.get(f"/api/middleware/runs/{chat_tl['nested_runs'][0]['run_id']}/timeline",
+                                headers=owner)).json()
         async with transaction(rt.sm) as s:
             snap = (await s.execute(text("select config_snapshot from sre.investigations where id = :i"),
                                     {"i": inv_id})).scalar_one()
@@ -138,6 +140,14 @@ def test_flow_records_timeline_links_and_visibility(api_settings, tmp_path, lg_r
     # sohbet: route (model) + answer (stream) zarfları; sohbetteki analiz iç run
     chat_tl = r["chat_tl"]
     assert chat_tl["nested_runs"] and chat_tl["root"]["run_kind"] == "chat_turn"
+    # iç run (analiz) sohbet turunun ağacında, route ile answer çağrılarının arasında durur
+    kids = _walk(chat_tl["tree"])[0][1]["children"]
+    inner = [k for k in kids if k.get("nested")]
+    assert len(inner) == 1 and inner[0]["run_kind"] == "analysis" and inner[0]["run_id"] != r["chat_run"]
+    assert any(c["entry_type"] == "call" and c["target_kind"] == "tool" for c in inner[0]["children"])
+    assert [k["started_at"] for k in kids] == sorted(k["started_at"] for k in kids)
+    assert chat_tl["count"] > sum(1 for _, n in _walk(chat_tl["tree"]) if n["run_id"] == r["chat_run"])
+    assert chat_tl["parent_run"] is None and r["inner_tl"]["parent_run"]["run_id"] == r["chat_run"]
     assert r["vis"] == {"owner": 200, "other": 404, "admin": 200, "other_list": 0, "other_analysis": 200}
     assert TOKEN not in r["blob"] and PLAIN not in r["blob"]
 
