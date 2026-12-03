@@ -8,7 +8,7 @@ import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-r
 import { useQueryClient } from "@tanstack/react-query";
 import { JsonView, pathPrefixes } from "@/components/JsonView";
 import { CallSummary, SchemaTable } from "@/features/agenttrace/CallSummary";
-import { describeStateKey } from "@/features/agenttrace/stateGlossary";
+import { describeStateKey, stateValueHint } from "@/features/agenttrace/stateGlossary";
 import { orderState } from "@/features/agenttrace/stateOrder";
 import { FilterBar, TableWrap, useUrlFilters } from "@/components/table";
 import { Tabs, TabPanel } from "@/components/ui/overlay";
@@ -1298,7 +1298,7 @@ function SnapshotView({ title, s, note, order, bold, legend }: { title: string; 
   return (
     <div className="min-w-0">
       {note && <div className="mb-1 text-2xs text-muted">{note}</div>}
-      <JsonView title={s.truncated ? `${title} (kırpıldı)` : title} value={orderState(s.value, order?.node, order?.lead)} open={1} bold={bold} describe={describeStateKey} />
+      <JsonView title={s.truncated ? `${title} (kırpıldı)` : title} value={orderState(s.value, order?.node, order?.lead)} open={1} bold={bold} describe={describeStateKey} valueHint={stateValueHint} />
       {legend && <div className="mt-1 text-2xs text-muted">{legend}</div>}
     </div>
   );
@@ -1503,8 +1503,8 @@ function NodeExecPanel({ traceKey, exec, live, onSelect, events }: { traceKey: s
                 )}
               </div>
               <div className="grid gap-3 xl:grid-cols-2">
-                <JsonView title="Hazırlanan rapor (taslak)" value={n.explain_report.report} open={1} describe={describeStateKey} />
-                <JsonView title="LLM payload (modele gönderilen veri)" value={n.explain_report.llm_payload} open={1} describe={describeStateKey} />
+                <JsonView title="Hazırlanan rapor (taslak)" value={n.explain_report.report} open={1} describe={describeStateKey} valueHint={stateValueHint} />
+                <JsonView title="LLM payload (modele gönderilen veri)" value={n.explain_report.llm_payload} open={1} describe={describeStateKey} valueHint={stateValueHint} />
               </div>
             </>
           ) : (
@@ -1802,7 +1802,7 @@ function GenericEvent({ traceKey, ev, events, onSelect }: { traceKey: string; ev
           ))}
         </div>
       )}
-      {p._capture_failed ? <NotCaptured>olay verisi maskelenemediği için yazılmadı ({String(p.error_type)}).</NotCaptured> : <JsonView title="Olay verisi" describe={isState ? describeStateKey : undefined} value={isState ? orderState(p.values) : p} open={isState ? 1 : 2} />}
+      {p._capture_failed ? <NotCaptured>olay verisi maskelenemediği için yazılmadı ({String(p.error_type)}).</NotCaptured> : <JsonView title="Olay verisi" describe={isState ? describeStateKey : undefined} valueHint={isState ? stateValueHint : undefined} value={isState ? orderState(p.values) : p} open={isState ? 1 : 2} />}
       {isState && (
         <div className="mt-2 text-xs text-muted">
           Sonraki: <span className="font-mono">{((p.next as string[]) ?? []).join(", ") || "END"}</span>

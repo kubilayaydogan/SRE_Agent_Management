@@ -106,7 +106,7 @@ function KeyLabel({ children, className, bold, tip }: { children: ReactNode; cla
   );
 }
 
-function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold, describe }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean; path?: string; bold?: Set<string>; describe?: (path: string) => string | undefined }) {
+function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold, describe, valueHint }: { k: string | null; v: unknown; depth: number; q: string; open0: number; all: boolean | null; isArrayItem?: boolean; path?: string; bold?: Set<string>; describe?: (path: string) => string | undefined; valueHint?: (path: string, value: unknown) => string | undefined }) {
   const isObj = v !== null && typeof v === "object";
   // Aranan ifadeyi içeren düğüm her zaman açılır ("Tümünü daralt" seçilmiş olsa da)
   const hit = q !== "" && countHits(v, q) > 0;
@@ -122,6 +122,7 @@ function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold
       <div className="pl-4 leading-5">
         {label}
         <Scalar v={v} q={q} />
+        {valueHint?.(path, v) && <span className="ml-2 font-sans text-2xs text-muted">({valueHint(path, v)})</span>}
       </div>
     );
   }
@@ -140,7 +141,7 @@ function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold
       {isOpen && (
         <div className="ml-1.5 border-l border-line pl-1">
           {entries.map(([kk, x]) => (
-            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} all={all} isArrayItem={Array.isArray(v)} path={childPath(path, kk, Array.isArray(v))} bold={bold} describe={describe} />
+            <Node key={kk} k={kk} v={x} depth={depth + 1} q={q} open0={open0} all={all} isArrayItem={Array.isArray(v)} path={childPath(path, kk, Array.isArray(v))} bold={bold} describe={describe} valueHint={valueHint} />
           ))}
           <span className="pl-1 text-muted">{brace[1]}</span>
         </div>
@@ -149,11 +150,13 @@ function Node({ k, v, depth, q, open0, all, isArrayItem = false, path = "", bold
   );
 }
 
-export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60vh]", bold, describe }: {
+export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60vh]", bold, describe, valueHint }: {
   /** Ağaç görünümünde anahtarı kalın yazılacak JSON path'leri (a.b[0].c biçiminde). */
   bold?: Set<string>;
   /** Alanın kısa açıklaması (JSON path'ine göre). Fare alan adının üzerinde 1 sn durunca gösterilir. */
   describe?: (path: string) => string | undefined;
+  /** Değerin yanına yazılacak kısa not (tek başına okunamayan değerler için). */
+  valueHint?: (path: string, value: unknown) => string | undefined;
   value: unknown;
   title?: string;
   open?: number;
@@ -214,7 +217,7 @@ export function JsonView({ value, title, open = 2, className, maxH = "max-h-[60v
             <Hi text={raw} q={ql} />
           </pre>
         ) : (
-          <Node key={`${fold.gen}|${ql}`} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} bold={bold} describe={describe} />
+          <Node key={`${fold.gen}|${ql}`} k={null} v={value} depth={0} q={ql} open0={open} all={fold.all} bold={bold} describe={describe} valueHint={valueHint} />
         )}
       </div>
     </div>

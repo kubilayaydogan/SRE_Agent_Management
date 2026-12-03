@@ -140,3 +140,10 @@ export function describeStateKey(path: string): string | undefined {
   const last = parts[parts.length - 1];
   return GLOSSARY[parts.join(".")] ?? (parts.length > 1 ? GLOSSARY[`${parts[parts.length - 2]}.${last}`] : undefined) ?? GLOSSARY[last];
 }
+
+/** Değerin yanına yazılan kısa not: tek başına okunamayan değerler için (ör. süre sayacı). */
+export function stateValueHint(path: string, value: unknown): string | undefined {
+  const key = path.replace(/\[\d+\]/g, "").split(".").pop();
+  if (key === "started_monotonic" && typeof value === "number") return "süre sayacı (saniye) · tarih ya da saat değildir, yalnız geçen süreyi ölçmek içindir";
+  return undefined;
+}

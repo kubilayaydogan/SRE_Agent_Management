@@ -102,3 +102,13 @@ describe("JsonView alan açıklamaları", () => {
     }
   });
 });
+
+describe("JsonView değer notu", () => {
+  it("started_monotonic değerinin yanında ne olduğu yazar; diğer sayılarda not yok", async () => {
+    const { JsonView } = await import("@/components/JsonView");
+    const { stateValueHint } = await import("@/features/agenttrace/stateGlossary");
+    const { container } = render(<JsonView value={{ started_monotonic: 818739.968147277, iterations: 1 }} valueHint={stateValueHint} />);
+    expect(container.textContent).toContain("started_monotonic: 818739.968147277(süre sayacı (saniye) · tarih ya da saat değildir");
+    expect(container.textContent).toMatch(/iterations: 1(?!\()/);
+  });
+});
