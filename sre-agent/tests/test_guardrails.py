@@ -255,6 +255,38 @@ def test_loop_detection_same_call():
     gr.finish(run, tok)
 
 
+def test_node_duration_warns_at_node_end_without_stopping():
+    """node_end: süre sınırını aşan node işaretlenir (warn) ama node'un sonucu döner; terminate seçilirse durur."""
+    seen = []
+    slow = gr.guard_node("explain", lambda state: {"done": True})
+    e = eng(exec_node_duration={"params": {"max_node_seconds": 1}})
+    run, tok = gr.start(e, ctx(), sink=seen.append, kill=lambda: {})
+    real = gr.time.monotonic
+    try:
+        gr.node_start("explain")
+        run.node_started["explain"] = real() - 5          # node 5 sn önce başlamış gibi
+        out = gr.check("node_end", {"node": "explain", "elapsed_s": real() - run.node_started.pop("explain")},
+                       node="explain")
+        assert out.decision == "warned" and not out.stopped
+        f = out.evaluations[-1].finding
+        assert f.code == "node_duration" and f.thresholds["max_node_seconds"]["limit"] == 1
+        assert slow({}) == {"done": True}                  # hızlı node: sarıcıdan geçer, sonuç aynen döner
+        assert "explain" not in run.node_started           # node_end başlangıç kaydını temizler
+    finally:
+        gr.finish(run, tok)
+    warned = [r for r in seen if r.get("decision") == "warned"]
+    assert len(warned) == 1 and warned[0]["stage"] == "node_end" and warned[0]["node"] == "explain"
+    # aksiyon terminate yapılırsa aynı kural koşuyu node sınırında durdurur
+    e2 = eng(exec_node_duration={"params": {"max_node_seconds": 1}, "action": "terminate"})
+    run, tok = gr.start(e2, ctx(), sink=None, kill=lambda: {})
+    try:
+        with pytest.raises(GuardrailTerminated):
+            gr.check("node_end", {"node": "explain", "elapsed_s": 5.0}, node="explain")
+        assert not gr.check("node_end", {"node": "explain"}, node="explain").stopped      # süre bilinmiyorsa geçer
+    finally:
+        gr.finish(run, tok)
+
+
 def test_kill_switch_terminates():
     e = eng()
     c = ctx()

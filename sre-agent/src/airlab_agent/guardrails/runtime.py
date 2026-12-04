@@ -57,6 +57,7 @@ class GuardRun:
     lost: int = 0
     started: float = field(default_factory=time.monotonic)
     started_at: Any = field(default_factory=now)
+    node_started: dict = field(default_factory=dict)     # node adı → başlangıç anı (node_end süre hesabı)
     _lock: Any = field(default_factory=threading.Lock)
 
     # ---- sayaçlar (atomik: paralel tool çağrılarında sınır aşılamaz)
@@ -284,12 +285,19 @@ def observe(layer: str, *, decision: str, stage: str, reason: str | None = None,
 def node_start(name: str) -> None:
     run = RUN.get()
     seq = run.reserve("node_executions", f"node:{name}") if run is not None else None
+    if run is not None:
+        run.node_started[name] = time.monotonic()
     check("node_start", {"node": name, "_seq": seq, "_view": {"node": name}}, node=name)
 
 
-# Node bittikten sonra node_end policy'lerini değerlendirir.
+# Node bittikten sonra node_end policy'lerini değerlendirir (payload: node adı ve çalışma süresi).
 def node_end(name: str) -> None:
-    check("node_end", {"node": name}, node=name)
+    run = RUN.get()
+    t0 = run.node_started.pop(name, None) if run is not None else None
+    payload: dict = {"node": name}
+    if t0 is not None:
+        payload["elapsed_s"] = round(time.monotonic() - t0, 3)
+    check("node_end", payload, node=name)
 
 
 # LangGraph node'unu, öncesinde ve sonrasında guardrail kontrolü yapan sarmalayıcıyla sarar.

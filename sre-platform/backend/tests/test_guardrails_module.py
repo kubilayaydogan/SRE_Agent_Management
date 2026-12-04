@@ -155,7 +155,7 @@ def test_analysis_flow_records_evaluations_without_raw_secrets(api_settings, tmp
     r = with_client(api_settings, tmp_path, fn, gw=gw)
     assert str(r["status"]).endswith("COMPLETED") and r["risk"] is not None          # analiz akışı değişmedi
     stages = {x.stage for x in r["rows"]}
-    # yanıt aşamasında evaluate çağrısı tool_response adıyla yapılır; node_end'e bağlı varsayılan policy yoktur
+    # yanıt aşamasında evaluate çağrısı tool_response adıyla yapılır; node_end'de yalnız süre policy'si (exec_node_duration) çalışır
     assert {"before_agent", "node_start", "mcp_request", "tool_response", "checkpoint"} <= stages
     passed = [x for x in r["rows"] if x.decision == "passed"]
     assert passed and max(x.count for x in passed) > 1                               # toplu (aggregated) kayıt

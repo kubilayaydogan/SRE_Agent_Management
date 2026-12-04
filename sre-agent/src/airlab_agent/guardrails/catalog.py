@@ -120,6 +120,8 @@ _B = [
      ("node_start", "mcp_request", "tool_request"), 6, {}, None, "Tekrarlayan node / çağrı."),
     ("exec_concurrency", "Concurrent execution limit", "execution", "concurrency_limit", "medium", "block", False,
      ("before_agent",), 7, {}, None, "Agent başına eşzamanlı koşu."),
+    ("exec_node_duration", "Node duration limit", "execution", "node_duration", "medium", "warn", False,
+     ("node_end",), 8, {}, None, "Tek bir node'un süresi sınırı aşarsa işaretlenir (koşuyu durdurmaz)."),
 ]
 
 

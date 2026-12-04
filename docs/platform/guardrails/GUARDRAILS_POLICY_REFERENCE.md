@@ -61,6 +61,7 @@ olarak, fail-open kategorilerde kayıt olarak işlenir.
 | `execution_limits` | execution | Tool / MCP / LLM çağrısı, node adımı ve süre sınırları (atomik sayaçlar). |
 | `loop_detection` | execution | Aynı çağrının / node'un tekrar sayısı. |
 | `concurrency_limit` | execution | Agent başına eşzamanlı koşu. |
+| `node_duration` | execution | Tek bir node'un çalışma süresi (node bittikten sonra, `node_end`). |
 | `kill_switch` | execution | Global veya agent bazında acil durdurma. |
 | `action_risk` | action | Yazma yeteneği olan aksiyon → human approval (`action_hash` bağlı). |
 
@@ -117,3 +118,4 @@ evaluator'ın `Params` pydantic modeli).
 | `exec_limits` | Execution limits | execution | `execution_limits` | high | terminate | evet | node_start, mcp_request, tool_request, llm_request | engine | Node, tool, LLM çağrısı ve süre sınırları (atomik sayaç). |
 | `exec_loop_detection` | Agent loop detection | execution | `loop_detection` | high | terminate | evet | node_start, mcp_request, tool_request | engine | Tekrarlayan node / çağrı. |
 | `exec_concurrency` | Concurrent execution limit | execution | `concurrency_limit` | medium | block | hayır | before_agent | engine | Agent başına eşzamanlı koşu. |
+| `exec_node_duration` | Node duration limit | execution | `node_duration` | medium | warn | hayır | node_end | engine | Tek bir node'un süresi sınırı (varsayılan 180 sn) aşarsa işaretlenir; koşuyu durdurmaz. |

@@ -995,6 +995,27 @@ class ExecutionLimits(Evaluator):
 
 
 @register
+class NodeDuration(Evaluator):
+    type, title, category = "node_duration", "Node duration limit", "execution"
+    stages = ("node_end",)
+    description = ("Tek bir node'un çalışma süresi sınırı aşarsa işaretlenir. Node bittikten sonra değerlendirilir; "
+                   "üretilen sonucu atmamak için varsayılan aksiyon warn'dır.")
+    actions = ("warn", "terminate", "block")
+
+    class Params(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        max_node_seconds: int = Field(180, ge=1, le=86400)
+
+    # Biten node'un süresini sınırla karşılaştırır.
+    def evaluate(self, payload, ctx, p, state):
+        el = (payload or {}).get("elapsed_s") if isinstance(payload, dict) else None
+        if not isinstance(el, (int, float)) or el <= p.max_node_seconds:
+            return Finding(False)
+        return Finding(True, f"node '{ctx.node}' {el:.1f} sn sürdü (sınır {p.max_node_seconds} sn)", "node_duration",
+                       thresholds={"max_node_seconds": {"limit": p.max_node_seconds, "actual": round(el, 1)}})
+
+
+@register
 class LoopDetection(Evaluator):
     type, title, category = "loop_detection", "Agent loop detection", "execution"
     stages = ("node_start", "mcp_request", "tool_request")
