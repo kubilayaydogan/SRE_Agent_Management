@@ -193,6 +193,110 @@ function NewIssue({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boo
   );
 }
 
+const EMPTY_RUNBOOK = { title: "", application_id: "", mechanism: "", description: "", procedure: "", risk_level: "low", requires_approval: false };
+
+function NewRunbook({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (v: boolean) => void; onCreated: (id: string) => void }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [f, setF] = useState(EMPTY_RUNBOOK);
+  const ready = f.title.trim().length >= 3 && f.procedure.trim().length >= 10;
+  async function save() {
+    setBusy(true);
+    try {
+      const r = await api.post<Runbook>("/runbooks", {
+        ...f,
+        title: f.title.trim(),
+        procedure: f.procedure.trim(),
+        description: f.description.trim() || null,
+        application_id: f.application_id || null,
+        mechanism: f.mechanism || null,
+      });
+      qc.invalidateQueries({ queryKey: ["runbooks"] });
+      toast.success("Runbook eklendi");
+      setF(EMPTY_RUNBOOK);
+      onOpenChange(false);
+      onCreated(r.id);
+    } catch (e) {
+      errorToast(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Dialog
+      wide
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Runbook ekle"
+      description="Kayıt onaylı olarak açılır ve agent tarafından hemen önerilebilir. Agent hiçbir adımı kendisi uygulamaz; yalnız önerir."
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Vazgeç
+          </Button>
+          <Button variant="primary" disabled={!ready} loading={busy} onClick={save}>
+            Kaydet
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <div>
+          <Label htmlFor="rb-title">Başlık</Label>
+          <Input id="rb-title" value={f.title} maxLength={300} onChange={(e) => setF({ ...f, title: e.target.value })} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <Label>Servis</Label>
+            <AppSelect value={f.application_id} onChange={(v) => setF({ ...f, application_id: v })} allLabel="—" className="w-full" />
+          </div>
+          <div>
+            <Label htmlFor="rb-mech">Problem</Label>
+            <Select id="rb-mech" value={f.mechanism} onChange={(e) => setF({ ...f, mechanism: e.target.value })}>
+              <option value="">—</option>
+              {Object.entries(MECHANISM_LABEL).map(([k, l]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+        <div>
+          <Label htmlFor="rb-desc">Açıklama</Label>
+          <Textarea id="rb-desc" rows={2} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
+        </div>
+        <div>
+          <Label htmlFor="rb-proc">Prosedür</Label>
+          <Textarea
+            id="rb-proc"
+            rows={8}
+            value={f.procedure}
+            placeholder={"1. …\n2. …"}
+            onChange={(e) => setF({ ...f, procedure: e.target.value })}
+          />
+          <p className="mt-1 text-xs text-muted">Adım adım yazın (en az 10 karakter). Markdown desteklenir.</p>
+        </div>
+        <div className="grid grid-cols-2 items-end gap-3">
+          <div>
+            <Label htmlFor="rb-risk">Risk</Label>
+            <Select id="rb-risk" value={f.risk_level} onChange={(e) => setF({ ...f, risk_level: e.target.value })}>
+              {(Object.keys(RISK_TR) as (keyof typeof RISK_TR)[]).map((k) => (
+                <option key={k} value={k}>
+                  {RISK_TR[k]}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <label className="flex items-center gap-2 pb-2 text-xs text-ink-2">
+            <input type="checkbox" checked={f.requires_approval} onChange={(e) => setF({ ...f, requires_approval: e.target.checked })} /> Uygulamadan önce onay gerekir
+          </label>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
 export default function KnowledgePage() {
   const [sp, setSp] = useSearchParams();
   const { can } = useAuth();
@@ -211,6 +315,7 @@ export default function KnowledgePage() {
   const issues = useKnownIssues(params);
   const runbooks = useRunbooks(params);
   const [adding, setAdding] = useState(false);
+  const [addingRunbook, setAddingRunbook] = useState(false);
   const list = tab === "issues" ? issues : runbooks;
   const selected = g("id");
   const selRunbook = runbooks.data?.items.find((r) => r.id === selected);
@@ -221,12 +326,17 @@ export default function KnowledgePage() {
         title="Bilgi bankası"
         description="Bilinen sorunlar ve runbook'lar · agent benzer durumlarda bunları Recommended Actions'ta önerir"
         actions={
-          can("sre") &&
-          tab === "issues" && (
-            <Button variant="primary" size="sm" onClick={() => setAdding(true)}>
-              <Plus /> Bilinen sorun
-            </Button>
-          )
+          tab === "issues"
+            ? can("sre") && (
+                <Button variant="primary" size="sm" onClick={() => setAdding(true)}>
+                  <Plus /> Bilinen sorun
+                </Button>
+              )
+            : can("admin") && (
+                <Button variant="primary" size="sm" onClick={() => setAddingRunbook(true)}>
+                  <Plus /> Runbook
+                </Button>
+              )
         }
       />
       <Tabs
@@ -303,6 +413,7 @@ export default function KnowledgePage() {
         ))}
       </Tabs>
       {adding && <NewIssue open={adding} onOpenChange={setAdding} />}
+      {addingRunbook && <NewRunbook open={addingRunbook} onOpenChange={setAddingRunbook} onCreated={(id) => set({ tab: "runbooks", id })} />}
     </Page>
   );
 }
