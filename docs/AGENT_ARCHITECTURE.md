@@ -47,11 +47,11 @@ ama yapıları farklıdır.
 | Tanım | Kodda sabit iki LangGraph graph'ı | Agent Builder'da çizilen workflow (JSON tanım) |
 | Kim oluşturur | Platformla birlikte gelir | `agent:build` yetkili kullanıcı |
 | Değiştirilebilir mi | Hayır (yalnız Settings'ten threshold, bütçe, model) | Evet: taslak → doğrulama → yayım → sürüm |
-| Analiz mantığı | Deterministik feature, scoring, attribution | Kullanıcının kurduğu node zinciri; risk score üretmez |
+| Analiz mantığı | Deterministik feature, scoring, attribution | Kullanıcının kurduğu node zinciri. Risk score yalnız workflow'a SRE analiz node'ları (`sre_plan` … `sre_finalize`, `sre_investigate`) eklenirse hesaplanır; bu node'lar gömülü agent ile aynı kodu çalıştırır |
 | LLM'in rolü | Yorumlama ve açıklama | Workflow'daki LLM node'ları ne isterse |
 | MCP kullanımı | Sabit signal kataloğu (18 signal) | MCP Tool node'undaki salt okunur DQL |
 | Çıktı | Investigation kaydı, risk score, mechanism, RCA'ya dönüşebilir | Metin ya da structured output; `agent_runs` kaydı |
-| Çalıştırma | AI Investigation, watch, health check | AI Investigation'da agent seçimi, test çalıştırması, schedule |
+| Çalıştırma | AI Danışma, manuel inceleme, watch, health check | AI Danışma'da agent seçimi, test çalıştırması, schedule |
 | Kaynak | [`graph.py`](../sre-agent/src/airlab_agent/graph.py), [`agent/chat.py`](../sre-platform/backend/sre_platform/agent/chat.py) | [`builder/engine.py`](../sre-platform/backend/sre_platform/builder/engine.py) |
 
 ## 3. Bileşenler ve sorumlulukları
@@ -143,7 +143,7 @@ flowchart TD
 | `collect` | Katalogdaki signal'ları çalıştırır; her sonucu veri durumuyla evidence olarak yazar | – | Evet |
 | `analyze` | Feature çıkarır, veri kalitesini ölçer, risk score ve mechanism'i hesaplar | – | – |
 | `extra_evidence` | `row_lock`, `table_lock` ya da `advisory_lock` bulunduysa lock edge ayrıntısını, `db_cpu`, `global_connection_pressure`, `db_memory_pressure` ya da bir PostgreSQL workload mechanism'i bulunduysa en pahalı statement'ları toplar | – | Evet |
-| `explain` | Bulguları Türkçe anlatır. LLM yoksa, ulaşılamazsa ya da guardrail engellerse deterministik metin kullanılır | Evet | – |
+| `explain` | Bulguları Türkçe anlatır. Manuel, zamanlanmış ve watch analizlerinde açıklamayı LLM yazabilir; LLM yoksa, ulaşılamazsa ya da guardrail engellerse deterministik metin kullanılır. AI Danışma içinden çalışan analizde açıklama her zaman deterministiktir; yanıtı sohbet graph'ının `respond` node'u yazar | Koşullu | – |
 | `finalize` | Durumu (`completed` / `partial`) belirler, raporu oluşturur | – | – |
 
 Ek kanıt turu en fazla `max_iterations` (varsayılan 2) kez döner. Graph `recursion_limit=25` ile çalışır.
@@ -168,7 +168,7 @@ sürdürülebilir.
 
 ## 5. Sohbet graph'ı
 
-AI Investigation ekranındaki her kullanıcı mesajı ikinci bir graph'tan geçer. Bu graph analiz graph'ını bir node
+AI Danışma ekranındaki her kullanıcı mesajı ikinci bir graph'tan geçer. Bu graph analiz graph'ını bir node
 içinden çağırır.
 
 ```mermaid
@@ -194,7 +194,13 @@ flowchart TD
 `investigation`, `memory`, `answer`, `answer_source`, `suggestions`, `last_investigation_id`.
 
 Niyetler: `analyze`, `compare`, `history`, `followup`, `smalltalk`. Guardrail girdiyi engellerse graph doğrudan
-`respond` node'una gider ve engel nedeni bildirilir.
+`respond` node'una gider ve engel nedeni bildirilir. Her yeni tur, önceki turun `route` kararını state'ten silerek
+başlar; böylece eski niyet yeni soruya taşınmaz.
+
+Kullanıcı baseline'ı (karşılaştırma dönemi) elle verebilir; verilmezse incelenen pencerenin hemen öncesi kullanılır.
+
+Arayüzdeki **Nasıl çalışır** sayfası bu iki graph'ı adım adım ve her adımın izlendiği ekranla birlikte gösterir
+([`HowItWorksPage.tsx`](../sre-platform/frontend/src/pages/HowItWorksPage.tsx)).
 
 ## 6. MCP ve tool calling
 
@@ -379,7 +385,7 @@ Guardrails deterministik bir policy motorudur: kararı sabit kurallar verir, dil
 
 | Konu | Değer |
 |---|---|
-| Yerleşik policy sayısı | 46 |
+| Yerleşik policy sayısı | 48 |
 | Kategoriler | `input`, `model_context`, `tool`, `mcp`, `data_protection`, `output`, `evidence`, `memory`, `execution`, `action` |
 | Değerlendirme aşamaları | `before_agent`, `node_start`, `node_end`, `llm_request`, `llm_response`, `tool_request`, `mcp_request`, `tool_response`, `mcp_response`, `memory_read`, `memory_write`, `checkpoint`, `final_output`, `after_agent` |
 | Aksiyonlar | `allow`, `block`, `warn`, `redact`, `sanitize`, `retry`, `fallback`, `require_approval`, `quarantine`, `terminate` |
@@ -388,8 +394,11 @@ Guardrails deterministik bir policy motorudur: kararı sabit kurallar verir, dil
 | Kapsamlar | `global`, `tenant`, `environment`, `agent`, `mcp_server`, `tool`, `graph_node` |
 | Kill switch | Yönetici tüm agent çalıştırmalarını tek ayarla durdurabilir |
 
-Örnek policy'ler: yazma yetenekli tool çağrısının reddi, LLM girdisinde secret maskeleme, evidence kimliği olmayan
-Root Cause iddiasının temizlenmesi, risk score bütünlüğü, prompt injection kalıpları.
+Örnek policy'ler: yazma yetenekli tool çağrısının reddi, kullanıcı girdisinde ve LLM girdisinde secret / kişisel veri
+maskeleme (`input_sensitive`, `llm_request_redaction`), evidence kimliği olmayan Root Cause iddiasının temizlenmesi,
+risk score bütünlüğü (`risk_score_integrity`), prompt injection kalıpları (Türkçe söz dizimi, rol ele geçirme,
+sızdırma ve policy atlatma dahil) ve tek bir node'un süresi sınırı aşarsa uyarı (`exec_node_duration`, `node_end`
+aşaması; çalışmayı durdurmaz).
 
 Kaynak: [`guardrails/`](../sre-agent/src/airlab_agent/guardrails/) (motor),
 [`sre_platform/guardrails/`](../sre-platform/backend/sre_platform/guardrails/) (kalıcılık ve API). Dokümanlar:
@@ -418,16 +427,29 @@ Platform, agent'ın yaptığı her şeyi kendi veritabanında kaydeder. Aşağı
 
 | Kayıt | İçerik | Ekran |
 |---|---|---|
-| Agent Trace | Graph ve node başlangıç / bitiş event'leri, node başına state farkı, LLM istek ve yanıtları, tool çağrıları, hatalar | Agent Trace |
+| Agent Trace | Graph ve node başlangıç / bitiş event'leri, node başına state farkı, node içinde çalışan fonksiyonların çağrı ağacı, LLM istek ve yanıtları, tool çağrıları, hatalar | Agent Trace |
 | MCP çağrıları | Connector, tool, DQL şablonu, süre, durum, satır sayısı, retry sayısı | MCP Çağrıları |
 | Context Windows | LLM çağrısı başına girdi / çıktı token'ı, context doluluk oranı, bölüm dökümü | Context Windows |
 | Middleware çalışmaları | Her middleware'in her çağrıdaki kararı ve süresi | Agent Middleware |
 | Guardrail değerlendirmeleri | Policy, aşama, karar, ihlal ayrıntısı | Guardrails |
-| Memory olayları | Okuma, yazma ve retrieval kayıtları | Agent Memory |
+| Memory olayları | Okuma, yazma ve retrieval kayıtları; retrieval'ın Search aşamasında gönderilen SQL komutları | Agent Memory |
 | LLM kullanımı | Model, token ve maliyet özetleri (LangSmith senkronuyla zenginleşir) | LLM Monitoring |
 | Investigation adımları | Kullanıcıya gösterilen adım akışı | Agent Activity |
+| Evidence | Signal sonucu, veri durumu, çalıştırılan DQL, ait olduğu inceleme | Evidence, inceleme ayrıntısı |
+| Değerlendirme çalıştırmaları | Sentetik senaryo başına beklenen ve bulunan sonuç | Agent Evaluation |
 
-Kayıtlar yazılmadan önce maskelenir ve boyut sınırından geçer.
+Kayıtlar yazılmadan önce maskelenir ve boyut sınırından geçer. Aynı işe ait kayıtlar (danışma, sohbet turu, analiz,
+inceleme) birbirine bağlıdır; **Kimlik arama** ekranı herhangi bir kimlikten diğerlerine ulaşır
+([`services/run_links.py`](../sre-platform/backend/sre_platform/services/run_links.py)).
+
+### Agent Evaluation
+
+Agent'ın isabeti, doğru cevabı bilinen sentetik senaryolarla ölçülür
+([`services/agent_eval.py`](../sre-platform/backend/sre_platform/services/agent_eval.py),
+[`sre-agent/eval/`](../sre-agent/eval/)). Çalıştırma çevrimdışıdır: MCP ve LLM çağrılmaz, analiz graph'ı sentetik
+telemetriyle baştan sona çalışır. Beklenen sonuçlar (`labels.yaml`) agent girdisinden ayrı tutulur ve yalnız
+karşılaştırmada okunur. Gerçek Chaos Controller deneyleriyle yapılan kör değerlendirme ayrı bir çalışmadır:
+[chaos-v2-agent-eval.md](lab/chaos-v2-agent-eval.md).
 
 > **Modelin iç akıl yürütmesi kaydedilmez.** Agent Trace, modelin düşünme zincirini göstermez. Model yanıtı düşünme ve
 > metin bloklarıyla gelebilir; uygulama yalnız metin bloklarını kullanır. Ekranlarda görülen "adımlar", graph
@@ -455,11 +477,11 @@ stateDiagram-v2
 | Aşama | Açıklama |
 |---|---|
 | Tanım | Workflow bir JSON tanımdır (`schema_version: 1`): node'lar, bağlantılar, agent ayarları. |
-| Node türleri | `start` (Başlangıç), `llm`, `mcp_tool`, `condition` (Koşul), `memory_retrieval`, `structured_output`, `result` (Sonuç) |
+| Node türleri | Temel: `start` (Başlangıç), `llm`, `mcp_tool`, `condition` (Koşul), `memory_retrieval`, `structured_output`, `result` (Sonuç). SRE node'ları: `sre_plan`, `sre_collect`, `sre_analyze`, `sre_extra_evidence`, `sre_explain`, `sre_finalize`, `sre_investigate`, `sre_route`, `sre_recall`, `sre_respond` ([`builder/definition.py`](../sre-platform/backend/sre_platform/builder/definition.py)) |
 | Doğrulama | Yayımdan önce graph yapısı, model, connector ve şema kontrolleri yapılır ([`builder/validate.py`](../sre-platform/backend/sre_platform/builder/validate.py)). |
 | Derleme | Tanım çalışma başında LangGraph `StateGraph`'a derlenir; Koşul node'u conditional edge olur. |
 | Sürümleme | Her yayım değişmez bir sürüm oluşturur. Süren bir çalışma, başladığı tanımla biter. |
-| Çalıştırma | Test (taslak), soru-cevap (AI Investigation'da agent seçimi) ya da schedule. |
+| Çalıştırma | Test (taslak), soru-cevap (AI Danışma'da agent seçimi) ya da schedule. |
 | Sınırlar | Workflow sıralıdır (paralel dal yok). Yazma yetenekli tool'lar ve insan onaylı yürütme yolu yoktur. |
 | Import / export | Tanım JSON olarak dışa aktarılır ve içe alınır; secret içermez ([`builder/package.py`](../sre-platform/backend/sre_platform/builder/package.py)). |
 

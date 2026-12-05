@@ -17,7 +17,7 @@ geçmez; kısmi rapor yazar.
 ## Akış
 
 ```
-plan ─► collect (17 katalog DQL, tek MCP oturumu) ─► analyze (özellik + veri kalitesi + puan + mekanizma)
+plan ─► collect (18 katalog DQL, tek MCP oturumu) ─► analyze (özellik + veri kalitesi + puan + mekanizma)
      ─► [extra_evidence: row_lock → edges_detail, db_cpu/bağlantı → top_statements; ≤ max_iterations]
      ─► explain (Claude; erişilemezse deterministik) ─► finalize (JSON + Markdown rapor)
 ```
@@ -68,16 +68,21 @@ LLM token/zaman aşımı/yeniden deneme.
 ## Test ve değerlendirme
 
 ```bash
-pytest -q                      # birim + senaryo + graf + watch (sahte MCP; ağ gerekmez)
-python eval/run_eval.py        # 10 sentetik senaryo (etiketler eval/labels.yaml; agent girdisinden ayrı)
+pytest -q                      # birim + senaryo + graf + guardrail + watch (sahte MCP; ağ gerekmez)
+python eval/run_eval.py        # sentetik senaryolar (etiketler eval/labels.yaml; agent girdisinden ayrı)
 python eval/run_eval.py --real # gerçek VM deney pencereleri, MCP üzerinden (eval/real_windows.yaml + real_labels.yaml)
 ```
 
 Sentetik raporlar `fixture: true` ile işaretlenir ve Markdown'da "FIXTURE / SENTETİK VERİ" uyarısı taşır.
+Aynı sentetik değerlendirme platformdaki **Agent Evaluation** ekranından da çalıştırılır (çevrimdışı; MCP ve LLM
+çağrılmaz). Chaos Controller deney etiketleri: `eval/chaos_v2_*.yaml`, `eval/chaos_db_labels.yaml`.
 
 ## Dağıtım
 
 Ajan ayrı dağıtılmaz; `sre-platform/README.md` → Kurulum. Gizli değerler `app-vm/agent.env`
 (`scripts/gen-agent-env.sh`), platform servisleri bunu `env_file` olarak okur.
 
-Ayrıntı: `docs/platform/sre-agent-runbook.md`, `docs/lab/decisions/ADR-007-sre-agent.md`.
+Guardrails motoru (48 yerleşik policy) `src/airlab_agent/guardrails/` altındadır; middleware zinciri `middleware.py`.
+
+Ayrıntı: [Agent Mimarisi](../docs/AGENT_ARCHITECTURE.md), `docs/platform/sre-agent-runbook.md`,
+`docs/lab/decisions/ADR-007-sre-agent.md`.

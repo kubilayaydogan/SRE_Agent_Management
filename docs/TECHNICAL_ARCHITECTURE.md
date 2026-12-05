@@ -136,7 +136,7 @@ Tek sayfalık bir React uygulamasıdır (SPA). Derlenmiş dosyaları nginx sunar
 | Konu | Uygulama | Kaynak |
 |---|---|---|
 | Sayfa yönlendirme | React Router; sayfalar lazy yüklenir | [`App.tsx`](../sre-platform/frontend/src/App.tsx) |
-| Menü ve yerleşim | Rol ve permission'a göre süzülen menü grupları | [`layouts/AppLayout.tsx`](../sre-platform/frontend/src/layouts/AppLayout.tsx) |
+| Menü ve yerleşim | Role göre süzülen menü grupları (Operasyon, İnceleme, Bilgi, Gözlem, Yapılandırma, Security & Governance), üst barda kimlik arama, sayfa düzeyinde hata sınırı, yeni sürüm bildirimi | [`layouts/AppLayout.tsx`](../sre-platform/frontend/src/layouts/AppLayout.tsx) |
 | Sunucu verisi | TanStack Query | [`services/`](../sre-platform/frontend/src/services/) |
 | Canlı akış | `fetch` ile okunan Server-Sent Events akışı (Bearer başlığı gönderilebilsin diye `EventSource` kullanılmaz) | [`services/sse.ts`](../sre-platform/frontend/src/services/sse.ts) |
 | Yetki kontrolü | Permission kodları arayüzde de uygulanır; asıl kontrol backend'dedir | [`features/account/permissions.ts`](../sre-platform/frontend/src/features/account/permissions.ts) |
@@ -156,11 +156,14 @@ Tüm rotalar `/api` ön eki altındadır. Okuma dışındaki her rota bir permis
 | Rota grubu | Kapsam | Kaynak |
 |---|---|---|
 | `/api/auth/*` | Giriş, çıkış, oturum, parola, API anahtarları | [`routes/auth.py`](../sre-platform/backend/sre_platform/api/routes/auth.py) |
-| `/api/conversations/*`, `/api/agent/*` | Sohbet, manuel investigation, SSE akışı, run iptali, resume | [`routes/agent.py`](../sre-platform/backend/sre_platform/api/routes/agent.py) |
-| `/api/investigations`, `/api/incidents`, `/api/rca`, `/api/knowledge`, `/api/approvals` | Kayıtlar | [`routes/records.py`](../sre-platform/backend/sre_platform/api/routes/records.py) |
+| `/api/conversations/*`, `/api/agent/*` | Danışma (sohbet), manuel inceleme, SSE akışı, run iptali, resume | [`routes/agent.py`](../sre-platform/backend/sre_platform/api/routes/agent.py) |
+| `/api/investigations`, `/api/evidence`, `/api/incidents`, `/api/rca`, `/api/known-issues`, `/api/runbooks`, `/api/approvals`, `/api/feedback`, `/api/jobs` | Kayıtlar | [`routes/records.py`](../sre-platform/backend/sre_platform/api/routes/records.py) |
 | `/api/agents/*` | Agent Builder: taslak, doğrulama, yayım, sürüm, import / export, test, schedule | [`routes/agents.py`](../sre-platform/backend/sre_platform/api/routes/agents.py) |
 | `/api/settings/*` | Ayar bölümleri, connector'lar, LLM profilleri, secret'lar, kullanıcılar | [`routes/settings.py`](../sre-platform/backend/sre_platform/api/routes/settings.py) |
-| `/api/mcp-calls`, `/api/agent-traces`, `/api/context-windows` | İzleme ekranlarının verisi | [`routes/`](../sre-platform/backend/sre_platform/api/routes/) |
+| `/api/mcp-calls`, `/api/agent-traces`, `/api/context-windows`, `/api/observability/llm` | Gözlem ekranlarının verisi | [`routes/`](../sre-platform/backend/sre_platform/api/routes/) |
+| `/api/id-lookup` | Kimlik arama: bir kimlikten aynı işe ait danışma, inceleme ve run'lar | [`routes/agent_traces.py`](../sre-platform/backend/sre_platform/api/routes/agent_traces.py), [`services/run_links.py`](../sre-platform/backend/sre_platform/services/run_links.py) |
+| `/api/evaluations` | Agent Evaluation: sentetik senaryoları çevrimdışı çalıştırma ve sonuçlar | [`routes/evaluations.py`](../sre-platform/backend/sre_platform/api/routes/evaluations.py) |
+| `/api/applications`, `/api/dashboard/summary`, `/api/system/*` | Overview verisi, sistem bilgisi, üst bar model seçimi | [`routes/catalog.py`](../sre-platform/backend/sre_platform/api/routes/catalog.py) |
 | `/api/memory`, `/api/middleware`, `/api/guardrails` | Agent harness yönetimi | aynı dizin |
 | `/api/health`, `/api/ready` | Sağlık kontrolü (kimlik doğrulama gerekmez) | [`api/app.py`](../sre-platform/backend/sre_platform/api/app.py) |
 
@@ -246,6 +249,9 @@ Tek bir PostgreSQL 17 veritabanı, iki şema.
 
 Model tanımları: [`db/models.py`](../sre-platform/backend/sre_platform/db/models.py). Migration'lar:
 [`db/migrations/versions/`](../sre-platform/backend/sre_platform/db/migrations/versions/).
+
+Agent Evaluation sonuçları veritabanında değil, `sre-platform-data` volume'undaki agent veri dizininde (`AGENT_DATA_DIR`)
+dosya olarak tutulur.
 
 Veritabanı yalnız `sre-data` iç ağına bağlıdır ve host'a port yayımlamaz. Ayrı bir cache, mesaj kuyruğu ya da vektör
 veritabanı yoktur.

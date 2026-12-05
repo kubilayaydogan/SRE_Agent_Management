@@ -19,10 +19,15 @@ nasıl erişileceği ve görünen temel işlevler verilir. Ekranların kullanım
 Görsellerdeki sayılar ve kayıtlar alındıkları ana aittir; kendi kurulumunuzda farklı olacaktır. Listelerde görülen
 bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 
+> **Görsellerdeki adlar eski olabilir.** Görseller alındıktan sonra menü yeniden düzenlendi: "AI Investigation" →
+> **AI Danışma**, "Investigation geçmişi" → **İncelemeler**, "Platform" grubu → **Gözlem** ve **Yapılandırma**.
+> Aşağıdaki "Erişim" satırları güncel menü adlarını kullanır. Sonradan eklenen ekranların görseli henüz yok
+> ([liste](#eksik-ekran-görüntüleri)).
+
 ## İçindekiler
 
 - [Genel bakış ve operasyon](#genel-bakış-ve-operasyon)
-- [Investigation](#investigation)
+- [Analiz ve inceleme ekranları](#analiz-ve-inceleme-ekranları)
 - [Agent Builder](#agent-builder)
 - [Agent harness ekranları](#agent-harness-ekranları)
 - [Guardrails](#guardrails)
@@ -75,49 +80,49 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | **Temel işlevler** | Bilinen sorun ve runbook listeleri, arama, yeni kayıt. |
 | **Dosya** | `assets/screenshots/knowledge-base.jpg` |
 
-## Investigation
+## Analiz ve inceleme ekranları
 
-### AI Investigation: yeni investigation
+### AI Danışma: yeni danışma
 
-![AI Investigation: yeni investigation: Agent'a doğal dille soru sorulan ekran](assets/screenshots/ai-investigation-new.jpg)
+![AI Danışma: yeni danışma: Agent'a doğal dille soru sorulan ekran](assets/screenshots/ai-investigation-new.jpg)
 
 | | |
 |---|---|
 | **Amaç** | Agent'a doğal dille soru sorulan ekran. |
-| **Erişim** | Menü › Investigation › AI Investigation › Yeni investigation |
-| **Temel işlevler** | Konuşma listesi ve arama, örnek sorular, servis ve zaman seçimi, agent seçimi, soru alanı, kullanılan model bilgisi. |
+| **Erişim** | Menü › İnceleme › AI Danışma › Yeni danışma |
+| **Temel işlevler** | Danışma listesi ve arama, örnek sorular, servis, zaman ve baseline seçimi, agent seçimi, soru alanı, kullanılan model bilgisi. |
 | **Dosya** | `assets/screenshots/ai-investigation-new.jpg` |
 
-### AI Investigation: yanıt
+### AI Danışma: yanıt
 
-![AI Investigation: yanıt: Agent yanıtını ve altındaki investigation kartını gösterir](assets/screenshots/ai-investigation-conversation.jpg)
+![AI Danışma: yanıt: Agent yanıtını ve altındaki inceleme kartını gösterir](assets/screenshots/ai-investigation-conversation.jpg)
 
 | | |
 |---|---|
-| **Amaç** | Agent yanıtını ve altındaki investigation kartını gösterir. |
-| **Erişim** | AI Investigation'da bir konuşma açın |
-| **Temel işlevler** | Yanıt metni, investigation kartı (mechanism, risk score, data coverage, pencere), RCA üret, feedback, takip soruları, adım / evidence / MCP / Agent Trace bağlantıları. |
+| **Amaç** | Agent yanıtını ve altındaki inceleme kartını gösterir. |
+| **Erişim** | AI Danışma'da bir danışma açın |
+| **Temel işlevler** | Yanıt metni, inceleme kartı (mechanism, risk score, data coverage, pencere), RCA üret, feedback, takip soruları, adım / evidence / MCP / Agent Trace bağlantıları. Güncel sürümde yanıtın altında ayrıca "yanıtın ayak izi" şeridi bulunur. |
 | **Dosya** | `assets/screenshots/ai-investigation-conversation.jpg` |
 
-### Investigation geçmişi
+### İncelemeler
 
-![Investigation geçmişi: Tüm analizlerin listesi](assets/screenshots/investigation-history.jpg)
+![İncelemeler: Tüm analizlerin listesi](assets/screenshots/investigation-history.jpg)
 
 | | |
 |---|---|
 | **Amaç** | Tüm analizlerin listesi. |
-| **Erişim** | Menü › Investigation › Investigation geçmişi |
-| **Temel işlevler** | Çalışma listesi, durum, tetikleyici, risk score, süzgeçler. |
+| **Erişim** | Menü › İnceleme › İncelemeler |
+| **Temel işlevler** | İnceleme listesi, durum, kaynak, risk score, süzgeçler. |
 | **Dosya** | `assets/screenshots/investigation-history.jpg` |
 
-### Investigation ayrıntısı
+### İnceleme ayrıntısı
 
-![Investigation ayrıntısı: Tek bir analizin tam sonucu](assets/screenshots/investigation-detail.jpg)
+![İnceleme ayrıntısı: Tek bir analizin tam sonucu](assets/screenshots/investigation-detail.jpg)
 
 | | |
 |---|---|
 | **Amaç** | Tek bir analizin tam sonucu. |
-| **Erişim** | Investigation geçmişinde bir satıra tıklayın |
+| **Erişim** | İncelemeler listesinde bir satıra tıklayın |
 | **Temel işlevler** | Executive Summary, Root Cause hipotezi, lock chain, sekmeler (Analiz, Evidence, Tool executions, Benzer olaylar, RCA raporları), sağ panelde risk score, güven, data coverage, kullanılan agent ve model; RCA üret ve Incident aç düğmeleri. |
 | **Dosya** | `assets/screenshots/investigation-detail.jpg` |
 
@@ -128,8 +133,8 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Bir çalışmada agent'ın attığı adımlar. |
-| **Erişim** | Menü › Investigation › Agent Activity |
-| **Temel işlevler** | Son investigation'lar, adım listesi (query sayısı ve süre), DQL query özeti, adım başına oluşan evidence kimlikleri, manuel investigation formu. |
+| **Erişim** | Menü › İnceleme › Agent Activity |
+| **Temel işlevler** | Son incelemeler, adım listesi (query sayısı ve süre), DQL query özeti, adım başına oluşan evidence kimlikleri, manuel inceleme formu. |
 | **Dosya** | `assets/screenshots/agent-activity-detail.jpg` |
 
 ### RCA raporları
@@ -139,7 +144,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Üretilen RCA raporlarının listesi. |
-| **Erişim** | Menü › Investigation › RCA raporları |
+| **Erişim** | Menü › İnceleme › RCA raporları |
 | **Temel işlevler** | Rapor listesi, güven düzeyi, üretim zamanı. |
 | **Dosya** | `assets/screenshots/rca-reports.jpg` |
 
@@ -165,7 +170,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Custom agent'ların listesi. |
-| **Erişim** | Menü › Platform › Agent Builder |
+| **Erişim** | Menü › Yapılandırma › Agent Builder |
 | **Temel işlevler** | Agent listesi, durum ve sürüm, yeni agent, içe aktarma. |
 | **Dosya** | `assets/screenshots/agent-builder-list.jpg` |
 
@@ -177,7 +182,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 |---|---|
 | **Amaç** | Custom agent workflow'unun düzenlendiği canvas. |
 | **Erişim** | Agent Builder listesinde bir agent'a tıklayın |
-| **Temel işlevler** | Node paleti (LLM, MCP Tool, Koşul, Memory Retrieval, Structured Output, Sonuç), canvas, sağ panel (Rehber, Agent, Test, Sürümler, Sorunlar), Doğrula / Kaydet / Dışa aktar / Yayımla. |
+| **Temel işlevler** | Node paleti (LLM, MCP Tool, Koşul, Memory Retrieval, Structured Output, Sonuç; güncel sürümde ayrıca SRE node'ları), canvas, sağ panel (Rehber, Node, Agent, Test, Sürümler, Sorunlar), Doğrula / Kaydet / Dışa aktar / Yayımla. |
 | **Dosya** | `assets/screenshots/agent-builder-editor.jpg` |
 
 ## Agent harness ekranları
@@ -189,7 +194,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | LLM kullanımı, maliyet ve gecikme. |
-| **Erişim** | Menü › Platform › LLM Monitoring |
+| **Erişim** | Menü › Gözlem › LLM Monitoring |
 | **Temel işlevler** | Özet kartları, zaman grafikleri, model ve çağrı türü bazında döküm. |
 | **Dosya** | `assets/screenshots/llm-monitoring.jpg` |
 
@@ -200,7 +205,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Agent'ın Dynatrace'e gönderdiği her istek. |
-| **Erişim** | Menü › Platform › MCP Çağrıları |
+| **Erişim** | Menü › Gözlem › MCP Çağrıları |
 | **Temel işlevler** | Connector, tool ve query konusu, agent adımı, durum, süre, kayıt sayısı; süzgeçler. |
 | **Dosya** | `assets/screenshots/mcp-calls.jpg` |
 
@@ -211,7 +216,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Kaydedilen çalışmaların listesi. |
-| **Erişim** | Menü › Platform › Agent Trace |
+| **Erişim** | Menü › Gözlem › Agent Trace |
 | **Temel işlevler** | Çalışma listesi, tür, tetikleyici, durum, süre. |
 | **Dosya** | `assets/screenshots/agent-trace-list.jpg` |
 
@@ -223,7 +228,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 |---|---|
 | **Amaç** | Bir çalışmanın graph düzeyindeki olayları. |
 | **Erişim** | Agent Trace listesinde bir satıra tıklayın |
-| **Temel işlevler** | Üst bilgi (tür, tetikleyici, durum, süre, thread_id), graph adımlarına göre zaman çizelgesi, olay süzgeçleri, ayrıntı paneli. |
+| **Temel işlevler** | Üst bilgi (tür, tetikleyici, durum, süre, thread_id), graph adımlarına göre zaman çizelgesi, olay süzgeçleri, ayrıntı paneli. Güncel sürümde stream olayları gösterilmez; node ayrıntısına Guardrails, Risk score, State aktarımı sekmeleri ve fonksiyon ağacı eklendi. |
 | **Dosya** | `assets/screenshots/agent-trace-detail.jpg` |
 
 ### Agent Memory
@@ -233,7 +238,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Agent'ın hafıza kullanımı. |
-| **Erişim** | Menü › Platform › Agent Memory |
+| **Erişim** | Menü › Gözlem › Agent Memory |
 | **Temel işlevler** | Kayıt sayıları, okuma / yazma ve retrieval metrikleri, grafikler, dokuz sekme, agent ve ortam seçimi. |
 | **Dosya** | `assets/screenshots/agent-memory-overview.jpg` |
 
@@ -244,8 +249,8 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Middleware çalışmalarının özeti. |
-| **Erişim** | Menü › Platform › Agent Middleware |
-| **Temel işlevler** | Çalışma sayıları, kararlar, gecikme. |
+| **Erişim** | Menü › Gözlem › Agent Middleware |
+| **Temel işlevler** | Çalışma sayıları, kararlar, gecikme. Güncel sürümde sekmelere "Takılan Middleware'ler" eklendi. |
 | **Dosya** | `assets/screenshots/agent-middleware-overview.jpg` |
 
 ### Agent Middleware: katalog
@@ -266,7 +271,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | LLM çağrısı başına context doluluğu. |
-| **Erişim** | Menü › Platform › Context Windows |
+| **Erişim** | Menü › Gözlem › Context Windows |
 | **Temel işlevler** | Özet kartları, çağrı listesi (node, model, girdi / çıktı token'ı, doluluk, durum), süzgeçler. |
 | **Dosya** | `assets/screenshots/context-windows.jpg` |
 
@@ -303,7 +308,7 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | | |
 |---|---|
 | **Amaç** | Genel platform ayarları. |
-| **Erişim** | Menü › Platform › Settings |
+| **Erişim** | Menü › Yapılandırma › Settings |
 | **Temel işlevler** | Bölüm listesi, platform adı, timezone, dil, tarih biçimi, değer kaynağı etiketleri, revizyonlar. |
 | **Dosya** | `assets/screenshots/settings-general.jpg` |
 
@@ -329,6 +334,26 @@ bazı kayıt adları laboratuvar denemelerinden kalma test verisidir.
 | **Temel işlevler** | Health check, watch ve LangSmith senkronu için aç / kapat ve aralık alanları, ilgili ortam değişkeni adları. |
 | **Dosya** | `assets/screenshots/settings-scheduling.jpg` |
 
+
+## Eksik ekran görüntüleri
+
+Aşağıdaki ekranların görseli bu dokümantasyonda yoktur. Sahte görsel ya da mockup eklenmemiştir.
+
+| Ekran | Erişim | Neden yok |
+|---|---|---|
+| Nasıl çalışır | Menü › Nasıl çalışır | Görseller alındıktan sonra eklendi |
+| Sunum turu paneli | Sol menü altı › Sunum turu | Görseller alındıktan sonra eklendi |
+| Evidence | Menü › İnceleme › Evidence | Görseller alındıktan sonra eklendi |
+| Kimlik arama | Menü › Gözlem › Kimlik arama | Görseller alındıktan sonra eklendi |
+| Agent Evaluation | Menü › Gözlem › Agent Evaluation | Görseller alındıktan sonra eklendi |
+| Agent Middleware › Run Timeline ve Takılan Middleware'ler | Agent Middleware sekmeleri | Görseller alındıktan sonra yeniden tasarlandı |
+| Agent Memory › Memory Retrieval ayrıntısı | Agent Memory › Memory Retrieval | Görseller alındıktan sonra yeniden tasarlandı |
+| Incident ayrıntısı, Hesabım | İlgili ekranlar | Görsel alınmadı |
+| Chaos Controller (Overview, Library, Builder, Live, History) | `http://<host>:8080/ui/` | Laboratuvar arayüzünden görsel alınmadı |
+
+Mevcut görseller güncel menü adlarıyla yeniden alınırsa "Görseller hakkında" bölümündeki uyarı notu kaldırılabilir.
+
+Yeni görsel eklemek için:
 
 1. Dosyayı [`docs/assets/screenshots/`](assets/screenshots/) altına kebab-case adla kaydedin (örnek: `chaos-library.jpg`).
 2. Görselde token, parola, API key, gerçek IP adresi ya da tenant adresi olmadığını kontrol edin.

@@ -297,9 +297,11 @@ ok
 3. Sağ üstteki kullanıcı adına tıklayıp **Hesabım** sayfasından parolayı değiştirin.
 4. Üst bardaki bağlantı göstergesine bakın: **Dynatrace MCP** yeşilse MCP yapılandırılmıştır. LLM kapalıysa
    "LLM kapalı (deterministik)" yazar.
-5. Menüden **AI Investigation**'ı açın, bir örnek soruya tıklayın ya da kendi sorunuzu yazın
+5. Menüden **AI Danışma**'yı açın, bir örnek soruya tıklayın ya da kendi sorunuzu yazın
    (örnek: "Son 30 dakikada PostgreSQL bağlantı sorunları var mı?").
-6. Agent adımları canlı olarak akar. Biten çalışma **Investigation geçmişi** ekranında listelenir.
+6. Agent adımları canlı olarak akar. Biten çalışma **İncelemeler** ekranında listelenir.
+7. İsteğe bağlı: **Nasıl çalışır** sayfası agent'ın adımlarını tanıtır; **Agent Evaluation** ekranındaki
+   **Değerlendirmeyi çalıştır** düğmesi, Dynatrace ve LLM gerektirmeden analiz kurallarının çalıştığını doğrular.
 
 Ek kullanıcı oluşturmak için (`app-vm/` dizininde; roller: `admin`, `sre`, `viewer`):
 
