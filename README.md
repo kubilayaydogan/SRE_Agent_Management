@@ -40,7 +40,7 @@ Konuya özel ayrıntılı dokümanlar [Ek dokümanlar](#ek-dokümanlar) bölüm�
 |---|---|---|
 | **SRE Agent** | [`sre-agent/`](sre-agent/) | `airlab_agent` Python paketi. Sabit bir DQL (Dynatrace Query Language) kataloğunu Dynatrace Remote MCP üzerinden çalıştıran bir LangGraph akışıdır. Feature çıkarır, risk score hesaplar ve olası sorunları (row lock, Connection Pool saturation, DB CPU, network latency vb.) deterministik olarak belirler. LLM yalnızca soruyu yorumlar ve bulguları açıklar. |
 | **SRE Agent Management Platform** | [`sre-platform/`](sre-platform/) | FastAPI backend, arka plan worker'ı ve React arayüzü. Agent'ı kütüphane olarak içine alır; kalıcı kayıt (PostgreSQL), kimlik doğrulama ve roller, canlı adım akışı (SSE), incident, RCA raporu, bilgi bankası, onay, sürekli izleme (watch) ve zamanlanmış health check ekler. |
-| **airlab laboratuvarı** | [`lab/`](lab/), [`db-vm/`](db-vm/), [`observability/`](observability/) | Ortak bir PostgreSQL 17 veritabanını kullanan dört Spring Boot servisi (reservation, check-in, flight operations, baggage) ve 20 arıza senaryolu Chaos Controller. *İzlenen* sistem budur. |
+| **airlab laboratuvarı** | [`lab/`](lab/), [`db-vm/`](db-vm/), [`observability/`](observability/) | Ortak bir PostgreSQL 17 veritabanını kullanan dört Spring Boot servisi (reservation, check-in, flight operations, baggage) ve 10 arıza senaryolu Chaos Controller. *İzlenen* sistem budur. |
 
 Agent ayrı bir servis ya da komut satırı aracı değildir. Platform imajına Python paketi olarak kurulur ve yalnız
 platform üzerinden (`sre-backend` ve `sre-worker`) çalışır.
@@ -68,18 +68,26 @@ platform üzerinden (`sre-backend` ve `sre-worker`) çalışır.
   tool çağıramaz.
 - **Veri kalitesini bilen evidence.** Her signal `OK`, `EMPTY`, `PERMISSION`, `ERROR`, `STALE`, `UNAVAILABLE` ya da
   `SKIPPED_BUDGET` olarak işaretlenir. MCP'ye ulaşılamazsa agent kısmi rapor yazar; başka bir kaynağa geçmez.
-- **AI Investigation (soru-cevap)** ve canlı agent adımları (Server-Sent Events), yarıda kalan çalışmayı sürdürme
-  (LangGraph PostgreSQL checkpointer) ve konuşma hafızası.
+- **AI Danışma (soru-cevap)** ve canlı agent adımları (Server-Sent Events), yarıda kalan çalışmayı sürdürme
+  (LangGraph PostgreSQL checkpointer) ve konuşma hafızası. Her yanıtın altında nasıl üretildiğini gösteren "ayak izi"
+  (model çağrısı, MCP query'si, memory, guardrail) bulunur.
 - **Incident, RCA raporu ve bilgi bankası** (bilinen sorunlar, runbook'lar) ile sonuçlara kullanıcı feedback'i.
+- **Evidence ve kimlik arama**: her bulgu bir evidence kimliğine (`ev-…`) bağlıdır; herhangi bir kimlikle (danışma,
+  sohbet turu, analiz, inceleme) aynı işe ait tüm kayıtlar bulunur.
 - **Sürekli izleme (watch) ve zamanlanmış health check**; işleri worker yürütür.
 - **Human-in-the-loop onaylar**: salt okunur olmayan her aksiyon için.
 - **Agent Builder**: özel agent'ları görsel workflow olarak oluşturma, test etme, yayımlama, içe ve dışa aktarma.
-- **Agent harness ekranları**: LLM Monitoring, MCP Çağrıları, Agent Trace, Agent Memory, Agent Middleware, Context
-  Windows ve Guardrails.
+- **Gözlem ekranları**: Agent Trace, LLM Monitoring, MCP Çağrıları, Context Windows, Agent Memory, Agent Middleware
+  ve Guardrails (48 yerleşik policy).
+- **Agent Evaluation**: doğru cevabı bilinen sentetik senaryolarda agent'ın isabetini çevrimdışı ölçer; kural ya da
+  threshold değişikliklerinde regresyon kontrolü sağlar.
+- **"Nasıl çalışır" sayfası ve Sunum turu**: iki graph'ın adımlarını, modelin nerede çalıştığını ve her adımın hangi
+  ekrandan izlendiğini gösterir.
 - **Settings modülü**: connector'lar, LLM profilleri, şifreli secret'lar, zamanlama, risk scoring ve audit.
 - **İsteğe bağlı entegrasyonlar**: LangSmith tracing (girdi ve çıktı maskelenir) ve yüksek riskli RCA'lar için Slack
   bildirimi.
-- **Chaos Controller v2** (laboratuvar): 10 senaryo, adaptive control, güvenlik bütçesi ve recovery doğrulaması.
+- **Chaos Controller v2** (laboratuvar): paylaşılan PostgreSQL üzerinde 10 senaryo, adaptive control, güvenlik bütçesi
+  ve recovery doğrulaması.
 
 ## Teknoloji özeti
 
@@ -162,7 +170,7 @@ deploy/evidence/  Kurulum ve deney kanıtları
 
 | Komut | Dizin | Kapsam |
 |---|---|---|
-| `python -m pytest -q tests` | `sre-agent/` | Agent unit, senaryo, graph ve watch testleri (sahte MCP, ağ gerekmez) |
+| `python -m pytest -q tests` | `sre-agent/` | Agent unit, senaryo, graph, guardrail ve watch testleri (sahte MCP, ağ gerekmez) |
 | `python -m pytest -q tests` | `sre-platform/backend/` | API ve servis testleri; `SRE_TEST_DATABASE_URL` yoksa veritabanı testleri atlanır |
 | `npx tsc -b --noEmit && npx vitest run && npm run build` | `sre-platform/frontend/` | Tip kontrolü, arayüz testleri, production build |
 | `scripts/build.sh` | repository kökü | Laboratuvar için Docker içinde `mvn verify` |
@@ -184,10 +192,12 @@ gerektirmez.
 | Agent Middleware | [docs/platform/agent-middleware.md](docs/platform/agent-middleware.md) |
 | Guardrails | [docs/platform/guardrails/](docs/platform/guardrails/) |
 | Agent Trace, Context Windows, MCP Çağrıları | [agent-trace.md](docs/platform/agent-trace.md), [context-windows.md](docs/platform/context-windows.md), [mcp-calls.md](docs/platform/mcp-calls.md) |
+| Agent yanıt üslubu, geçerli yapılandırma | [response-style.md](docs/platform/response-style.md), [effective-config.md](docs/platform/effective-config.md) |
 | LangSmith tracing | [docs/platform/langsmith-tracing.md](docs/platform/langsmith-tracing.md) |
 | Güvenlik uygulaması ve kanıtları | [docs/platform/security/](docs/platform/security/) |
 | Laboratuvar mimarisi, deneyler, runbook | [docs/lab/](docs/lab/) |
-| Chaos Controller v2 | [docs/lab/chaos-v2-architecture.md](docs/lab/chaos-v2-architecture.md) |
+| Chaos Controller v2 ve agent'ın kör değerlendirmesi | [chaos-v2-architecture.md](docs/lab/chaos-v2-architecture.md), [chaos-v2-agent-eval.md](docs/lab/chaos-v2-agent-eval.md) |
+| Proje durumu ve açık maddeler | [PROJECT_STATE.md](PROJECT_STATE.md) |
 | Dynatrace kurulumu ve token scope'ları | [observability/dynatrace/README.md](observability/dynatrace/README.md) |
 
 ## Güvenlik, lisans ve katkı

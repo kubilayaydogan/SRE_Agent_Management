@@ -12,7 +12,7 @@ LLM hiçbir güvenlik kararı vermez (classifier modu yalnız `deterministic` ol
 | Tespit | `guardrails/detect.py` | Secret / PII / injection kalıpları, maskeleme, normalizasyon, custom pattern doğrulaması (ReDoS koruması) |
 | Evaluator'lar | `guardrails/evaluators.py` | Kayıtlı (`@register`) evaluator türleri; her biri `Params` (pydantic) şeması ve `evaluate()` |
 | Engine | `guardrails/engine.py` | Aşama için uygulanabilir policy'leri seçer, sırayla çalıştırır, deny-overrides ile karar birleştirir, fail-open / fail-closed uygular |
-| Katalog | `guardrails/catalog.py` | 46 yerleşik policy; DB'ye ulaşılamazsa engine bu kataloğla çalışır (fail-safe) |
+| Katalog | `guardrails/catalog.py` | 48 yerleşik policy; DB'ye ulaşılamazsa engine bu kataloğla çalışır (fail-safe) |
 | Runtime | `guardrails/runtime.py` | `RUN` contextvar, `GuardRun` (atomik sayaçlar), hook fonksiyonları (`check`, `mcp_request`, `memory_read` …), `guard_node` |
 | Stream | `guardrails/stream.py` | Token akışında hassas veri maskeleme (`StreamGuard`) |
 | Persistence | `sre-platform/backend/sre_platform/guardrails/` | `service.py` (policy / approval / violation / config / audit), `runtime.py` (engine yükleme, writer), `queries.py`, `tester.py`, `retention.py` |

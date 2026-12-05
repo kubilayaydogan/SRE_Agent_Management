@@ -25,7 +25,7 @@ Bileşenlerin tanımı için: [Teknik Mimari](TECHNICAL_ARCHITECTURE.md) ve [Age
 
 | | |
 |---|---|
-| **Tetikleyici** | Kullanıcı AI Investigation ekranında bir soru gönderir. |
+| **Tetikleyici** | Kullanıcı AI Danışma ekranında bir soru gönderir. |
 | **Ön koşul** | Oturum açık, `agent:run` yetkisi var, agent etkin, Dynatrace MCP yapılandırılmış. |
 | **Bileşenler** | Arayüz, backend, `ChatOrchestrator`, analiz graph'ı, `McpGateway`, `Llm`, PostgreSQL. |
 | **Çıktı** | Sohbet yanıtı, investigation kaydı, evidence kayıtları, izleme kayıtları. |
@@ -54,8 +54,7 @@ sequenceDiagram
     AG->>MCP: Signal query'leri (execute-dql)
     MCP-->>AG: Sonuçlar
     AG->>AG: Feature, risk score, attribution
-    AG->>LLM: explain: bulguları açıkla
-    LLM-->>AG: Açıklama
+    AG->>AG: explain: deterministik açıklama
     AG->>DB: Investigation ve evidence kaydı
     CH->>DB: recall: benzer kayıtlar, memory
     CH->>LLM: respond: yanıtı üret (streaming)
@@ -65,7 +64,11 @@ sequenceDiagram
 ```
 
 **Başarılı yol:** Yanıt, altında risk score, olası mechanism, data coverage ve incelenen pencereyi gösteren bir
-investigation kartıyla gelir. Kullanıcı karttan adımları, evidence'ı, MCP çağrılarını ve Agent Trace'i açabilir.
+inceleme kartıyla gelir. Yanıtın altındaki "ayak izi" şeridinden ve bağlantılardan adımlar, evidence, MCP çağrıları,
+Context Windows, memory retrieval, guardrail değerlendirmeleri ve Agent Trace açılır.
+
+Danışma içinden çalışan analizde `explain` node'u LLM çağırmaz; modeli yalnız `route` ve `respond` kullanır. Manuel
+inceleme, health check ve watch analizlerinde açıklamayı LLM yazabilir.
 
 **Hatalı yollar:**
 
@@ -200,7 +203,7 @@ Korelasyon zaman hizalamasına dayanır: uygulama metrikleri (latency, hata, Con
 (oturumlar, lock'lar, statement'lar) ve host metrikleri (CPU) aynı pencere ve aynı baseline üzerinden karşılaştırılır.
 Lock edge kayıtları hangi uygulamanın hangisini beklettiğini doğrudan gösterir.
 
-Ek kanıt turu yalnız gerektiğinde çalışır: `row_lock` bulunursa lock edge ayrıntısı; `db_cpu`,
+Ek kanıt turu yalnız gerektiğinde çalışır: `row_lock`, `table_lock` ya da `advisory_lock` bulunursa lock edge ayrıntısı; `db_cpu`,
 `global_connection_pressure`, `db_memory_pressure` ya da bir PostgreSQL workload mechanism'i bulunursa en pahalı
 statement'lar toplanır.
 
@@ -260,11 +263,11 @@ sequenceDiagram
     participant TR as Agent Trace
 
     loop plan, collect, analyze, extra_evidence, explain, finalize
-        G->>GR: node_start değerlendirmesi
+        G->>GR: node_start değerlendirmesi (kill switch, limit, döngü)
         G->>TR: node başladı
         G->>N: Node'u çalıştır (mevcut state)
         N-->>G: State güncellemesi
-        G->>GR: node_end değerlendirmesi
+        G->>GR: node_end değerlendirmesi (node süresi)
         G->>CP: Checkpoint yaz
         G->>TR: node bitti + state farkı
     end
@@ -283,6 +286,10 @@ Node başına state'e eklenenler:
 
 `analyze` node'undan sonra `needs_extra` fonksiyonu karar verir: ek kanıt gerekiyorsa ve tur ile bütçe sınırı
 aşılmadıysa `extra_evidence`, aksi halde `explain`.
+
+Bir node varsayılan 180 saniyeden uzun sürerse `exec_node_duration` policy'si bunu uyarı olarak kaydeder; çalışma
+durdurulmaz. Her node'un guardrail değerlendirmeleri Agent Trace'te node ayrıntısındaki **Guardrails** sekmesinde,
+okuduğu ve yazdığı state alanları **Before / After** sekmesinde görünür.
 
 **Hatalı yol:** Backend çalışma sırasında durursa son checkpoint korunur. Sohbet turu "resume" ile kaldığı node'dan
 sürdürülebilir.
@@ -367,9 +374,13 @@ flowchart TD
 | DQL'de okuma dışı komut | `tool_param_validation` engeller; çağrı Dynatrace'e gitmez |
 | Yanıtta evidence kimliği olmayan Root Cause iddiası | Guardrail çıktıyı temizler (`sanitize`) |
 | Kullanıcı girdisinde prompt injection kalıbı | Guardrail engeller; yanıt engeli bildirir |
+| Kullanıcı girdisinde secret ya da kişisel veri | `input_sensitive` maskeler; mesaj kaydı, model ve trace yalnız maskeli metni görür |
+| LLM yanıtında runbook ya da aksiyon risk düzeyi | `risk_score_integrity` bunu analiz risk seviyesi saymaz; yalnız analiz skoruyla çelişen ifade temizlenir |
 
 Zorunlu middleware'ler ve zorunlu policy'ler arayüzden kapatılamaz. Bir policy'nin etkisini canlıya almadan görmek
-için Guardrails › **Policy Tester** ve Agent Middleware › **Dry-run** kullanılır.
+için Guardrails › **Policy Tester** ve Agent Middleware › **Dry-run** kullanılır. Bir run'da hangi middleware'in
+müdahale ettiği Agent Middleware › **Run Timeline** (Akış görünümü) ve **Takılan Middleware'ler** sekmelerinde
+görülür.
 
 ## 8. Memory retrieval ve persistence
 
@@ -405,7 +416,9 @@ sequenceDiagram
 ```
 
 - **Okuma:** Benzerlik, belirti parmak izlerinin Jaccard benzerliğiyle hesaplanır; embedding yoktur. Getirilen her
-  kayıt, neden seçildiğiyle birlikte **Agent Memory › Memory Retrieval** sekmesinde görünür.
+  kayıt, neden seçildiğiyle birlikte **Agent Memory › Memory Retrieval** sekmesinde görünür. Retrieval kaydı aşama
+  aşama saklanır (Query → Namespace Filter → Metadata Filter → Search → Ranking → Validation → Context Injection);
+  Search aşamasında gönderilen SQL komutları da kaydedilir.
 - **Yazma:** Working memory her turda checkpoint'e yazılır. Episodic memory investigation tamamlandığında güncellenir.
 - **Kullanım:** Getirilen kayıtlar yanıta ipucu olarak girer; güncel risk score'u ve mechanism'i değiştirmez.
 
@@ -432,7 +445,7 @@ flowchart TD
     T --> D
     V -->|"Geçti"| PUB["Yayımla → sürüm N"]
     PUB --> USE{"Kullanım"}
-    USE --> QA["AI Investigation'da<br/>agent seçimi"]
+    USE --> QA["AI Danışma'da<br/>agent seçimi"]
     USE --> SCH["Schedule"]
     USE --> EXP["JSON dışa aktar"]
     PUB --> ACT["Eski sürümü aktifleştir"]
@@ -473,7 +486,8 @@ sequenceDiagram
 - Tanım çalışma başında belleğe alınır; çalışma sürerken yapılan düzenleme ya da yeni yayım onu etkilemez.
 - **Export** dosyası secret içermez: connector ve model referansları ad olarak taşınır. **Import** önce önizlenir;
   hedef ortamda bulunmayan connector ya da model sorun olarak listelenir.
-- Custom agent risk score üretmez ve investigation kaydı oluşturmaz.
+- Temel node'lardan (LLM, MCP Tool, Koşul …) kurulan bir custom agent risk score üretmez. Workflow'a SRE analiz
+  node'ları eklenirse bu node'lar gömülü agent'ın analiz kodunu çalıştırır.
 
 **Hatalı yollar:** Doğrulama sorunları yayımı engeller. Çalışma sırasında bir node hata verirse çalışma `failed`
 olur, hata `agent_runs` kaydına yazılır ve çalışma yeniden denenebilir. Yazma yetenekli tool içeren bir tanım policy
@@ -499,7 +513,7 @@ sequenceDiagram
     participant DT as Dynatrace
     participant AG as SRE Agent (platform)
 
-    OP->>CC: Senaryo başlat (ör. S03, yoğunluk)
+    OP->>CC: Senaryo başlat (ör. S02, yoğunluk)
     CC->>CC: Doğrula, baseline ölç
     CC->>APP: Workload başlat (uygulamanın kendi DB rolüyle)
     APP->>PG: Yük (lock, CPU, bağlantı...)
@@ -533,8 +547,12 @@ sonuç durumları `COMPLETED`, `FAILED`, `ABORTED`, `TIMED_OUT`. Aynı anda tek 
 cleanup çalışır. Agent tarafında, katalogda karşılığı olmayan bir arıza türünde etki raporlanır ama mechanism
 "açıklanamayan" kalır.
 
-Kör değerlendirme sonuçları ve bilinen eksikler: [chaos-v2-agent-eval.md](lab/chaos-v2-agent-eval.md). Senaryo
+Senaryo kataloğu 10 senaryodur (S01, S02, S04, S05, S06, S09, S10, S12, S14, S16); hepsi paylaşılan PostgreSQL'de yük
+üretir. Kör değerlendirme sonuçları ve bilinen eksikler: [chaos-v2-agent-eval.md](lab/chaos-v2-agent-eval.md). Senaryo
 listesi ve API: [chaos-v2-architecture.md](lab/chaos-v2-architecture.md).
+
+Bundan bağımsız olarak, kural ve threshold değişikliklerinin regresyonu platformdaki **Agent Evaluation** ekranıyla
+sentetik senaryolar üzerinde çevrimdışı ölçülür ([Agent Mimarisi](AGENT_ARCHITECTURE.md#agent-evaluation)).
 
 ## 11. Onay akışı (human-in-the-loop)
 
@@ -550,7 +568,7 @@ sequenceDiagram
     participant P as Platform
     actor A as Yönetici
 
-    S->>P: Onay talebi (aksiyon, gerekçe, ilgili kayıt)
+    S->>P: Onay talebi (incident ekranı › Onay iste: aksiyon, gerekçe)
     P->>P: Talebi "bekliyor" olarak kaydet
     A->>P: Onaylar ekranında incele
     alt Onay
